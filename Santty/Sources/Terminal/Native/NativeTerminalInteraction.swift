@@ -248,17 +248,19 @@ final class NativeTerminalInteraction {
     func wheel(_ event: NSEvent) -> Bool {
         linkPress = nil
         rememberPointer(event)
-        guard let view, let modes = try? view.driver.pointerModes, view.driver.renderHoldRemaining == nil else { return false }
+        guard let view, let modes = try? view.driver.pointerModes else { return false }
+        let holdingOutput = view.driver.renderHoldRemaining != nil
+        // Keep AppKit's gesture phases flowing without banking held program input.
         let decision = wheelRouter.route(modes: modes,
             bypass: event.modifierFlags.contains(.shift) || !view.renderer.inputEnabled || view.renderer.output == nil,
             precise: event.hasPreciseScrollingDeltas,
             began: event.phase.contains(.began), ended: event.phase.contains(.ended),
             momentumEnded: event.momentumPhase.contains(.ended) || event.phase.contains(.cancelled),
-            delta: CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY),
+            delta: holdingOutput ? .zero : CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY),
             cell: view.renderer.cellSize, rows: view.driver.rows, columns: view.driver.columns,
             hasGesturePhase: !event.phase.isEmpty || !event.momentumPhase.isEmpty)
         if decision.route == .history { return true }
-        guard decision.route != .discard, view.isAtLiveBottom,
+        guard !holdingOutput, decision.route != .discard, view.isAtLiveBottom,
               let input = mouseInput(event, action: GHOSTTY_MOUSE_ACTION_PRESS, button: nil, modes: modes, clamp: true) else { return false }
         _ = try? view.renderer.output?.send(.wheel(.init(route: decision.route, x: decision.x, y: decision.y, mouse: input)))
         return false

@@ -423,20 +423,18 @@ final class NativeTerminalScrollView: NSScrollView {
               lastSurfaceSize.width == contentSize.width, lastCellSize == renderer.cellSize else { return }
         isUpdating = true
         defer { isUpdating = false }
-        if holdPresentationIfNeeded() {
-            if scrollModeController.isActive {
-                if let geometry { contentView.scroll(to: NSPoint(x: 0, y: geometry.offset)) }
-            } else { preserveHeldScroll() }
+        let wasHolding = holdTask != nil
+        let holding = holdPresentationIfNeeded()
+        if holding, scrollModeController.isActive {
+            if let geometry { contentView.scroll(to: NSPoint(x: 0, y: geometry.offset)) }
             return
         }
-        do { try renderViewport(requestedOffset: contentView.bounds.minY) }
+        do { try renderViewport(requestedOffset: contentView.bounds.minY, allowCachedMovement: holding || !wasHolding) }
         catch { report(error) }
     }
 
-    /// Let AppKit retain the user's cumulative motion, but counter-translate
-    /// the owned frame so its pixels stay at the same screen position. Until
-    /// release, geometry/AX/hit testing still describe that published frame;
-    /// no partial VT output is sampled or relabeled as the requested rows.
+    /// Keep the displayed frame in place when the requested rows cannot yet
+    /// be shown, and retain AppKit's position for the next presentation.
     private func preserveHeldScroll() {
         guard let geometry else { return }
         let offset = contentView.bounds.minY
@@ -446,8 +444,8 @@ final class NativeTerminalScrollView: NSScrollView {
         remainderFillView.setFrameOrigin(origin)
     }
 
-    private func renderViewport(requestedOffset: CGFloat? = nil) throws {
-        if heldScrollOffset == nil, scrollModeController?.isActive != true, let requestedOffset, let geometry {
+    private func renderViewport(requestedOffset: CGFloat? = nil, allowCachedMovement: Bool = true) throws {
+        if allowCachedMovement, heldScrollOffset == nil, scrollModeController?.isActive != true, let requestedOffset, let geometry {
             let movement = NativeViewport(rowHeight: geometry.rowHeight, viewportHeight: geometry.viewportHeight,
                 totalRows: geometry.totalRows, offset: requestedOffset)
             if lastRenderedRow == movement.firstRow,
@@ -478,6 +476,7 @@ final class NativeTerminalScrollView: NSScrollView {
             }
             return
         }
+        if requestedOffset != nil, holdTask == nil { _ = holdPresentationIfNeeded() }
         heldScrollOffset = nil
         let next = presentation.viewport
         let snapshot = presentation.frame

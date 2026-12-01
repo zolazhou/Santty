@@ -225,6 +225,10 @@ final class HerdrWorkspaceTests: XCTestCase {
             try await waitFor { session.state != .live }
             XCTAssertFalse(workspace!.debugFocusedPaneIsInScrollMode)
             XCTAssertNil(pane.inputSourceTargetView)
+            await workspace!.requestWorkspaceClose { alert in
+                XCTAssertEqual(alert.buttons.first?.title, "Close Workspace")
+                return false
+            }
             do { try await session.closeTerminal(); XCTFail("Offline close must retain the binding") }
             catch { XCTAssertEqual(session.binding, binding) }
             try FileManager.default.removeItem(at: gate)
@@ -296,6 +300,40 @@ final class HerdrWorkspaceTests: XCTestCase {
             XCTAssertTrue((object["terminals"] as? [[String: Any]])?.isEmpty == true)
             do { try await session.closeTerminal(); XCTFail("Unknown run must retain its pane") }
             catch { XCTAssertTrue(session.createResultUnknown) }
+
+            let orphan: HerdrCoreTerminal = try await HerdrCoreClient.request(connection, "terminal.run",
+                ["on": machine.id, "no_parent": true, "argv": ["/bin/cat"]])
+            var orphanedWorkspace = workspace!.savedWorkspace()
+            orphanedWorkspace.tabs[0].panes[0].herdr = try XCTUnwrap(client.binding(for: orphan, remote: machine, connection: connection))
+            orphanedWorkspace.tabs[0].panes[0].herdrRunPending = nil
+            try workspace!.restoreWorkspace(orphanedWorkspace)
+            let orphanedID = workspace!.debugSelectedWorkspace
+            _ = try await command(local, ["machine", "rm", "renamed"])
+            _ = try await client.configuredMachines()
+            stage = "normal close after machine removal"
+            var closeError: (any Error)?
+            workspace!.resourceCloseErrorHandler = { closeError = $0 }
+            workspace!.closeLocalWorkspace(orphanedID)
+            try await waitFor { closeError != nil }
+            XCTAssertEqual((closeError as? HerdrCoreError)?.kind, "identity_changed")
+            XCTAssertEqual(workspace!.debugSelectedWorkspace, orphanedID)
+
+            stage = "remove local workspace after machine removal"
+            workspace!.resourceCloseErrorHandler = { XCTFail("Unexpected close failure: \($0)") }
+            await workspace!.requestWorkspaceClose { alert in
+                XCTAssertEqual(alert.buttons.first?.title, "Remove Workspace from Santty")
+                return false
+            }
+            XCTAssertEqual(workspace!.debugSelectedWorkspace, orphanedID)
+            await workspace!.requestWorkspaceClose { alert in
+                XCTAssertEqual(alert.buttons.first?.title, "Remove Workspace from Santty")
+                return true
+            }
+            try await waitFor { !workspace!.debugWorkspaceEntries.contains { $0.reference == orphanedID } }
+            XCTAssertNil(workspace!.savedWorkspace().herdrRemote)
+            let orphanAddress = try XCTUnwrap(orphanedWorkspace.tabs[0].panes[0].herdr?.address)
+            let stillRunning = try JSONDecoder().decode(HerdrCoreTerminal.self, from: await command(remote, ["get", orphanAddress]))
+            XCTAssertEqual(stillRunning.state, "live")
         } catch {
             let machines = try? await client.configuredMachines()
             XCTFail("Remote flow failed at \(stage): \(error.localizedDescription); actual machines: \(String(describing: machines)); gate: \(FileManager.default.fileExists(atPath: gate.path))")

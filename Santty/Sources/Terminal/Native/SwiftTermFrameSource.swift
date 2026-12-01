@@ -10,6 +10,7 @@ final class SwiftTermFrameSource: TerminalExternalFrameSource {
     private var cached: [NativeRowID: CachedRow] = [:]
     var highlightedLink: [Int: Range<Int>] = [:]
     var suppressProgramCursor = false
+    var hasCompositionCaret = false
     var selectionForeground = NativeRGB(red: 255, green: 255, blue: 255) {
         didSet { if oldValue != selectionForeground { invalidateSelectionColors() } }
     }
@@ -123,6 +124,8 @@ final class SwiftTermFrameSource: TerminalExternalFrameSource {
     func withFrame(_ body: (TerminalExternalFrame, TerminalRowStore, (Int) -> BufferLine?) -> Void) {
         // Source, store and driver are main-actor isolated. No parse/network
         // work or cross-thread lock is performed inside this callback.
+        var frame = self.frame
+        if hasCompositionCaret { frame.cursorVisible = false }
         body(frame, store) { lines[$0] }
     }
 

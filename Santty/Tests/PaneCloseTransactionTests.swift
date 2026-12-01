@@ -94,10 +94,12 @@ final class PaneCloseTransactionTests: XCTestCase {
         let handle = PaneCloseHandle(id:UUID(),policy:.awaitedOwner,suspend:{ _ in fences+=1 },operation:{ _ in calls+=1; try await gate.wait() })
         let a = Task { try await handle.finish(.terminate); XCTAssertTrue(handle.completed) }
         try await wait { gate.waiting }
+        XCTAssertThrowsError(try handle.validate(.detach))
         let b = Task { try await handle.finish(.terminate); XCTAssertTrue(handle.completed) }
         gate.release(); try await a.value; try await b.value
         XCTAssertEqual(calls,1); XCTAssertEqual(fences,1)
         try await handle.finish(.terminate); XCTAssertEqual(calls,1)
+        try await handle.finish(.detach); XCTAssertEqual(calls,1)
     }
     func testFailedHandleRearmsAdmissionOnExplicitCleanupRetry() async throws {
         var calls = 0, fences = 0

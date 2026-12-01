@@ -192,7 +192,7 @@ final class NativeHistoryAnchorCoreTests: XCTestCase {
         let bottom = try present(driver)
         let reading = try present(driver, previous: bottom.viewport, offset: 20 * 20 + 5)
         driver.feed("\u{1b}[?2026h" + lines(80..<90))
-        XCTAssertNil(try driver.presentation(rowHeight: 20, viewportHeight: 80, previous: reading.viewport, requestedOffset: 0))
+        XCTAssertNil(try driver.presentation(rowHeight: 20, viewportHeight: 80, previous: reading.viewport))
         driver.feed("\u{1b}[?2026l")
         let released = try present(driver, previous: reading.viewport)
         XCTAssertEqual(try row(released), try row(reading))

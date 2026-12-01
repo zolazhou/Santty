@@ -54,6 +54,7 @@ enum WorkspaceFocusZoomConfiguration {
 enum WorkspaceFloatingPaneConfiguration {
     static let animationDuration: TimeInterval = 0.15
     static let resizeStep: CGFloat = 40
+    static let lastResizedSizeKey = "workspace.lastResizedFloatingPaneSize"
 }
 
 private enum PaneDividerMoveDirection {
@@ -236,10 +237,22 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private var appearanceSettingsObserver: NSObjectProtocol?
     private var terminalSettingsObserver: NSObjectProtocol?
     private var animatingDetachedPaneIDs: Set<PaneID> = []
+    private var floatingPaneDefaults: UserDefaults? = .standard
+    private var lastResizedFloatingPaneSize: NSSize? {
+        guard let value = floatingPaneDefaults?.string(forKey: WorkspaceFloatingPaneConfiguration.lastResizedSizeKey) else {
+            return nil
+        }
+        let size = NSSizeFromString(value)
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return nil
+        }
+        return size
+    }
     private var lastPaneNameCommandPress: TimeInterval?
     private var paneNamesVisible = false
     private var isCommandHeld = false
     private var isClosingWindow = false
+    private var isRequestingWorkspaceClose = false
     private var windowCloseTask: Task<Bool, Never>?
     private var preparedWindowScope: (() -> Bool)?
     var resourceCloseErrorHandler: ((any Error) -> Void)?
@@ -1326,28 +1339,21 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
         let step = WorkspaceFloatingPaneConfiguration.resizeStep
 
-        let currentSize: NSSize = {
-            if let existing = floatingState?.size {
-                return existing
-            }
-            return rootView.floatingPaneTargetFrame().size
-        }()
+        let currentSize = rootView.floatingPaneTargetFrame().size
 
-        var newSize = currentSize
+        var requestedSize = currentSize
         switch direction {
         case .up:
-            newSize.height += step
+            requestedSize.height += step
         case .down:
-            newSize.height -= step
+            requestedSize.height -= step
         case .left:
-            newSize.width -= step
+            requestedSize.width -= step
         case .right:
-            newSize.width += step
+            requestedSize.width += step
         }
 
-        newSize.width = max(newSize.width, WorkspaceLayoutMetrics.minimumPaneSize.width)
-        newSize.height = max(newSize.height, WorkspaceLayoutMetrics.minimumPaneSize.height)
-
+        let newSize = rootView.floatingPaneTargetFrame(size: requestedSize).size
         guard newSize != currentSize else {
             NSSound.beep()
             return
@@ -1359,6 +1365,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
         tabState.floatingPaneSizes[activePaneID] = newSize
 
+        floatingPaneDefaults?.set(
+            NSStringFromSize(newSize), forKey: WorkspaceFloatingPaneConfiguration.lastResizedSizeKey
+        )
         rootView.setCustomFloatingPaneSize(newSize)
     }
 
@@ -1554,9 +1563,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
     /// All concrete native Local/Herdr owners in the affected containers are
     /// validated and fenced before independent awaited cleanup and layout commit.
-    private func closeHerdrPanes(_ panes: [any PaneControlling], isScopeCurrent: @escaping @MainActor () -> Bool = { true },
+    private func closeHerdrPanes(_ panes: [any PaneControlling], intent: PaneCloseIntent = .terminate,
+                                 isScopeCurrent: @escaping @MainActor () -> Bool = { true },
                                  then completion: @escaping @MainActor () -> Void) -> Bool {
-        guard panes.contains(where:{ ($0 as? TerminalPaneController)?.closeHandle.needsAwait(for:.terminate) == true }) else { return false }
+        guard panes.contains(where:{ ($0 as? TerminalPaneController)?.closeHandle.needsAwait(for:intent) == true }) else { return false }
         let ids = Set(panes.map(\.id))
         guard closingHerdrPaneIDs.isDisjoint(with:ids) else { return true }
         let targets: [PaneCloseTarget]
@@ -1568,7 +1578,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             guard let self else { return }
             defer { self.closingHerdrPaneIDs.subtract(ids) }
             do {
-                try await PaneCloseTransaction.perform(targets,intent:.terminate,
+                try await PaneCloseTransaction.perform(targets,intent:intent,
                     scopeIsCurrent:{ matches() && isScopeCurrent() },then:completion)
             } catch { self.presentResourceCloseError(error) }
         }
@@ -2207,7 +2217,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         if animated {
             animatingDetachedPaneIDs.insert(paneID)
         }
-        rootView.setCustomFloatingPaneSize(tabState.floatingPaneSizes[paneID])
+        rootView.setCustomFloatingPaneSize(tabState.floatingPaneSizes[paneID] ?? lastResizedFloatingPaneSize)
         updatePanePresentation(in: tabState)
         updateTabStrip()
         updateWindowTitle()
@@ -2340,7 +2350,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
-        let savedSize = tabState.floatingPaneSizes[paneID]
+        let savedSize = tabState.floatingPaneSizes[paneID] ?? lastResizedFloatingPaneSize
         rootView.setCustomFloatingPaneSize(savedSize)
 
         tabState.activeFloatingPaneState = ActiveFloatingPaneState(
@@ -2568,7 +2578,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
 
         rootView.removeFloatingPaneView()
-        rootView.setCustomFloatingPaneSize(size)
+        rootView.setCustomFloatingPaneSize(size ?? lastResizedFloatingPaneSize)
         view.layoutSubtreeIfNeeded()
         let targetFrame = rootView.floatingPaneTargetFrame()
         rootView.installFloatingPaneView(
@@ -3471,7 +3481,11 @@ extension WorkspaceViewController {
         return host?.subviews.compactMap { $0 as? PaneNameBadgeView }.first
     }
 
-    func debugLoadForTesting(frame: NSRect = NSRect(x: 0, y: 0, width: 1200, height: 800)) {
+    func debugLoadForTesting(
+        frame: NSRect = NSRect(x: 0, y: 0, width: 1200, height: 800),
+        floatingPaneDefaults: UserDefaults? = nil
+    ) {
+        self.floatingPaneDefaults = floatingPaneDefaults
         loadViewIfNeeded()
         view.frame = frame
         view.layoutSubtreeIfNeeded()
@@ -3943,21 +3957,41 @@ extension WorkspaceViewController {
             && !tabs.isEmpty
     }
 
-    func closeWorkspaceAlert() -> NSAlert {
+    func closeWorkspaceAlert(removeFromSantty: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Close Workspace?"
-        alert.informativeText = "This closes \(localWorkspaceName) and ends its terminal processes. External agent viewers only detach."
-        alert.addButton(withTitle: "Close Workspace"); alert.addButton(withTitle: "Cancel")
+        let action = removeFromSantty ? "Remove Workspace from Santty" : "Close Workspace"
+        alert.messageText = action + "?"
+        alert.informativeText = removeFromSantty
+            ? "This remote machine is no longer configured. Removing \(localWorkspaceName) deletes its saved layout from Santty. Remote terminal processes may still be running."
+            : "This closes \(localWorkspaceName) and ends its terminal processes. External agent viewers only detach."
+        alert.addButton(withTitle: action); alert.addButton(withTitle: "Cancel")
         return alert
     }
 
     @objc func closeWorkspace(_: Any?) {
-        guard canCloseWorkspace else { return }
+        Task { [weak self] in
+            await self?.requestWorkspaceClose { $0.runModal() == .alertFirstButtonReturn }
+        }
+    }
+
+    func requestWorkspaceClose(confirm: (NSAlert) -> Bool) async {
+        guard canCloseWorkspace, !isRequestingWorkspaceClose, closingHerdrPaneIDs.isEmpty else { return }
+        isRequestingWorkspaceClose = true
+        defer { isRequestingWorkspaceClose = false }
         let localID = localWorkspaceID
-        guard closeWorkspaceAlert().runModal() == .alertFirstButtonReturn,
-              localID == localWorkspaceID else { return }
-        closeLocalWorkspace(localID)
+        let affectedTabs = tabs.map(ObjectIdentifier.init)
+        let panesAreCurrent = closeScope(tabs)
+        func isCurrent() -> Bool {
+            canCloseWorkspace && localWorkspaceID == localID && closingHerdrPaneIDs.isEmpty
+                && tabs.map(ObjectIdentifier.init) == affectedTabs && panesAreCurrent()
+        }
+        var removeFromSantty = false
+        if let remote = workspaceRemote, let configured = try? await herdrCoreClient.configuredMachines() {
+            removeFromSantty = !configured.contains { $0.id == remote.id }
+        }
+        guard !Task.isCancelled, isCurrent(), confirm(closeWorkspaceAlert(removeFromSantty: removeFromSantty)), isCurrent() else { return }
+        removeCurrentLocalWorkspace(intent: removeFromSantty ? .detach : .terminate)
     }
 
     func closeLocalWorkspace(_ id: UUID) {
@@ -3965,16 +3999,20 @@ extension WorkspaceViewController {
         removeCurrentLocalWorkspace()
     }
 
-    private func removeCurrentLocalWorkspace() {
+    private func removeCurrentLocalWorkspace(intent: PaneCloseIntent = .terminate) {
         let currentID = localWorkspaceID
         let tabIdentities = Set(tabs.map(ObjectIdentifier.init))
-        if closeHerdrPanes(tabs.flatMap { Array($0.paneControllers.values) }, isScopeCurrent:{ [weak self] in
+        if closeHerdrPanes(tabs.flatMap { Array($0.paneControllers.values) }, intent: intent, isScopeCurrent:{ [weak self] in
             guard let self else { return false }
             return self.localWorkspaceID == currentID && Set(self.tabs.map(ObjectIdentifier.init)) == tabIdentities
         }, then: { [weak self] in
             guard let self, self.localWorkspaceID == currentID else { return }
-            self.removeCurrentLocalWorkspace()
+            self.commitCurrentWorkspaceRemoval()
         }) { return }
+        commitCurrentWorkspaceRemoval()
+    }
+
+    private func commitCurrentWorkspaceRemoval() {
         suspendLocalWorkspacePresentation()
         if let next = otherLocalWorkspaces.first {
             otherLocalWorkspaces.removeFirst()

@@ -64,7 +64,8 @@ final class PaneCloseHandle {
     private(set) var completed = false
     var hasBegun: Bool { intent != nil }
     func needsAwait(for requested: PaneCloseIntent) -> Bool {
-        policy == .awaitedOwner && (hasResources() || hasBegun) && (!completed || intent != normalize(requested))
+        policy == .awaitedOwner && (hasResources() || hasBegun)
+            && (!completed || (intent == .detach && normalize(requested) == .terminate))
     }
 
     init(id: UUID, policy: Policy, hasResources: @escaping () -> Bool = { true }, normalize: @escaping (PaneCloseIntent) -> PaneCloseIntent = { $0 },
@@ -72,8 +73,14 @@ final class PaneCloseHandle {
         self.id = id; self.policy = policy; self.hasResources = hasResources; self.normalize = normalize; self.validateOwner = validateOwner; self.suspend = suspend; self.operation = operation
     }
     func validate(_ requested: PaneCloseIntent) throws {
-        if let intent, intent != normalize(requested) { throw PaneCloseFailure.conflictingIntent }
-        try validateOwner(normalize(requested))
+        let chosen = normalize(requested)
+        if let intent, intent != chosen {
+            // Settled termination can fall back to detaching, which cannot signal the program.
+            guard chosen == .detach, completed || (task == nil && !admissionPrepared) else {
+                throw PaneCloseFailure.conflictingIntent
+            }
+        }
+        try validateOwner(chosen)
     }
     func begin(_ requested: PaneCloseIntent) throws {
         try validate(requested)

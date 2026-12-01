@@ -339,11 +339,15 @@ final class GhosttyVTDriver: @unchecked Sendable {
     /// Resolve the last published content reference and capture the resulting
     /// viewport atomically with parsing. A requested offset is a user movement
     /// relative to the previously published document, not a stale live row ID.
-    /// A hold that begins between the UI's check and this lock publishes nothing.
+    /// Synchronized output allows movement through committed rows only.
     func presentation(rowHeight: CGFloat, viewportHeight: CGFloat, previous: NativeViewport?,
                       requestedOffset: CGFloat? = nil, advanceAnimations: Bool = true) throws -> NativeTerminalPresentation? {
         try lock.withLock {
-            guard holdRemainingLocked() == nil else { return nil }
+            if holdRemainingLocked() != nil {
+                guard let previous, let requestedOffset, previous.rowHeight == rowHeight,
+                      previous.viewportHeight == viewportHeight else { return nil }
+                return try scrollDuringHold(previous: previous, offset: requestedOffset)
+            }
             if advanceAnimations {
                 animationDeadline = try images.advanceAnimations(terminal: terminal, now: animationNowLocked())
             }
@@ -392,6 +396,45 @@ final class GhosttyVTDriver: @unchecked Sendable {
             published = frame
             return .init(viewport: viewport, frame: frame, anchor: anchor)
         }
+    }
+
+    private func scrollDuringHold(previous: NativeViewport, offset: CGFloat) throws -> NativeTerminalPresentation? {
+        guard let published, published.totalRows == previous.totalRows else { return nil }
+        try history.synchronize(resetEpoch: callbacks.resetEpoch)
+        guard !history.needsLiveReset, let point = try history.position(),
+              Int(point.y) == previous.firstRow else { return nil }
+
+        let viewport = NativeViewport(rowHeight: previous.rowHeight, viewportHeight: previous.viewportHeight,
+                                      totalRows: previous.totalRows, offset: offset)
+        let first = viewport.firstRow
+        let visibleEnd = min(viewport.totalRows, Int(ceil((viewport.clampedOffset + viewport.viewportHeight) / viewport.rowHeight)))
+        let frame: NativeTerminalFrame
+        if (first..<visibleEnd).allSatisfy({ published.rows[$0] != nil }) {
+            // A small move can reveal the committed overscan, including on the live screen.
+            frame = published
+            if first != previous.firstRow { try history.track(screenRow: first) }
+        } else {
+            var scrollback = 0
+            try checkVT(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &scrollback), "scrollback_rows")
+            let historyEnd = min(scrollback, published.totalRows - published.terminalRows)
+            let captured = try capture(topRow: first, rowLimit: max(historyEnd, visibleEnd), frozen: published)
+            // Rows that were live may already contain part of the next update.
+            guard (first..<visibleEnd).allSatisfy({ row in
+                guard let current = captured.rows[row] else { return false }
+                if row < historyEnd { return true }
+                guard let committed = published.rows[row] else { return false }
+                return current === committed || (current.isWrapped == committed.isWrapped && current.cells == committed.cells)
+            }) else { return nil }
+            // Palette and image edits can affect already-retained rows.
+            guard captured.foreground == published.foreground, captured.background == published.background,
+                  captured.palette == published.palette,
+                  captured.imageSnapshot.storageGeneration == published.imageSnapshot.storageGeneration else { return nil }
+            frame = captured
+            if first != previous.firstRow { try history.track(viewportRow: first - frame.topRow) }
+        }
+        let anchor: NativeTerminalPresentation.Anchor = viewport.isAtBottom ? .following
+            : .preserved(column: first == previous.firstRow ? Int(point.x) : 0)
+        return .init(viewport: viewport, frame: frame, anchor: anchor)
     }
 
     func setClipboardCaptureEnabled(_ enabled: Bool) { lock.withLock { callbacks.clipboard.setEnabled(enabled) } }
@@ -597,7 +640,7 @@ final class GhosttyVTDriver: @unchecked Sendable {
         return Data(bytes.prefix(needed))
     }
 
-    private func capture(topRow: Int) throws -> NativeTerminalFrame {
+    private func capture(topRow: Int, rowLimit: Int? = nil, frozen: NativeTerminalFrame? = nil) throws -> NativeTerminalFrame {
         var scroll = GhosttyTerminalScrollViewport()
         scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW
         scroll.value.row = max(0, topRow)
@@ -626,6 +669,8 @@ final class GhosttyVTDriver: @unchecked Sendable {
             var identity = GhosttyRenderStateRowId()
             var raw: GhosttyRow = 0
             try checkVT(ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y, &position), "row_position")
+            let rowNumber = Int(clamping: scrollbar.offset) + Int(position)
+            if let rowLimit, rowNumber >= rowLimit { break }
             try checkVT(ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &identity), "row_identity")
             try checkVT(ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw), "row_raw")
             var wrapped = false, imagePlaceholderRow = false
@@ -635,14 +680,14 @@ final class GhosttyVTDriver: @unchecked Sendable {
             var selected = GhosttyRenderStateRowSelection()
             selected.size = MemoryLayout<GhosttyRenderStateRowSelection>.size
             if ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &selected) == GHOSTTY_SUCCESS {
-                selection[Int(clamping: scrollbar.offset) + Int(position)] = Int(selected.start_x)...Int(selected.end_x)
+                selection[rowNumber] = Int(selected.start_x)...Int(selected.end_x)
             }
             var dirty = true
             try checkVT(ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &dirty), "row_dirty")
             if !dirty, let old = previousRows[id], old.cells.count == columns, old.isWrapped == wrapped,
                old.hyperlinkBytes <= linkBudget {
                 linkBudget -= old.hyperlinkBytes
-                captured[Int(clamping: scrollbar.offset) + Int(position)] = old
+                captured[rowNumber] = old
                 nextRows[id] = old
                 continue
             }
@@ -651,7 +696,7 @@ final class GhosttyVTDriver: @unchecked Sendable {
             var values: [NativeTerminalCell] = []
             values.reserveCapacity(columns)
             while ghostty_render_state_row_cells_next(cellIterator) {
-                values.append(try readCell(column: values.count, row: Int(clamping: scrollbar.offset) + Int(position),
+                values.append(try readCell(column: values.count, row: rowNumber,
                     linkBudget: &linkBudget, imagePlaceholderRow: imagePlaceholderRow))
             }
             // Dirty can mean a row moved, not that its content changed.
@@ -661,7 +706,7 @@ final class GhosttyVTDriver: @unchecked Sendable {
             } else {
                 row = NativeTerminalRow(id: id, cells: values, isWrapped: wrapped)
             }
-            captured[Int(clamping: scrollbar.offset) + Int(position)] = row
+            captured[rowNumber] = row
             nextRows[id] = row
         }
         previousRows = nextRows  // Bounded to the viewport + overscan, never all history.
@@ -692,14 +737,14 @@ final class GhosttyVTDriver: @unchecked Sendable {
         default: shape = .block
         }
         return NativeTerminalFrame(
-            columns: columns, terminalRows: rows, totalRows: Int(clamping: scrollbar.total),
+            columns: columns, terminalRows: rows, totalRows: frozen?.totalRows ?? Int(clamping: scrollbar.total),
             topRow: Int(clamping: scrollbar.offset), rows: captured,
-            cursor: .init(line: cursorLine,
+            cursor: frozen?.cursor ?? .init(line: cursorLine,
                           column: max(0, Int(cursorX) - (wideTail ? 1 : 0)),
                           visible: cursor.visible && cursorRow != nil,
                           blinking: cursor.blinking, shape: shape),
             foreground: NativeRGB(colors.foreground), background: NativeRGB(colors.background),
-            cursorColor: NativeRGB(colors.cursor_has_value ? colors.cursor : colors.foreground),
+            cursorColor: frozen?.cursorColor ?? NativeRGB(colors.cursor_has_value ? colors.cursor : colors.foreground),
             palette: palette, isAlternateScreen: screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE,
             selection: selection,
             imageSnapshot: imageSnapshot, accessibleText: formattedText)

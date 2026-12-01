@@ -8,6 +8,67 @@ import XCTest
 /// shown and neither a shell nor a Herdr connection is needed.
 @MainActor
 final class NativeTerminalMetalTests: XCTestCase {
+    func testScrollingDoesNotShowOldMetalDrawableAtNewRowWhileGPUIsBusy() throws {
+        guard MTLCreateSystemDefaultDevice() != nil,
+              MetalTerminalRenderer.shaderLibraryIsAvailable else { throw XCTSkip("Metal unavailable") }
+        let driver = try GhosttyVTDriver()
+        let view = NativeTerminalScrollView(driver: driver, frame: NSRect(x: 0, y: 0, width: 640, height: 245))
+        let window = NSWindow(contentRect: view.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.layoutSubtreeIfNeeded()
+        view.feed((0..<1000).map { "row-\($0)\r\n" }.joined())
+        try view.setMetal(true)
+        let surface = try XCTUnwrap(view.renderer.subviews.compactMap { $0 as? TerminalMetalLayerView }.first)
+        let metal = try XCTUnwrap(Mirror(reflecting: view.renderer).superclassMirror?.children
+            .first(where: { $0.label == "metalRenderer" })?.value as? MetalTerminalRenderer)
+        XCTAssertTrue(metal.waitForIdle())
+        XCTAssertGreaterThan(metal.completedRenders, 0)
+        let permit = try XCTUnwrap(Mirror(reflecting: metal).children
+            .first(where: { $0.label == "frameSemaphore" })?.value as? DispatchSemaphore)
+        let rendered = metal.completedRenders
+        let origin = view.renderer.frame.minY
+        do {
+            guard permit.wait(timeout: .now()) == .success else { return XCTFail("expected an idle Metal renderer") }
+            defer { permit.signal() }
+            view.feed("\r\u{1b}[2Kspinner")
+            let requested = view.contentView.bounds.minY - 4 * view.renderer.cellSize.height
+            view.contentView.scroll(to: NSPoint(x: 0, y: requested))
+            XCTAssertEqual(view.contentView.bounds.minY, requested)
+            XCTAssertLessThan(view.renderer.frame.minY, origin)
+            XCTAssertEqual(metal.completedRenders, rendered)
+            XCTAssertTrue(surface.isHidden, "the old Metal texture would otherwise be displayed at the new history row")
+        }
+        view.renderer.presentExternalFrame()
+        XCTAssertFalse(surface.isHidden)
+        XCTAssertGreaterThan(metal.completedRenders, rendered)
+        XCTAssertTrue(surface.metalLayer.presentsWithTransaction)
+
+        let backing = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: backing))
+        do {
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = context
+            let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
+            context.cgContext.setFillColor(NSColor.white.cgColor)
+            context.cgContext.fill(rect)
+            view.renderer.draw(rect)
+        }
+        XCTAssertEqual(backing.colorAt(x: 4, y: 4)?.alphaComponent, 0,
+                       "the temporary CPU drawing must not show through translucent Metal content")
+
+        view.contentView.scroll(to: NSPoint(x: 0, y: 50 * view.renderer.cellSize.height))
+        XCTAssertTrue(metal.waitForIdle())
+        view.renderer.presentExternalFrame()
+        XCTAssertTrue(metal.waitForIdle())
+        let beforeOffscreenOutput = metal.completedRenders
+        view.feed("\r\u{1b}[2Kspinner2")
+        XCTAssertEqual(metal.completedRenders, beforeOffscreenOutput)
+    }
+
     func testGhosttyFrameProducesMetalPixelsAndTracksPaletteChanges() throws {
         guard let device = MTLCreateSystemDefaultDevice(),
               MetalTerminalRenderer.shaderLibraryIsAvailable else {

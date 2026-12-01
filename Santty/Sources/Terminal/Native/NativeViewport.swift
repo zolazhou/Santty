@@ -34,7 +34,7 @@ struct NativeViewport: Equatable {
     var renderRows: Int { max(1, Int(ceil(viewportHeight / rowHeight)) + 2) }
     var renderOrigin: CGFloat { CGFloat(firstRow) * rowHeight }
     var renderHeight: CGFloat { CGFloat(renderRows) * rowHeight }
-    var isAtBottom: Bool { clampedOffset >= maximumOffset - 0.5 }
+    var isAtBottom: Bool { clampedOffset == maximumOffset }
 
     /// Includes AppKit's elastic displacement, not just the clamped VT viewport.
     func row(atViewportY y: CGFloat) -> Int? {

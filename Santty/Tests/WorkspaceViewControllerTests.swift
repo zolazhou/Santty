@@ -1751,6 +1751,39 @@ final class WorkspaceViewControllerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testNewFloatingAndDetachedPanesUseLastManualResize() throws {
+        let suite = "FloatingPaneTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let first = WorkspaceViewController()
+        first.debugLoadForTesting(floatingPaneDefaults: defaults)
+        first.debugToggleFloatingPane()
+        let originalSize = try XCTUnwrap(first.debugFloatingPaneFrame).size
+        XCTAssertTrue(first.performKeybindingAction(.movePaneDividerLeft))
+        XCTAssertTrue(first.performKeybindingAction(.movePaneDividerDown))
+        let firstSize = try XCTUnwrap(first.debugFloatingPaneFrame).size
+        XCTAssertEqual(firstSize.width, originalSize.width - WorkspaceFloatingPaneConfiguration.resizeStep, accuracy: 0.01)
+        XCTAssertEqual(firstSize.height, originalSize.height - WorkspaceFloatingPaneConfiguration.resizeStep, accuracy: 0.01)
+        first.debugToggleFloatingPane()
+
+        let second = WorkspaceViewController()
+        second.debugLoadForTesting(floatingPaneDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        second.debugToggleFloatingPane()
+        XCTAssertEqual(second.debugFloatingPaneFrame?.size, firstSize)
+        XCTAssertTrue(second.performKeybindingAction(.movePaneDividerLeft))
+        let latestSize = try XCTUnwrap(second.debugFloatingPaneFrame).size
+        second.debugToggleFloatingPane()
+        second.debugSplitFocusedPane(along: .horizontal)
+        second.debugDetachFocusedPane()
+        second.debugToggleDetachedPane(at: 0)
+        XCTAssertEqual(second.debugFloatingPaneFrame?.size, latestSize)
+
+        first.debugToggleFloatingPane()
+        XCTAssertEqual(first.debugFloatingPaneFrame?.size, firstSize)
+    }
+
     func testFocusRequestFromFloatingPaneKeepsItFloating() async throws {
         try await MainActor.run {
             let controller = Self.makeController()

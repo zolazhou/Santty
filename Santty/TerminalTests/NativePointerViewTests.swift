@@ -80,6 +80,33 @@ final class NativePointerViewTests: XCTestCase {
         XCTAssertTrue(view.routeWheel(event))
         XCTAssertEqual(bytes.data.count, count)
     }
+
+    func testSynchronizedSpinnerDoesNotDropNativeWheelEvents() throws {
+        let (window, view, bytes) = try setup()
+        defer { window.contentView = nil }
+        view.driver.feed("\u{1b}[?1000l")
+        let delta = Int32(ceil(view.renderer.cellSize.height * 0.75))
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                       wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+        let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+        for tick in 0..<8 {
+            view.driver.feed("\u{1b}[?2026h\r\u{1b}[2Kspinner-\(tick)")
+            XCTAssertNotNil(view.driver.renderHoldRemaining)
+            XCTAssertTrue(view.routeWheel(event), "AppKit must receive scroll input during a spinner redraw")
+            view.driver.feed("\u{1b}[?2026l")
+            XCTAssertTrue(view.routeWheel(event))
+        }
+        XCTAssertTrue(bytes.data.isEmpty)
+
+        view.driver.feed("\u{1b}[?1000h\u{1b}[?2026h")
+        XCTAssertFalse(view.routeWheel(event), "program-owned wheel input must not move native history")
+        XCTAssertTrue(bytes.data.isEmpty)
+        view.driver.feed("\u{1b}[?2026l")
+        XCTAssertFalse(view.routeWheel(event))
+        XCTAssertTrue(bytes.data.isEmpty, "held input must not count toward a program wheel step")
+        XCTAssertFalse(view.routeWheel(event))
+        XCTAssertFalse(bytes.data.isEmpty, "two unheld events should produce a program wheel step")
+    }
 }
 
 private final class PointerBytes: @unchecked Sendable {

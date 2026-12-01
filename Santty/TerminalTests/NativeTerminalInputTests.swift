@@ -341,6 +341,34 @@ final class NativeTerminalInputTests: XCTestCase {
         XCTAssertTrue(bytes.data.isEmpty)
     }
 
+    func testCompositionCaretFollowsEndOfMarkedText() throws {
+        let driver = try GhosttyVTDriver()
+        let terminal = NativeTerminalScrollView(driver: driver, frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let view = terminal.renderer
+        view.inputEnabled = true
+        terminal.refresh(resizeTerminal: true)
+        func programCursorVisible() -> Bool {
+            var visible = false
+            terminal.source.withFrame { frame, _, _ in visible = frame.cursorVisible }
+            return visible
+        }
+        XCTAssertTrue(programCursorVisible())
+        let selection = NSRange(location: 0, length: 0)
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        for text in ["kan", "kan'qi'lai"] {
+            view.setMarkedText(text, selectedRange: selection, replacementRange: replacement)
+            let label = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first)
+            let caret = view.subviews.compactMap { $0 as? NSBox }.first
+            XCTAssertEqual(caret?.frame.minX, label.frame.maxX)
+            XCTAssertEqual(caret?.frame.minY, label.frame.minY)
+            XCTAssertEqual(view.selectedRange(), selection)
+            XCTAssertFalse(programCursorVisible())
+        }
+        view.unmarkText()
+        XCTAssertTrue(programCursorVisible())
+        XCTAssertFalse(view.subviews.contains { $0 is NSBox })
+    }
+
     func testPreeditDeleteDoesNotEscapeToTerminalAndCommitWorksInReportAll() throws {
         for deletion in ["\u{8}", "\u{7f}"] {
             let driver = try GhosttyVTDriver()

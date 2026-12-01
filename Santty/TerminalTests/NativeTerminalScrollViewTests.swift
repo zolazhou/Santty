@@ -66,16 +66,25 @@ final class NativeTerminalScrollViewTests: XCTestCase {
         }
     }
 
-    func testSpinnerSynchronizedUpdateDoesNotUndoUserScroll() throws {
+    func testSpinnerDoesNotSnapOnePixelHistoryScrollToLiveBottom() throws {
+        let (window, view) = try makeView()
+        defer { window.contentView = nil }
+        let requested = view.contentView.bounds.minY - 0.5
+        view.contentView.scroll(to: NSPoint(x: 0, y: requested))
+        for output in ["\r\u{1b}[2Kspinner", "\r\nmore output"] {
+            view.feed(output)
+            XCTAssertEqual(view.contentView.bounds.minY, requested, accuracy: 0.01)
+        }
+        XCTAssertFalse(view.isAtLiveBottom)
+        view.scrollToLiveScreen()
+        XCTAssertTrue(view.isAtLiveBottom)
+    }
+
+    func testSynchronizedSpinnerAllowsScrollingAcrossCommittedHistory() throws {
         let (window, view) = try makeView()
         defer { window.contentView = nil }
         let h = view.renderer.cellSize.height
         view.contentView.scroll(to: NSPoint(x: 0, y: 100 * h + 5))
-        let published = try XCTUnwrap(view.presentedViewport)
-        let screenY = view.renderer.frame.minY - view.contentView.bounds.minY
-        let converted = view.source.convertedRows
-        let axValue = view.renderer.accessibilityValue() as? String
-        let axFrame = view.renderer.accessibilityFrame(for: NSRange(location: 0, length: 4))
         view.feed("\u{1b}[?2026h\r\u{1b}[2Kspinner")
         XCTAssertNotNil(view.driver.renderHoldRemaining)
         var requested = view.contentView.bounds.minY
@@ -85,12 +94,11 @@ final class NativeTerminalScrollViewTests: XCTestCase {
             view.refresh()
             XCTAssertEqual(view.contentView.bounds.minY, requested, accuracy: 0.01,
                            "a spinner redraw must not push user scrolling back down")
-            XCTAssertEqual(view.renderer.frame.minY - view.contentView.bounds.minY, screenY, accuracy: 0.01,
-                           "the held frame stays pinned, not relabeled as different history rows")
-            XCTAssertEqual(view.presentedViewport, published)
-            XCTAssertEqual(view.source.convertedRows, converted)
-            XCTAssertEqual(view.renderer.accessibilityValue() as? String, axValue)
-            XCTAssertEqual(view.renderer.accessibilityFrame(for: NSRange(location: 0, length: 4)), axFrame)
+            let row = Int(floor(requested / h))
+            XCTAssertEqual(view.renderer.frame.minY, CGFloat(row) * h, accuracy: 0.01)
+            XCTAssertEqual(view.presentedViewport?.offset, requested)
+            XCTAssertTrue((view.renderer.accessibilityValue() as? String)?.contains("line-\(row) ") == true)
+            XCTAssertFalse((view.renderer.accessibilityValue() as? String)?.contains("spinner") ?? true)
             XCTAssertNotNil(view.driver.renderHoldRemaining, "scrolling must not end synchronized output")
         }
         view.feed("\u{1b}[?2026l")
@@ -98,6 +106,38 @@ final class NativeTerminalScrollViewTests: XCTestCase {
         XCTAssertEqual(view.presentedViewport?.offset, requested)
         XCTAssertEqual(view.renderer.frame.minY, floor(requested / h) * h, accuracy: 0.01)
         XCTAssertNil(view.lastError)
+    }
+
+    func testHistoryScreenPositionTracksWheelBeforeSpinnerFrameCommits() throws {
+        let (window, view) = try makeView()
+        defer { window.contentView = nil }
+        let h = view.renderer.cellSize.height
+        let bottom = try XCTUnwrap(view.presentedViewport)
+        view.feed("\u{1b}[?2026h\r\u{1b}[2Kpartial-spinner")
+        let offsets = [bottom.renderOrigin + 3, bottom.renderOrigin - 3, bottom.renderOrigin - 3 * h - 3]
+        for requested in offsets {
+            view.contentView.scroll(to: NSPoint(x: 0, y: requested))
+            XCTAssertEqual(view.renderer.frame.minY, floor(requested / h) * h, accuracy: 0.01,
+                           "a published line should move continuously with the clip")
+            XCTAssertEqual(view.presentedViewport?.offset, requested)
+            XCTAssertFalse((view.renderer.accessibilityValue() as? String)?.contains("partial-spinner") ?? true)
+        }
+        view.feed("\u{1b}[?2026l")
+        XCTAssertEqual(view.contentView.bounds.minY, try XCTUnwrap(offsets.last), accuracy: 0.01)
+    }
+
+    func testScrollDuringHoldDoesNotPublishChangedLiveRows() throws {
+        let (window, view) = try makeView()
+        defer { window.contentView = nil }
+        let bottom = try XCTUnwrap(view.presentedViewport)
+        view.feed("\u{1b}[?2026h\u{1b}[H\u{1b}[2Kpartial-redraw")
+        let requested = bottom.renderOrigin - 3 * bottom.rowHeight - 3
+        view.contentView.scroll(to: NSPoint(x: 0, y: requested))
+        XCTAssertEqual(view.presentedViewport, bottom)
+        XCTAssertFalse((view.renderer.accessibilityValue() as? String)?.contains("partial-redraw") ?? true)
+        view.feed("\u{1b}[?2026l")
+        XCTAssertEqual(view.presentedViewport?.offset, requested)
+        XCTAssertTrue((view.renderer.accessibilityValue() as? String)?.contains("partial-redraw") == true)
     }
 
     func testScrollBackDuringHeldOutputDoesNotResumeBottomFollowing() throws {

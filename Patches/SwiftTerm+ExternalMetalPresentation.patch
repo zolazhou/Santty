@@ -1,0 +1,140 @@
+--- a/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
++++ b/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
+@@ -1342,7 +1342,7 @@
+     /// A main-actor MTKView adapter supplies `frame`. The detached layer path
+     /// acquires one from `renderSurface`. In both cases snapshot preparation,
+     /// including terminal-lock work, finishes before drawable acquisition.
+-    func render(frame suppliedFrame: MetalDrawableFrame? = nil) {
++    func render(frame suppliedFrame: MetalDrawableFrame? = nil, presentInTransaction: Bool = false) {
+         // Same event as the Core Graphics draw: only one renderer is active at
+         // a time, and the report names which. Needed to compare the two paths
+         // and to grade io-gaps.md G1.
+@@ -1612,9 +1612,13 @@
+         if capturesRenderedTexture {
+             lastRenderedTexture = drawable.texture
+         }
+-        commandBuffer.present(drawable)
++        if !presentInTransaction { commandBuffer.present(drawable) }
+         bufferPool.commit(commandBuffer: commandBuffer)
+         commandBuffer.commit()
++        if presentInTransaction {
++            commandBuffer.waitUntilScheduled()
++            drawable.present()
++        }
+         if waitForCompletionAfterCommit {
+             // Testing only: makes the drawable texture readable right after
+             // render() returns, so a test can compare what two surfaces
+--- a/Sources/SwiftTerm/Mac/MacTerminalRenderView.swift
++++ b/Sources/SwiftTerm/Mac/MacTerminalRenderView.swift
+@@ -201,7 +201,7 @@
+     /// at the new document position. Fractional scrolling needs no new frame.
+     /// Normal output should continue to use requestRedraw() for coalescing.
+     public func presentExternalFrame() {
+-        frameTick()
++        frameTick(externalRefresh: true)
+     }
+ 
+     // MARK: CoreGraphicsPaintHost
+@@ -311,15 +311,16 @@
+     }
+ 
+     open override func draw (_ dirtyRect: NSRect) {
+-#if canImport(MetalKit)
+-        // The Metal surface covers the view, except while it is hidden
+-        // because there is no frame.
+-        if metalRenderer != nil, metalSurface?.isHidden == false { return }
+-#endif
+         guard let context = NSGraphicsContext.current?.cgContext else { return }
+         // Layer-backed drawing can pass an unbounded rectangle.
+         let clipped = dirtyRect.intersection(bounds)
+         let rect = clipped.isNull || clipped.isInfinite ? bounds : clipped
++#if canImport(MetalKit)
++        if metalRenderer != nil, metalSurface?.isHidden == false {
++            context.clear(rect)
++            return
++        }
++#endif
+         nativeBackgroundColor.setFill()
+         context.fill(rect)
+         drawTerminalContents(dirtyRect: rect, context: context, bufferOffset: 0)
+@@ -404,7 +405,7 @@
+         return value
+     }
+ 
+-    func frameTick () {
++    func frameTick (externalRefresh: Bool = false) {
+         guard let source = frameSource else {
+             showEmpty()
+             return
+@@ -412,11 +413,25 @@
+         guard let viewState = captureFrameViewState(),
+               let prepared = owner.prepare(source: source, viewState: viewState) else { return }
+ #if canImport(MetalKit)
+-        if let metalRenderer {
+-            metalSurface?.isHidden = false
+-            // The renderer draws the whole frame, cursor included. It keeps
+-            // the rows it built, so an unchanged row costs little.
++        if let metalRenderer, let metalSurface {
++            let moved = presentedMetalFrame != frame
++            if externalRefresh, !moved, !metalSurface.isHidden, prepared.damage == .none { return }
++            let submitted = metalRenderer.completedRenders
++            let clearBacking = metalSurface.isHidden || presentedMetalFrame == nil
++            metalSurface.isHidden = false
+             renderMetalFrame(metalRenderer, viewState: viewState)
++            if metalRenderer.completedRenders != submitted {
++                presentedMetalFrame = frame
++            } else if moved {
++                // Display the prepared Core Graphics snapshot while Metal cannot submit at this origin.
++                metalSurface.isHidden = true
++                caretView?.isHidden = false
++                setNeedsDisplay(bounds)
++                updateCaret(prepared.cursor, rows: prepared.rows)
++                return
++            }
++            if clearBacking { setNeedsDisplay(bounds) }
++            caretView?.isHidden = true
+             return
+         }
+ #endif
+@@ -441,6 +456,7 @@
+ #if canImport(MetalKit)
+         // The renderer cannot draw without a snapshot, so hide its surface
+         // and let draw(_:) fill the background.
++        presentedMetalFrame = nil
+         if let metalSurface, !metalSurface.isHidden {
+             metalSurface.isHidden = true
+             changed = true
+@@ -533,6 +549,7 @@
+ 
+     private var metalSurface: TerminalMetalLayerView?
+     private var metalRenderer: MetalTerminalRenderer?
++    private var presentedMetalFrame: CGRect?
+     private weak var metalBoundWindow: NSWindow?
+ 
+     /// Whether the view draws with the Metal renderer.
+@@ -562,6 +579,8 @@
+         surface.autoresizingMask = [.width, .height]
+         surface.renderDevice = device
+         surface.metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
++        // Present the texture in the same transaction as the virtual document position.
++        surface.metalLayer.presentsWithTransaction = true
+         surface.metalLayer.isOpaque = nativeBackgroundColor.alphaComponent >= 1
+         surface.renderContentsScale = backingScaleFactor()
+         let renderer = try MetalTerminalRenderer(target: surface)
+@@ -583,6 +602,7 @@
+         metalSurface?.removeFromSuperview()
+         metalSurface = nil
+         metalRenderer = nil
++        presentedMetalFrame = nil
+         metalBoundWindow = nil
+         caretView?.isHidden = false
+         needsDisplay = true
+@@ -592,7 +612,7 @@
+     private func renderMetalFrame (_ renderer: MetalTerminalRenderer, viewState: FrameViewState) {
+         owner.withSnapshotForDrawing(viewState: viewState) { snapshot, context in
+             renderer.prepareSnapshotForImmediateDraw(snapshot: snapshot, context: context)
+-            renderer.render()
++            renderer.render(presentInTransaction: true)
+             renderer.discardPreparedSnapshot()
+         }
+     }

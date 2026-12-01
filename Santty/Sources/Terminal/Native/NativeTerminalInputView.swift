@@ -105,11 +105,29 @@ final class NativeTerminalInputView: TerminalRenderView, @MainActor NSTextInputC
     private var interpreted = false
     var optionBehavior: NativeOptionBehavior = .text { didSet { resetInputState() } }
     private var keys = NativeKeySequence()
-    private var marked = NSAttributedString(string: "")
+    private var marked = NSAttributedString(string: "") {
+        didSet {
+            guard (oldValue.length > 0) != hasMarkedText() else { return }
+            (frameSource as? SwiftTermFrameSource)?.hasCompositionCaret = hasMarkedText()
+            requestRedraw()
+        }
+    }
     private var markedSelection = NSRange(location: 0, length: 0)
     private let preedit = NSTextField(labelWithString: "")
+    private let preeditCaret: NSBox = {
+        let caret = NSBox()
+        caret.boxType = .custom
+        caret.borderType = .noBorder
+        caret.setAccessibilityElement(false)
+        return caret
+    }()
 
     override var acceptsFirstResponder: Bool { inputEnabled || onPointerEvent != nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        positionPreedit()
+    }
 
     isolated deinit {
         if let modifierMonitor { NSEvent.removeMonitor(modifierMonitor) }
@@ -378,7 +396,10 @@ final class NativeTerminalInputView: TerminalRenderView, @MainActor NSTextInputC
         preedit.textColor = nativeForegroundColor
         preedit.backgroundColor = nativeBackgroundColor
         preedit.drawsBackground = true
-        if preedit.superview == nil { addSubview(preedit) }
+        if preedit.superview == nil {
+            addSubview(preedit)
+            addSubview(preeditCaret, positioned: .above, relativeTo: preedit)
+        }
         positionPreedit()
     }
 
@@ -399,6 +420,7 @@ final class NativeTerminalInputView: TerminalRenderView, @MainActor NSTextInputC
         marked = NSAttributedString(string: "")
         markedSelection = NSRange(location: 0, length: 0)
         preedit.removeFromSuperview()
+        preeditCaret.removeFromSuperview()
     }
 
     private func positionPreedit() {
@@ -407,6 +429,8 @@ final class NativeTerminalInputView: TerminalRenderView, @MainActor NSTextInputC
         preedit.frame = NSRect(x: cell.minX, y: cell.minY,
                               width: max(cell.width, preedit.intrinsicContentSize.width),
                               height: cell.height)
+        preeditCaret.fillColor = caretColor ?? nativeForegroundColor
+        preeditCaret.frame = NSRect(x: preedit.frame.maxX, y: cell.minY, width: 2, height: cell.height)
     }
 
     func resetInputState() {

@@ -164,11 +164,18 @@ final class NativeTerminalPaneSession {
         return intent
     }
     func validateClose(_ intent: CloseIntent) throws {
-        if let closeIntent, closeIntent != normalized(intent) { throw Failure.conflictingCloseIntent }
+        let chosen = normalized(intent)
+        if let closeIntent, closeIntent != chosen {
+            guard chosen == .detach, isClosed || (cleanup == nil && lastCloseError != nil) else {
+                throw Failure.conflictingCloseIntent
+            }
+        }
     }
     func beginClosing(_ intent: CloseIntent) throws {
         try validateClose(intent)
+        guard !isClosed else { return }
         closeIntent = normalized(intent); isClosing = true
+        lastCloseError = nil
         output.setInputEnabled(false)
         localSession?.beginClosing()
         changed()

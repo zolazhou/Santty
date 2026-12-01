@@ -38,10 +38,13 @@ final class GhosttyVTHistoryAnchor {
 
     /// Called immediately after capture(), whose integer viewport is now known.
     /// The viewport lookup avoids scanning history to create a reference.
-    func track(viewportRow: Int) throws {
+    func track(viewportRow: Int) throws { try track(row: viewportRow, in: GHOSTTY_POINT_TAG_VIEWPORT) }
+    func track(screenRow: Int) throws { try track(row: screenRow, in: GHOSTTY_POINT_TAG_SCREEN) }
+
+    private func track(row: Int, in space: GhosttyPointTag) throws {
         var point = GhosttyPoint()
-        point.tag = GHOSTTY_POINT_TAG_VIEWPORT
-        point.value.coordinate = .init(x: 0, y: UInt32(clamping: viewportRow))
+        point.tag = space
+        point.value.coordinate = .init(x: 0, y: UInt32(clamping: row))
         if let reference {
             try check(ghostty_tracked_grid_ref_set(reference, terminal, point))
         } else {

@@ -44,6 +44,10 @@ if ! grep -Fq 'public func destinationRect(' "$root/SwiftTerm/Sources/SwiftTerm/
     patch -s -d "$root/SwiftTerm" -p1 < "$repo_dir/Patches/SwiftTerm+ImageGeometryVisibility.patch"
 fi
 
+if ! grep -Fq 'presentInTransaction: Bool' "$root/SwiftTerm/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift"; then
+    patch -s -d "$root/SwiftTerm" -p1 < "$repo_dir/Patches/SwiftTerm+ExternalMetalPresentation.patch"
+fi
+
 if ! grep -Fq 'public struct LocalProcessTerminalInfo' "$root/SwiftTerm/Sources/SwiftTerm/LocalProcess.swift"; then
     patch -s -d "$root/SwiftTerm" -p1 < "$repo_dir/Patches/SwiftTerm+LocalPTYHost.patch"
 fi
