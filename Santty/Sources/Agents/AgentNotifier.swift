@@ -5,6 +5,7 @@ import UserNotifications
 final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = AgentNotifier()
     var onActivate: ((HerdrTerminalBinding) -> Void)?
+    var onActivatePane: ((UUID) -> Void)?
     var onReadMessage: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
@@ -15,6 +16,15 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     func notifyAgent(_ message: AgentMessage) {
         guard let request = request(for: message) else { return }
+        deliver(request)
+    }
+
+    func notifyNativeAgent(paneID: UUID, title: String, body: String) {
+        let request = request(forNativeAgentPaneID: paneID, title: title, body: body)
+        deliver(request)
+    }
+
+    private func deliver(_ request: UNNotificationRequest) {
         Task { [weak self] in
             let center = UNUserNotificationCenter.current()
             do {
@@ -22,6 +32,24 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
                 try await center.add(request)
             } catch { self?.onError?(error.localizedDescription) }
         }
+    }
+
+    func request(forNativeAgentPaneID paneID: UUID, title: String, body: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = shortened(title)
+        content.body = shortened(body)
+        content.sound = .default
+        content.userInfo = ["nativeAgentPaneID": paneID.uuidString]
+        return UNNotificationRequest(
+            identifier: "native.agent.\(paneID.uuidString).\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+    }
+
+    static func nativeAgentPaneID(from userInfo: [AnyHashable: Any]) -> UUID? {
+        guard let raw = userInfo["nativeAgentPaneID"] as? String else { return nil }
+        return UUID(uuidString: raw)
     }
 
     func request(for message: AgentMessage) -> UNNotificationRequest? {
@@ -53,10 +81,13 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             let messageID = response.notification.request.identifier.hasPrefix("herdr.agent.")
                 ? String(response.notification.request.identifier.dropFirst("herdr.agent.".count)) : nil
             let encoded = info["herdrTarget"] as? String
+            let nativePaneIDString = info["nativeAgentPaneID"] as? String
             Task { @MainActor [weak self] in
                 if let encoded, let binding = Self.target(from: ["herdrTarget": encoded]) {
                     if let messageID { self?.onReadMessage?(messageID) }
                     self?.onActivate?(binding)
+                } else if let nativePaneIDString, let paneID = UUID(uuidString: nativePaneIDString) {
+                    self?.onActivatePane?(paneID)
                 }
             }
         }

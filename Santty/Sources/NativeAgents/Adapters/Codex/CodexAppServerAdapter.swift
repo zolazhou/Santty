@@ -1,0 +1,493 @@
+import Foundation
+
+/// Native direct adapter for OpenAI Codex (`codex app-server`), using bidirectional
+/// JSON-RPC 2.0 over stdio without requiring any external Node/ACP wrapper.
+actor CodexAppServerAdapter: AgentProviderAdapter {
+    typealias TransportFactory = @Sendable (_ workingDirectory: String) async throws -> any AgentLineTransport
+
+    nonisolated let providerID: NativeAgentProviderID = .codex
+    nonisolated let events: AsyncStream<AgentSessionEvent>
+
+    private let continuation: AsyncStream<AgentSessionEvent>.Continuation
+    private let transportFactory: TransportFactory
+
+    private var rpcClient: JSONRPCClient?
+    private var threadID: String?
+    private var workingDirectory: String = ""
+    private var selectedModelID: String?
+    private var selectedReasoningEffort: String?
+    private var permissionMode: NativeAgentPermissionMode = .ask
+    private var activeClientTurnID: String?
+    private var activeServerTurnID: String?
+    private var accumulatedToolOutputs: [String: String] = [:]
+    private var latestUsage: AgentTokenUsage?
+    private var turnCompletionWaiter: CheckedContinuation<Void, Error>?
+    private var pendingApprovals: [String: CheckedContinuation<AgentApprovalDecision, Never>] = [:]
+    private var approvalCounter: UInt64 = 0
+    private var isStopped = false
+
+    init(transportFactory: @escaping TransportFactory) {
+        let (stream, continuation) = AsyncStream<AgentSessionEvent>.makeStream(bufferingPolicy: .unbounded)
+        self.events = stream
+        self.continuation = continuation
+        self.transportFactory = transportFactory
+    }
+
+    static func localProcess(
+        executableOverridePath: String? = nil,
+        extraArguments: [String] = [],
+        extraEnvironment: [String: String] = [:]
+    ) -> CodexAppServerAdapter {
+        CodexAppServerAdapter { workingDirectory in
+            try await Task.detached {
+                let resolved = try LoginShellEnvironment.resolveExecutable(
+                    named: NativeAgentProviderDescriptor.codex.executableName,
+                    overridePath: executableOverridePath
+                )
+                var env = resolved.environment
+                for (key, value) in extraEnvironment {
+                    env[key] = value
+                }
+                let config = StdioLineTransport.Configuration(
+                    executableURL: resolved.url,
+                    arguments: ["app-server", "--stdio"] + extraArguments,
+                    workingDirectoryURL: URL(fileURLWithPath: workingDirectory),
+                    environment: env
+                )
+                return try StdioLineTransport(configuration: config)
+            }.value
+        }
+    }
+
+    func startSession(_ request: AgentSessionStartRequest) async throws -> AgentSessionStartResult {
+        guard !isStopped else {
+            throw AgentTransportError("Codex adapter has been stopped", kind: .closed)
+        }
+        self.workingDirectory = request.workingDirectory
+        self.permissionMode = request.permissionMode
+        self.selectedModelID = request.modelID
+        self.selectedReasoningEffort = request.reasoningEffort
+
+        let transport = try await transportFactory(request.workingDirectory)
+        let client = JSONRPCClient(transport: transport)
+        await client.setHandlers(
+            onNotification: { [weak self] notification in
+                await self?.handleNotification(notification)
+            },
+            onServerRequest: { [weak self] incoming in
+                guard let self else {
+                    return .failure(JSONRPCErrorObject(code: -32000, message: "Client deallocated"))
+                }
+                return await self.handleServerRequest(incoming)
+            }
+        )
+        await client.start()
+        self.rpcClient = client
+
+        do {
+            let initRaw = try await client.call(
+                method: "initialize",
+                params: CodexAppServerProtocol.initializeParams(),
+                timeout: .seconds(20)
+            )
+            try await client.notify(method: "initialized", params: .object([:]))
+
+            let serverVersion = initRaw["userAgent"]?.stringValue ?? initRaw["version"]?.stringValue
+
+            // Best-effort model discovery
+            var models: [NativeAgentModelInfo] = []
+            var defaultModel: String?
+            var defaultReasoning: String?
+            if let modelRaw = try? await client.call(method: "model/list", params: .object([:]), timeout: .seconds(10)) {
+                let parsed = CodexAppServerProtocol.parseModels(modelRaw)
+                models = parsed.models
+                defaultModel = parsed.defaultModelID
+                defaultReasoning = parsed.defaultReasoningEffort
+            }
+
+            let effectiveModel = request.modelID ?? defaultModel
+            self.selectedModelID = effectiveModel
+            let effectiveReasoning = request.reasoningEffort
+                ?? models.first(where: { $0.id == effectiveModel })?.defaultReasoningID
+                ?? defaultReasoning
+            self.selectedReasoningEffort = effectiveReasoning
+
+            let policy = CodexAppServerProtocol.policyFields(for: request.permissionMode)
+            var threadParams: [String: AgentJSONValue] = [
+                "cwd": .string(request.workingDirectory),
+                "approvalPolicy": .string(policy.approvalPolicy),
+                "sandbox": .string(policy.sandbox),
+                "approvalsReviewer": .string("user"),
+            ]
+            if let effectiveModel, !effectiveModel.isEmpty {
+                threadParams["model"] = .string(effectiveModel)
+            }
+
+            let threadRaw: AgentJSONValue
+            var didFallbackToNewSession = false
+            if let resumeID = request.resumeSessionID, !resumeID.isEmpty {
+                threadParams["threadId"] = .string(resumeID)
+                do {
+                    threadRaw = try await client.call(
+                        method: "thread/resume",
+                        params: .object(threadParams),
+                        timeout: .seconds(20)
+                    )
+                } catch {
+                    // Fall back to starting a fresh thread if the saved thread no longer exists.
+                    didFallbackToNewSession = true
+                    threadParams.removeValue(forKey: "threadId")
+                    threadRaw = try await client.call(
+                        method: "thread/start",
+                        params: .object(threadParams),
+                        timeout: .seconds(20)
+                    )
+                }
+            } else {
+                threadRaw = try await client.call(
+                    method: "thread/start",
+                    params: .object(threadParams),
+                    timeout: .seconds(20)
+                )
+            }
+
+            let resolvedThreadID = try CodexAppServerProtocol.parseThreadID(threadRaw)
+            self.threadID = resolvedThreadID
+
+            let capabilities = NativeAgentCapabilities(
+                supportsResume: true,
+                supportsSessionList: true,
+                supportsImageInput: true,
+                supportsModelSelection: !models.isEmpty,
+                supportsPermissionModes: true,
+                supportsSteering: true,
+                supportsSlashCommands: false
+            )
+
+            let result = AgentSessionStartResult(
+                sessionID: resolvedThreadID,
+                serverName: "Codex App Server",
+                serverVersion: serverVersion,
+                capabilities: capabilities,
+                models: models,
+                selectedModelID: effectiveModel,
+                selectedReasoningEffort: effectiveReasoning,
+                didFallbackToNewSession: didFallbackToNewSession
+            )
+            continuation.yield(.sessionReady(
+                sessionID: result.sessionID,
+                serverName: result.serverName,
+                serverVersion: result.serverVersion,
+                capabilities: result.capabilities,
+                models: result.models,
+                selectedModelID: result.selectedModelID,
+                selectedReasoningEffort: result.selectedReasoningEffort
+            ))
+            return result
+        } catch {
+            await client.close()
+            self.rpcClient = nil
+            throw error
+        }
+    }
+
+    func sendPrompt(_ request: AgentPromptRequest) async throws {
+        guard let client = rpcClient, let threadID else {
+            throw AgentTransportError("Codex session is not connected", kind: .closed)
+        }
+        guard activeClientTurnID == nil else {
+            throw AgentTransportError("A Codex turn is already running", kind: .protocolError)
+        }
+
+        activeClientTurnID = request.turnID
+        activeServerTurnID = nil
+        accumulatedToolOutputs.removeAll()
+        latestUsage = nil
+        continuation.yield(.turnStarted(turnID: request.turnID))
+
+        let policy = CodexAppServerProtocol.policyFields(for: permissionMode)
+        var params: [String: AgentJSONValue] = [
+            "threadId": .string(threadID),
+            "cwd": .string(workingDirectory),
+            "approvalPolicy": .string(policy.approvalPolicy),
+            "approvalsReviewer": .string("user"),
+            "input": .array([
+                .object([
+                    "type": .string("text"),
+                    "text": .string(request.text),
+                ]),
+            ]),
+        ]
+        if let selectedModelID, !selectedModelID.isEmpty {
+            params["model"] = .string(selectedModelID)
+        }
+        if let selectedReasoningEffort, !selectedReasoningEffort.isEmpty {
+            params["effort"] = .string(selectedReasoningEffort)
+        }
+
+        do {
+            let startReply = try await client.call(method: "turn/start", params: .object(params), timeout: .seconds(30))
+            if let serverTurnID = startReply["turn"]?["id"]?.stringValue ?? startReply["turnId"]?.stringValue {
+                activeServerTurnID = serverTurnID
+            }
+
+            // Wait until `turn/completed` arrives (or cancellation/disconnect).
+            if activeClientTurnID == request.turnID {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    if activeClientTurnID != request.turnID {
+                        cont.resume()
+                    } else if isStopped {
+                        cont.resume(throwing: AgentTransportError("Codex session closed", kind: .closed))
+                    } else {
+                        turnCompletionWaiter = cont
+                    }
+                }
+            }
+        } catch {
+            activeClientTurnID = nil
+            activeServerTurnID = nil
+            finishTurnWaiter(with: .success(()))
+            if let transportError = error as? AgentTransportError, transportError.kind == .closed {
+                continuation.yield(.disconnected(reason: transportError.message))
+            } else {
+                continuation.yield(.error(message: error.localizedDescription, recoverable: true))
+            }
+            throw error
+        }
+    }
+
+    func cancelTurn() async throws {
+        guard let client = rpcClient, let threadID else { return }
+        cancelAllPendingApprovals()
+        guard let serverTurnID = activeServerTurnID else { return }
+        _ = try? await client.call(
+            method: "turn/interrupt",
+            params: .object([
+                "threadId": .string(threadID),
+                "turnId": .string(serverTurnID),
+            ]),
+            timeout: .seconds(10)
+        )
+    }
+
+    func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {
+        guard let waiting = pendingApprovals.removeValue(forKey: requestID) else { return }
+        continuation.yield(.approvalResolved(requestID: requestID, decision: decision))
+        waiting.resume(returning: decision)
+    }
+
+    func setModel(_ modelID: String, reasoningEffort: String?) async throws {
+        selectedModelID = modelID
+        selectedReasoningEffort = reasoningEffort
+        continuation.yield(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
+    }
+
+    func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {
+        permissionMode = mode
+    }
+
+    func stop() async {
+        guard !isStopped else { return }
+        isStopped = true
+        cancelAllPendingApprovals()
+        finishTurnWaiter(with: .failure(AgentTransportError("Codex session stopped", kind: .closed)))
+        if let client = rpcClient {
+            await client.close()
+            rpcClient = nil
+        }
+        activeClientTurnID = nil
+        activeServerTurnID = nil
+        continuation.finish()
+    }
+
+    // MARK: - Notifications & Server Requests
+
+    private func handleNotification(_ notification: JSONRPCNotification) {
+        let params = notification.params
+        let turnID = activeClientTurnID
+
+        switch notification.method {
+        case "turn/started":
+            if let serverID = params?["turn"]?["id"]?.stringValue ?? params?["turnId"]?.stringValue {
+                activeServerTurnID = serverID
+            }
+
+        case "item/agentMessage/delta":
+            if let delta = params?["delta"]?.stringValue, !delta.isEmpty {
+                let itemID = params?["itemId"]?.stringValue
+                continuation.yield(.textDelta(turnID: turnID, itemID: itemID, delta: delta))
+            }
+
+        case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
+            if let delta = params?["delta"]?.stringValue, !delta.isEmpty {
+                let itemID = params?["itemId"]?.stringValue
+                continuation.yield(.thinkingDelta(turnID: turnID, itemID: itemID, delta: delta))
+            }
+
+        case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+            if let itemID = params?["itemId"]?.stringValue,
+               let delta = params?["delta"]?.stringValue, !delta.isEmpty {
+                let updated = (accumulatedToolOutputs[itemID] ?? "") + delta
+                accumulatedToolOutputs[itemID] = updated
+                continuation.yield(.toolCallUpdated(
+                    turnID: turnID,
+                    callID: itemID,
+                    title: nil,
+                    kind: nil,
+                    status: .inProgress,
+                    locations: nil,
+                    rawInput: nil,
+                    outputText: updated,
+                    diffs: nil
+                ))
+            }
+
+        case "item/started":
+            if let item = params?["item"],
+               let snapshot = CodexAppServerProtocol.parseToolCall(from: item, fallbackStatus: .inProgress) {
+                continuation.yield(.toolCallStarted(turnID: turnID, call: snapshot))
+            }
+
+        case "item/completed":
+            if let item = params?["item"],
+               let snapshot = CodexAppServerProtocol.parseToolCall(from: item, fallbackStatus: .completed) {
+                let mergedOutput = snapshot.outputText ?? accumulatedToolOutputs[snapshot.id]
+                continuation.yield(.toolCallUpdated(
+                    turnID: turnID,
+                    callID: snapshot.id,
+                    title: snapshot.title,
+                    kind: snapshot.kind,
+                    status: snapshot.status,
+                    locations: snapshot.locations.isEmpty ? nil : snapshot.locations,
+                    rawInput: snapshot.rawInput,
+                    outputText: mergedOutput,
+                    diffs: snapshot.diffs.isEmpty ? nil : snapshot.diffs
+                ))
+            }
+
+        case "turn/plan/updated":
+            let entries = CodexAppServerProtocol.parsePlanEntries(params)
+            if !entries.isEmpty {
+                continuation.yield(.planUpdated(turnID: turnID, entries: entries))
+            }
+
+        case "thread/tokenUsage/updated":
+            if let usage = params?["tokenUsage"]?["last"] ?? params?["tokenUsage"]?["total"] ?? params?["usage"] {
+                latestUsage = AgentTokenUsage(
+                    inputTokens: usage["inputTokens"]?.intValue,
+                    outputTokens: usage["outputTokens"]?.intValue,
+                    cachedTokens: usage["cachedInputTokens"]?.intValue,
+                    costUSD: nil
+                )
+            }
+
+        case "turn/completed":
+            let turnObj = params?["turn"]
+            let rawStatus = turnObj?["status"]?.stringValue?.lowercased()
+            let errorMessage = turnObj?["error"]?["message"]?.stringValue
+            let completedTurnID = activeClientTurnID
+            activeClientTurnID = nil
+            activeServerTurnID = nil
+
+            if rawStatus == "failed", let errorMessage, !errorMessage.isEmpty {
+                continuation.yield(.error(message: errorMessage, recoverable: true))
+            } else {
+                let stopReason: AgentStopReason
+                switch rawStatus {
+                case "interrupted", "cancelled", "canceled": stopReason = .cancelled
+                default: stopReason = .endTurn
+                }
+                continuation.yield(.turnCompleted(turnID: completedTurnID, stopReason: stopReason, usage: latestUsage))
+            }
+            finishTurnWaiter(with: .success(()))
+
+        case "error":
+            if let message = params?["error"]?["message"]?.stringValue ?? params?["message"]?.stringValue {
+                let willRetry = params?["willRetry"]?.boolValue ?? false
+                if willRetry {
+                    continuation.yield(.notice("Retrying: \(message)"))
+                } else {
+                    continuation.yield(.error(message: message, recoverable: true))
+                }
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func handleServerRequest(_ request: JSONRPCIncomingRequest) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
+        switch request.method {
+        case "item/commandExecution/requestApproval",
+             "item/fileChange/requestApproval",
+             "execCommandApproval",
+             "applyPatchApproval",
+             "item/permissions/requestApproval":
+            return await handleApproval(method: request.method, params: request.params)
+        default:
+            return .failure(
+                JSONRPCErrorObject(code: -32601, message: "Santty Codex client does not handle '\(request.method)'")
+            )
+        }
+    }
+
+    private func handleApproval(method: String, params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
+        approvalCounter &+= 1
+        let requestID = "codex-appr-\(approvalCounter)"
+        let approval = CodexAppServerProtocol.parseApprovalRequest(requestID: requestID, method: method, params: params)
+
+        if let autoDecision = automaticDecision(for: approval) {
+            continuation.yield(.approvalRequested(approval))
+            continuation.yield(.approvalResolved(requestID: approval.id, decision: autoDecision))
+            return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: autoDecision, method: method))
+        }
+
+        continuation.yield(.approvalRequested(approval))
+        let decision = await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<AgentApprovalDecision, Never>) in
+                if isStopped {
+                    cont.resume(returning: .cancelled)
+                } else {
+                    pendingApprovals[approval.id] = cont
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelPendingApproval(requestID: approval.id)
+            }
+        }
+        return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: decision, method: method))
+    }
+
+    private func automaticDecision(for request: AgentApprovalRequest) -> AgentApprovalDecision? {
+        switch permissionMode {
+        case .ask:
+            return nil
+        case .autoEdit:
+            return request.kind == .edit ? .selected(optionID: "accept") : nil
+        case .fullAccess:
+            return .selected(optionID: "acceptForSession")
+        }
+    }
+
+    private func cancelPendingApproval(requestID: String) {
+        guard let waiting = pendingApprovals.removeValue(forKey: requestID) else { return }
+        continuation.yield(.approvalResolved(requestID: requestID, decision: .cancelled))
+        waiting.resume(returning: .cancelled)
+    }
+
+    private func cancelAllPendingApprovals() {
+        let all = pendingApprovals
+        pendingApprovals.removeAll()
+        for (requestID, waiting) in all {
+            continuation.yield(.approvalResolved(requestID: requestID, decision: .cancelled))
+            waiting.resume(returning: .cancelled)
+        }
+    }
+
+    private func finishTurnWaiter(with result: Result<Void, Error>) {
+        guard let waiter = turnCompletionWaiter else { return }
+        turnCompletionWaiter = nil
+        waiter.resume(with: result)
+    }
+}

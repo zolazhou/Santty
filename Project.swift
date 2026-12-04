@@ -62,6 +62,10 @@ let project = Project(
             url: "https://github.com/sparkle-project/Sparkle",
             requirement: .upToNextMajor(from: "2.8.0")
         ),
+        .remote(
+            url: "https://github.com/swiftlang/swift-markdown",
+            requirement: .upToNextMajor(from: "0.5.0")
+        ),
     ],
     settings: .settings(
         base: [
@@ -100,6 +104,7 @@ let project = Project(
                 .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
                 .package(product: "KeyboardShortcuts"),
                 .package(product: "Sparkle"),
+                .package(product: "Markdown"),
                 .sdk(name: "AppKit", type: .framework),
                 .sdk(name: "CoreGraphics", type: .framework),
                 .sdk(name: "CoreText", type: .framework),
@@ -109,6 +114,7 @@ let project = Project(
                 .sdk(name: "MetalKit", type: .framework),
                 .sdk(name: "IOKit", type: .framework),
                 .sdk(name: "Carbon", type: .framework),
+                .sdk(name: "sqlite3", type: .library),
             ],
             settings: .settings(
                 base: [

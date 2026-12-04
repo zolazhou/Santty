@@ -1,0 +1,983 @@
+import AppKit
+
+/// Host container matching Santty's pane chrome (`ListPaneHostView` / `TerminalPaneHostView`):
+/// vibrancy, corner radius, focus border, `PaneNameBadgeView`, and global dark appearance inheritance.
+@MainActor
+final class AgentSessionHostView: NSView {
+    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(
+        tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
+    )
+    let nameBadge = PaneNameBadgeView()
+    let timelineView = AgentTimelineTableView()
+    let approvalPanelView = AgentApprovalPanelView()
+    let composerView = AgentComposerView()
+    let completionPanelView = AgentComposerCompletionPanelView()
+
+    var onFocus: (() -> Void)?
+    var isFocused = false
+    var isFloating = false
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        addSubview(vibrancyView)
+        addSubview(timelineView)
+        addSubview(approvalPanelView)
+        addSubview(composerView)
+        addSubview(completionPanelView)
+        addSubview(nameBadge)
+        updateAppearance()
+    }
+
+    convenience init() { self.init(frame: .zero) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func mouseDown(with event: NSEvent) {
+        onFocus?()
+        super.mouseDown(with: event)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    override func layout() {
+        super.layout()
+        vibrancyView.frame = bounds
+        let contentBounds = bounds.insetBy(dx: 2, dy: 2)
+        let composerH = min(
+            max(114, composerView.preferredHeight(forWidth: contentBounds.width)),
+            max(114, floor(contentBounds.height * 0.42))
+        )
+        let approvalH: CGFloat = approvalPanelView.hasPendingApproval
+            ? min(
+                approvalPanelView.preferredHeight(forWidth: contentBounds.width),
+                max(120, floor((contentBounds.height - composerH) * 0.62))
+            )
+            : 0
+        let timelineH = max(0, contentBounds.height - composerH - approvalH)
+        timelineView.frame = NSRect(x: contentBounds.minX, y: contentBounds.minY, width: contentBounds.width, height: timelineH)
+        approvalPanelView.frame = NSRect(x: contentBounds.minX, y: timelineView.frame.maxY, width: contentBounds.width, height: approvalH)
+        composerView.frame = NSRect(x: contentBounds.minX, y: approvalPanelView.frame.maxY, width: contentBounds.width, height: composerH)
+        if completionPanelView.isShown {
+            let col = AgentColumnMetrics.columnFrame(in: contentBounds.width)
+            let anchorTopY = (approvalPanelView.hasPendingApproval ? approvalPanelView.frame.minY : composerView.frame.minY) - 6
+            let availableAbove = max(44, anchorTopY - (contentBounds.minY + 8))
+            let panelH = min(completionPanelView.preferredHeight, availableAbove)
+            completionPanelView.frame = NSRect(
+                x: contentBounds.minX + col.x,
+                y: anchorTopY - panelH,
+                width: col.width,
+                height: panelH
+            )
+        }
+        nameBadge.layout(in: self)
+    }
+
+    func updateAppearance() {
+        vibrancyView.isHidden = !(AppAppearanceSettings.isWindowHidden || isFloating)
+        vibrancyView.blendingMode = isFloating
+            ? AppAppearanceDefaults.floatingPaneVibrancyBlendingMode
+            : AppAppearanceDefaults.vibrancyBlendingMode
+        vibrancyView.material = isFloating
+            ? AppAppearanceDefaults.floatingPaneVibrancyMaterial
+            : AppAppearanceDefaults.vibrancyMaterial
+        let tintAlpha = isFloating
+            ? AppAppearanceDefaults.floatingPaneVibrancyTintAlpha
+            : AppAppearanceDefaults.vibrancyTintAlpha
+        vibrancyView.subviews
+            .first { $0.identifier == AppAppearanceDefaults.vibrancyTintIdentifier }?
+            .layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
+        layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
+        layer?.borderWidth = isFocused ? AppAppearanceSettings.activePaneBorderWidth : 1
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = (isFocused ? AppAppearanceSettings.accentColor : NSColor.separatorColor).cgColor
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(AppAppearanceSettings.isWindowHidden ? 0 : 0.5).cgColor
+        }
+        approvalPanelView.updateAppearance()
+        composerView.updateAppearance()
+        completionPanelView.updateAppearance()
+    }
+}
+
+/// Production pure-AppKit Workspace Pane for interacting with a native coding agent
+/// (Antigravity ACP, Codex app-server, Pi RPC, or registry/custom ACP adapters).
+/// Supports local session history (`/sessions`) and idle Agent switching (`⌘⇧A` / `/agent`)
+/// with automatic portable context handoff.
+@MainActor
+final class AgentSessionPaneController: PaneControlling {
+    typealias AdapterFactory = @MainActor (NativeAgentProviderID) -> (any AgentProviderAdapter)?
+
+    let id: PaneID
+    let state: AgentThreadState
+    let threadStore: AgentThreadStore
+    private let container = AgentSessionHostView()
+    private let adapterFactory: AdapterFactory
+
+    private var adapter: (any AgentProviderAdapter)?
+    private var eventTask: Task<Void, Never>?
+    private var connectTask: Task<Void, Never>?
+    private var connectTaskID: UUID?
+    private var promptTask: Task<Void, Never>?
+    private var persistTask: Task<Void, Never>?
+    private var modelPickerPopover: AgentModelPickerPopoverController?
+    private var agentPickerPopover: AgentProviderPickerPopoverController?
+    private var permissionPickerPopover: AgentPermissionPickerPopoverController?
+    private let fileIndex = WorkspaceFileIndex()
+    private var activeCompletionTrigger: AgentComposerTrigger?
+    private var completionSearchTask: Task<Void, Never>?
+    private var pendingResumeSessionID: String?
+    private var pendingModelID: String?
+    private var pendingReasoningEffort: String?
+    private var needsInitialThreadLoad: Bool
+    private var startedOnce = false
+    private var isClosed = false
+
+    private(set) lazy var closeHandle: PaneCloseHandle = PaneCloseHandle(
+        id: id,
+        policy: .awaitedOwner,
+        hasResources: { [weak self] in
+            guard let self else { return false }
+            return self.adapter != nil || self.connectTask != nil || self.promptTask != nil || !self.state.turns.isEmpty
+        },
+        operation: { [weak self] _ in
+            guard let self else { return }
+            self.isClosed = true
+            self.closeAllPopovers()
+            self.completionSearchTask?.cancel()
+            self.persistTask?.cancel()
+            await self.persistCurrentThreadNow()
+            await self.cancelAllAndShutdownAdapter()
+        }
+    )
+
+    var hostView: NSView { container }
+    var focusTargetView: NSView { container.composerView.textView }
+    var providerID: NativeAgentProviderID { state.providerID }
+    var isLive: Bool {
+        if case .ready = state.connectionState { return true }
+        return adapter != nil
+    }
+    var displayTitle: String {
+        let name = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
+        let folder = URL(fileURLWithPath: state.workingDirectory).lastPathComponent
+        return folder.isEmpty ? name : "\(name) · \(folder)"
+    }
+    var name: String? { didSet { container.nameBadge.name = name } }
+    var workingDirectory: String { state.workingDirectory }
+
+    var onFocusRequest: ((PaneID) -> Void)?
+    var onTitleChange: ((PaneID) -> Void)?
+    var onStatePersistChange: ((PaneID) -> Void)?
+    var onNotableTransition: ((PaneID, AgentNotableTransition) -> Void)?
+    var onOpenSessionsPalette: ((PaneID, CommandPalettePresentation) -> Void)?
+    var onOpenComposerCommandsPalette: ((PaneID, String) -> Void)?
+
+    var hasPresentedFloatingPicker: Bool {
+        modelPickerPopover?.isShown == true
+            || agentPickerPopover?.isShown == true
+            || permissionPickerPopover?.isShown == true
+    }
+
+    var composerPalettePresentation: CommandPalettePresentation {
+        let anchor = container.composerView.outerCardAnchorView
+        let width = max(360, anchor.bounds.width)
+        let availableHeight = max(240, floor(container.bounds.height - container.composerView.bounds.height - 24))
+        let height = min(380, availableHeight)
+        return .above(anchor, width: width, height: height, spacing: 8)
+    }
+
+    init(
+        id: PaneID = UUID(),
+        providerID: NativeAgentProviderID,
+        workingDirectory: String,
+        threadID: UUID? = nil,
+        resumeSessionID: String? = nil,
+        modelID: String? = nil,
+        reasoningEffort: String? = nil,
+        permissionMode: NativeAgentPermissionMode = .ask,
+        threadStore: AgentThreadStore = .shared,
+        adapterFactory: @escaping AdapterFactory = AgentSessionPaneController.defaultAdapterFactory
+    ) {
+        self.id = id
+        self.threadStore = threadStore
+        self.state = AgentThreadState(
+            threadID: threadID ?? UUID(),
+            providerID: providerID,
+            workingDirectory: workingDirectory,
+            permissionMode: permissionMode
+        )
+        self.needsInitialThreadLoad = (threadID != nil)
+        self.pendingResumeSessionID = resumeSessionID
+        self.pendingModelID = modelID
+        self.pendingReasoningEffort = reasoningEffort
+        self.adapterFactory = adapterFactory
+
+        wireCallbacks()
+        syncViews(immediate: true)
+        updateAppearance()
+    }
+
+    static func defaultAdapterFactory(for providerID: NativeAgentProviderID) -> (any AgentProviderAdapter)? {
+        NativeAgentSettingsStore.shared.makeAdapter(for: providerID)
+    }
+
+    var restorationSnapshot: SavedWorkspace.AgentSession {
+        SavedWorkspace.AgentSession(
+            providerID: state.providerID.rawValue,
+            threadID: state.threadID,
+            sessionID: state.sessionID ?? pendingResumeSessionID,
+            modelID: state.selectedModelID ?? pendingModelID,
+            reasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort,
+            permissionMode: state.permissionMode.rawValue
+        )
+    }
+
+    func startIfNeeded() {
+        guard !startedOnce, !isClosed else { return }
+        startedOnce = true
+        connect()
+    }
+
+    func fitToSize() {
+        container.layoutSubtreeIfNeeded()
+    }
+
+    func setNameVisible(_ visible: Bool) {
+        container.nameBadge.isRevealed = visible
+    }
+
+    func updatePresentation(isFocused: Bool, isFloating: Bool) {
+        container.isFocused = isFocused
+        container.isFloating = isFloating
+        container.nameBadge.isFocused = isFocused
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        container.updateAppearance()
+    }
+
+    func sendUserMessage(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isClosed else { return }
+
+        if handleDirectSlashCommand(trimmed) {
+            return
+        }
+        guard !state.isBusy else { return }
+
+        let priorTurns = state.turns
+        let turnID = UUID().uuidString
+        state.beginUserTurn(turnID: turnID, text: trimmed)
+        container.timelineView.scrollToBottom(animated: false)
+
+        promptTask?.cancel()
+        promptTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.ensureConnected()
+            guard !Task.isCancelled else { return }
+            guard let activeAdapter = self.adapter, case .ready = self.state.connectionState else {
+                let detail: String
+                if case let .failed(reason) = self.state.connectionState {
+                    detail = reason
+                } else {
+                    detail = "Agent is not connected."
+                }
+                self.state.apply(.error(message: detail, recoverable: true))
+                return
+            }
+
+            let wireText: String
+            if let fromProvider = self.state.pendingHandoffFrom, !priorTurns.isEmpty {
+                wireText = AgentContextHandoffBuilder.buildWirePrompt(
+                    priorTurns: priorTurns,
+                    fromProvider: fromProvider,
+                    toProvider: self.state.providerID,
+                    newUserMessage: trimmed
+                )
+            } else {
+                wireText = trimmed
+            }
+
+            do {
+                try await activeAdapter.sendPrompt(.init(turnID: turnID, text: wireText))
+            } catch is CancellationError {
+                // Handled by cancelTurn
+            } catch {
+                // Adapter already emits structured `.error` or `.disconnected` into `events`.
+            }
+        }
+    }
+
+    private func handleDirectSlashCommand(_ trimmed: String) -> Bool {
+        switch trimmed.lowercased() {
+        case "/sessions":
+            openSessionsPicker()
+            return true
+        case "/agent":
+            openAgentPicker()
+            return true
+        case "/model":
+            openModelPicker()
+            return true
+        case "/mode":
+            openPermissionPicker()
+            return true
+        case "/new":
+            startNewSession()
+            return true
+        case "/stop":
+            cancelActiveTurn()
+            return true
+        default:
+            return false
+        }
+    }
+
+    func cancelActiveTurn() {
+        guard let adapter else { return }
+        Task {
+            try? await adapter.cancelTurn()
+        }
+    }
+
+    func respondToApproval(requestID: String, decision: AgentApprovalDecision) {
+        guard let adapter else { return }
+        Task {
+            try? await adapter.respondToApproval(requestID: requestID, decision: decision)
+        }
+    }
+
+    func selectModel(_ modelID: String, reasoningEffort: String?) {
+        pendingModelID = modelID
+        pendingReasoningEffort = reasoningEffort
+        state.updateModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
+        onStatePersistChange?(id)
+        if let adapter {
+            Task {
+                try? await adapter.setModel(modelID, reasoningEffort: reasoningEffort)
+            }
+        }
+    }
+
+    func selectPermissionMode(_ mode: NativeAgentPermissionMode) {
+        state.updatePermissionMode(mode)
+        onStatePersistChange?(id)
+        if let adapter {
+            Task { try? await adapter.setPermissionMode(mode) }
+        }
+    }
+
+    func cyclePermissionMode() {
+        let all = NativeAgentPermissionMode.allCases
+        let currentIdx = all.firstIndex(of: state.permissionMode) ?? 0
+        let next = all[(currentIdx + 1) % all.count]
+        selectPermissionMode(next)
+    }
+
+    func openModelPicker() {
+        if let existing = modelPickerPopover, existing.isShown {
+            existing.close()
+            return
+        }
+        guard !state.availableModels.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        closeAllPopovers()
+        let popover = AgentModelPickerPopoverController(
+            models: state.availableModels,
+            selectedModelID: state.selectedModelID ?? pendingModelID,
+            selectedReasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort,
+            previousFirstResponder: container.composerView.textView,
+            onCommit: { [weak self] modelID, reasoning in
+                self?.selectModel(modelID, reasoningEffort: reasoning)
+            },
+            onClose: { [weak self] in
+                self?.modelPickerPopover = nil
+                self?.container.composerView.setModelPopoverOpen(false)
+            }
+        )
+        modelPickerPopover = popover
+        container.composerView.setModelPopoverOpen(true)
+        popover.show(relativeTo: container.composerView.modelPickerAnchorView)
+    }
+
+    func openAgentPicker() {
+        if let existing = agentPickerPopover, existing.isShown {
+            existing.close()
+            return
+        }
+        guard !state.isBusy else {
+            NSSound.beep()
+            return
+        }
+        closeAllPopovers()
+        let popover = AgentProviderPickerPopoverController(
+            providers: NativeAgentSettingsStore.shared.allAvailableDescriptors(),
+            title: "Switch Agent",
+            activeProviderID: state.providerID,
+            previousFirstResponder: container.composerView.textView,
+            onSelect: { [weak self] providerID in
+                self?.switchProvider(to: providerID)
+            },
+            onClose: { [weak self] in
+                self?.agentPickerPopover = nil
+                self?.container.composerView.setAgentPopoverOpen(false)
+            }
+        )
+        agentPickerPopover = popover
+        container.composerView.setAgentPopoverOpen(true)
+        popover.show(relativeTo: container.composerView.agentPickerAnchorView, preferredEdge: .minY)
+    }
+
+    func openSessionsPicker() {
+        closeAllPopovers()
+        let presentation = composerPalettePresentation
+        Task { @MainActor [weak self] in
+            guard let self, !self.isClosed else { return }
+            await self.persistCurrentThreadNow()
+            guard !self.isClosed else { return }
+            self.onOpenSessionsPalette?(self.id, presentation)
+        }
+    }
+
+    func insertSlashCommandFromPalette(_ slashText: String) {
+        let textView = container.composerView.textView
+        textView.string = slashText
+        let len = (slashText as NSString).length
+        textView.setSelectedRange(NSRange(location: len, length: 0))
+        textView.didChangeText()
+    }
+
+    func openPermissionPicker() {
+        if let existing = permissionPickerPopover, existing.isShown {
+            existing.close()
+            return
+        }
+        closeAllPopovers()
+        let popover = AgentPermissionPickerPopoverController(
+            currentMode: state.permissionMode,
+            previousFirstResponder: container.composerView.textView,
+            onSelect: { [weak self] mode in
+                self?.selectPermissionMode(mode)
+            },
+            onClose: { [weak self] in
+                self?.permissionPickerPopover = nil
+                self?.container.composerView.setPermissionPopoverOpen(false)
+            }
+        )
+        permissionPickerPopover = popover
+        container.composerView.setPermissionPopoverOpen(true)
+        popover.show(relativeTo: container.composerView.permissionPickerAnchorView)
+    }
+
+    func switchProvider(to nextProvider: NativeAgentProviderID) {
+        Task { @MainActor [weak self] in
+            await self?.switchProviderAsync(to: nextProvider)
+        }
+    }
+
+    func switchProviderAsync(to nextProvider: NativeAgentProviderID) async {
+        guard !isClosed, !state.isBusy, nextProvider != state.providerID else { return }
+        await persistCurrentThreadNow()
+        await cancelAllAndShutdownAdapter()
+        guard !isClosed else { return }
+
+        needsInitialThreadLoad = false
+        state.prepareProviderSwitch(to: nextProvider)
+        pendingResumeSessionID = state.resumableNativeSessionID(for: nextProvider)
+        pendingModelID = nil
+        pendingReasoningEffort = nil
+        syncViews(immediate: true)
+        await persistCurrentThreadNow()
+        onTitleChange?(id)
+        onStatePersistChange?(id)
+        connect()
+        if let task = connectTask {
+            await task.value
+        }
+    }
+
+    func loadThread(id threadID: UUID) {
+        Task { @MainActor [weak self] in
+            await self?.loadThreadAsync(id: threadID)
+        }
+    }
+
+    func loadThreadAsync(id threadID: UUID) async {
+        guard !isClosed, !state.isBusy else { return }
+        if threadID == state.threadID, !needsInitialThreadLoad {
+            return
+        }
+        await persistCurrentThreadNow()
+        guard let persisted = await threadStore.loadThread(id: threadID) else { return }
+        await cancelAllAndShutdownAdapter()
+        guard !isClosed else { return }
+
+        needsInitialThreadLoad = false
+        let previousCWD = state.workingDirectory
+        state.restore(from: persisted)
+        if state.workingDirectory != previousCWD {
+            await fileIndex.invalidate()
+        }
+        pendingResumeSessionID = state.resumableNativeSessionID(for: state.providerID)
+        pendingModelID = state.selectedModelID
+        pendingReasoningEffort = state.selectedReasoningEffort
+        syncViews(immediate: true)
+        container.timelineView.scrollToBottom(animated: false)
+        onTitleChange?(id)
+        onStatePersistChange?(id)
+        connect()
+        if let task = connectTask {
+            await task.value
+        }
+    }
+
+    func startNewSession() {
+        Task { @MainActor [weak self] in
+            await self?.startNewSessionAsync(saveCurrent: true)
+        }
+    }
+
+    func startNewSessionAsync(saveCurrent: Bool = true) async {
+        guard !isClosed else { return }
+        if saveCurrent {
+            await persistCurrentThreadNow()
+        }
+        pendingResumeSessionID = nil
+        pendingModelID = nil
+        pendingReasoningEffort = nil
+        needsInitialThreadLoad = false
+        await cancelAllAndShutdownAdapter()
+        guard !isClosed else { return }
+        state.resetForNewThread()
+        syncViews(immediate: true)
+        onTitleChange?(id)
+        onStatePersistChange?(id)
+        connect()
+    }
+
+    private func closeAllPopovers() {
+        modelPickerPopover?.close()
+        agentPickerPopover?.close()
+        permissionPickerPopover?.close()
+        dismissCompletion()
+    }
+
+    private func schedulePersistCurrentThread() {
+        guard !isClosed, !state.turns.isEmpty else { return }
+        persistTask?.cancel()
+        let snapshot = state.snapshotForPersistence()
+        let store = threadStore
+        persistTask = Task {
+            try? await store.saveThread(snapshot)
+        }
+    }
+
+    func persistCurrentThreadNow() async {
+        guard !state.turns.isEmpty else { return }
+        let snapshot = state.snapshotForPersistence()
+        try? await threadStore.saveThread(snapshot)
+    }
+
+    private func approvePending(kind preferredKind: AgentApprovalOptionKind) {
+        guard let pending = state.pendingApprovals.first else { return }
+        if let option = pending.options.first(where: { $0.kind == preferredKind })
+            ?? (preferredKind == .allowAlways ? pending.options.first(where: { $0.kind == .allowOnce }) : nil) {
+            respondToApproval(requestID: pending.id, decision: .selected(optionID: option.id))
+        } else if preferredKind == .rejectOnce {
+            respondToApproval(requestID: pending.id, decision: .cancelled)
+        }
+    }
+
+    private func ensureConnected() async {
+        if let activeTask = connectTask {
+            await activeTask.value
+            if case .ready = state.connectionState, adapter != nil {
+                return
+            }
+        }
+        if case .ready = state.connectionState, adapter != nil {
+            return
+        }
+        connect()
+        if let activeTask = connectTask {
+            await activeTask.value
+        }
+    }
+
+    private func connect() {
+        guard !isClosed else { return }
+        connectTask?.cancel()
+        let taskID = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performConnect()
+            if self.connectTaskID == taskID {
+                self.connectTask = nil
+            }
+        }
+        connectTaskID = taskID
+        connectTask = task
+    }
+
+    private func performConnect() async {
+        guard !isClosed, !Task.isCancelled else { return }
+        if needsInitialThreadLoad {
+            needsInitialThreadLoad = false
+            if let persisted = await threadStore.loadThread(id: state.threadID) {
+                state.restore(from: persisted)
+                pendingResumeSessionID = state.resumableNativeSessionID(for: state.providerID) ?? pendingResumeSessionID
+                if let modelID = state.selectedModelID { pendingModelID = modelID }
+                if let effort = state.selectedReasoningEffort { pendingReasoningEffort = effort }
+                syncViews(immediate: true)
+            }
+        }
+        guard !isClosed, !Task.isCancelled else { return }
+        if adapter != nil, case .ready = state.connectionState {
+            return
+        }
+
+        await teardownActiveAdapter()
+        guard !isClosed, !Task.isCancelled else { return }
+
+        guard let nextAdapter = adapterFactory(state.providerID) else {
+            let name = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
+            state.apply(.error(
+                message: "No adapter configured for \(name).",
+                recoverable: false
+            ))
+            return
+        }
+
+        self.adapter = nextAdapter
+        state.markConnecting()
+
+        eventTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for await event in nextAdapter.events {
+                if Task.isCancelled { break }
+                let oldSessionID = self.state.sessionID
+                self.state.apply(event)
+                if self.state.sessionID != oldSessionID {
+                    self.pendingResumeSessionID = self.state.sessionID
+                    self.onStatePersistChange?(self.id)
+                }
+            }
+        }
+
+        do {
+            let result = try await nextAdapter.startSession(.init(
+                workingDirectory: state.workingDirectory,
+                resumeSessionID: pendingResumeSessionID,
+                suppressHistoryReplay: !state.turns.isEmpty,
+                modelID: pendingModelID,
+                reasoningEffort: pendingReasoningEffort,
+                permissionMode: state.permissionMode
+            ))
+            pendingResumeSessionID = result.sessionID
+            if result.didFallbackToNewSession, !state.turns.isEmpty {
+                state.markNeedsHandoff(from: state.providerID)
+            }
+            if let modelID = result.selectedModelID { pendingModelID = modelID }
+            if let effort = result.selectedReasoningEffort { pendingReasoningEffort = effort }
+            if !state.turns.isEmpty {
+                schedulePersistCurrentThread()
+            }
+            onTitleChange?(id)
+            onStatePersistChange?(id)
+        } catch {
+            if !Task.isCancelled {
+                state.apply(.error(message: error.localizedDescription, recoverable: false))
+            }
+            await teardownActiveAdapter()
+        }
+    }
+
+    private func teardownActiveAdapter() async {
+        let oldAdapter = adapter
+        adapter = nil
+        if let oldAdapter {
+            await oldAdapter.stop()
+        }
+        eventTask?.cancel()
+        eventTask = nil
+    }
+
+    private func cancelAllAndShutdownAdapter() async {
+        connectTask?.cancel()
+        connectTask = nil
+        connectTaskID = nil
+        promptTask?.cancel()
+        promptTask = nil
+        await teardownActiveAdapter()
+    }
+
+    private func wireCallbacks() {
+        container.onFocus = { [weak self] in
+            guard let self else { return }
+            self.onFocusRequest?(self.id)
+        }
+
+        container.timelineView.onFocusRequest = { [weak self] in
+            guard let self else { return }
+            self.onFocusRequest?(self.id)
+        }
+        container.timelineView.onApprovalDecision = { [weak self] requestID, decision in
+            self?.respondToApproval(requestID: requestID, decision: decision)
+        }
+        container.timelineView.onRetryConnection = { [weak self] in
+            self?.connect()
+        }
+
+        container.approvalPanelView.onFocusRequest = { [weak self] in
+            guard let self else { return }
+            self.onFocusRequest?(self.id)
+        }
+        container.approvalPanelView.onDecision = { [weak self] requestID, decision in
+            self?.respondToApproval(requestID: requestID, decision: decision)
+        }
+
+        container.composerView.onFocusRequest = { [weak self] in
+            guard let self else { return }
+            self.onFocusRequest?(self.id)
+        }
+        container.composerView.onSend = { [weak self] text in
+            self?.sendUserMessage(text)
+        }
+        container.composerView.onStop = { [weak self] in
+            self?.cancelActiveTurn()
+        }
+        container.composerView.onNewSession = { [weak self] in
+            self?.startNewSession()
+        }
+        container.composerView.onOpenModelPicker = { [weak self] in
+            self?.openModelPicker()
+        }
+        container.composerView.onOpenAgentPicker = { [weak self] in
+            self?.openAgentPicker()
+        }
+        container.composerView.onOpenPermissionPicker = { [weak self] in
+            self?.openPermissionPicker()
+        }
+        container.composerView.onCyclePermissionMode = { [weak self] in
+            self?.cyclePermissionMode()
+        }
+        container.composerView.onHeightChange = { [weak self] in
+            self?.container.needsLayout = true
+        }
+
+        container.composerView.textView.hasActiveCompletion = { [weak self] in
+            self?.container.completionPanelView.isShown == true
+        }
+        container.composerView.textView.onCompletionMove = { [weak self] delta in
+            self?.container.completionPanelView.moveSelection(by: delta)
+        }
+        container.composerView.textView.onCompletionAccept = { [weak self] in
+            self?.container.completionPanelView.acceptCurrent() ?? false
+        }
+        container.composerView.textView.onCompletionDismiss = { [weak self] in
+            self?.dismissCompletion()
+        }
+        container.composerView.textView.onTextOrSelectionChange = { [weak self] in
+            self?.refreshComposerCompletion()
+        }
+        container.completionPanelView.onSelect = { [weak self] item in
+            self?.applyCompletion(item)
+        }
+        container.completionPanelView.onLayoutNeeded = { [weak self] in
+            self?.container.needsLayout = true
+        }
+
+        container.composerView.textView.hasPendingApproval = { [weak self] in
+            self?.container.approvalPanelView.hasPendingApproval == true
+        }
+        container.composerView.textView.onApprovalMove = { [weak self] delta in
+            self?.container.approvalPanelView.moveSelection(by: delta)
+        }
+        container.composerView.textView.onApprovalSelectNumber = { [weak self] number in
+            self?.container.approvalPanelView.selectOption(number: number) ?? false
+        }
+        container.composerView.textView.onApprovalSubmit = { [weak self] in
+            self?.container.approvalPanelView.submitSelected()
+        }
+        container.composerView.textView.onApprovalSkip = { [weak self] in
+            self?.container.approvalPanelView.skip()
+        }
+
+        container.composerView.textView.onApproveOnce = { [weak self] in
+            self?.approvePending(kind: .allowOnce)
+        }
+        container.composerView.textView.onApproveAlways = { [weak self] in
+            self?.approvePending(kind: .allowAlways)
+        }
+        container.composerView.textView.onRejectApproval = { [weak self] in
+            self?.approvePending(kind: .rejectOnce)
+        }
+        container.composerView.textView.onScrollTimelinePage = { [weak self] fraction in
+            self?.container.timelineView.scrollByPageFraction(fraction)
+        }
+        container.composerView.textView.onJumpTimelineBottom = { [weak self] in
+            self?.container.timelineView.scrollToBottom(animated: true)
+        }
+
+        state.onChange = { [weak self] in
+            self?.syncViews(immediate: false)
+        }
+        state.onNotableTransition = { [weak self] transition in
+            guard let self else { return }
+            switch transition {
+            case .turnCompleted, .turnFailed:
+                self.schedulePersistCurrentThread()
+                self.onStatePersistChange?(self.id)
+            case .waitingApproval:
+                break
+            }
+            self.onNotableTransition?(self.id, transition)
+        }
+    }
+
+    private func dismissCompletion() {
+        completionSearchTask?.cancel()
+        completionSearchTask = nil
+        activeCompletionTrigger = nil
+        container.completionPanelView.close()
+    }
+
+    private func refreshComposerCompletion() {
+        let textView = container.composerView.textView
+        let caret = textView.selectedRange().location
+        guard let trigger = AgentComposerTrigger.detect(in: textView.string, cursorUTF16Location: caret) else {
+            dismissCompletion()
+            return
+        }
+        activeCompletionTrigger = trigger
+        switch trigger {
+        case let .slashCommand(range, query):
+            completionSearchTask?.cancel()
+            if let openComposerPalette = onOpenComposerCommandsPalette {
+                dismissCompletion()
+                let nsText = textView.string as NSString
+                if range.location != NSNotFound, range.location + range.length <= nsText.length {
+                    textView.replaceCharacters(in: range, with: "")
+                    textView.setSelectedRange(NSRange(location: range.location, length: 0))
+                    textView.onTextHeightChange?()
+                }
+                openComposerPalette(id, query)
+            } else {
+                let items = buildSlashCompletionItems(query: query)
+                container.completionPanelView.update(items: items)
+            }
+        case let .fileMention(_, query):
+            completionSearchTask?.cancel()
+            let directory = state.workingDirectory
+            completionSearchTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let matches = await self.fileIndex.search(in: directory, query: query, limit: 20)
+                guard !Task.isCancelled, self.activeCompletionTrigger == trigger else { return }
+                let items = matches.map { path in
+                    let fileName = (path as NSString).lastPathComponent
+                    let parent = (path as NSString).deletingLastPathComponent
+                    return AgentCompletionItem(
+                        id: "file:\(path)",
+                        title: fileName,
+                        subtitle: parent.isEmpty ? nil : parent,
+                        symbolName: "doc.text",
+                        action: .insertText("@\(path) ")
+                    )
+                }
+                self.container.completionPanelView.update(items: items)
+            }
+        }
+    }
+
+    private func buildSlashCompletionItems(query: String) -> [AgentCompletionItem] {
+        var candidates: [AgentCompletionItem] = [
+            AgentCompletionItem(id: "builtin:sessions", title: "sessions", subtitle: "Browse, search, or resume past conversations.", symbolName: "clock.arrow.circlepath", action: .builtInSessionsPicker),
+            AgentCompletionItem(id: "builtin:agent", title: "agent", subtitle: "Switch agent in this pane while carrying over context.", symbolName: "arrow.triangle.2.circlepath", action: .builtInAgentPicker),
+            AgentCompletionItem(id: "builtin:model", title: "model", subtitle: "Choose the active model and reasoning effort.", symbolName: "cpu", action: .builtInModelPicker),
+            AgentCompletionItem(id: "builtin:mode", title: "mode", subtitle: "Change tool and command approval permissions.", symbolName: "lock", action: .builtInPermissionPicker),
+            AgentCompletionItem(id: "builtin:new", title: "new", subtitle: "Save the current thread and start a fresh conversation.", symbolName: "plus.bubble", action: .builtInNewSession),
+        ]
+        if state.isBusy {
+            candidates.append(
+                AgentCompletionItem(id: "builtin:stop", title: "stop", subtitle: "Cancel the currently running turn.", symbolName: "stop.circle", action: .builtInStopTurn)
+            )
+        }
+        for cmd in state.availableCommands {
+            let displayName = cmd.name.hasPrefix("/") ? String(cmd.name.dropFirst()) : cmd.name
+            let slashName = "/\(displayName)"
+            candidates.append(AgentCompletionItem(
+                id: "agent:\(slashName)",
+                title: displayName,
+                subtitle: cmd.description,
+                symbolName: "command",
+                action: .insertText("\(slashName) ")
+            ))
+        }
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return candidates }
+        return candidates.filter { item in
+            let haystack = "\(item.title) \(item.subtitle ?? "")".lowercased()
+            return CommandPaletteFilter.matches(query: trimmed, title: haystack)
+        }
+    }
+
+    private func applyCompletion(_ item: AgentCompletionItem) {
+        let textView = container.composerView.textView
+        let range = activeCompletionTrigger?.tokenRange ?? NSRange(location: textView.selectedRange().location, length: 0)
+        dismissCompletion()
+
+        let nsText = textView.string as NSString
+        guard range.location != NSNotFound, range.location + range.length <= nsText.length else { return }
+
+        switch item.action {
+        case let .insertText(insertion):
+            textView.replaceCharacters(in: range, with: insertion)
+            let newCaret = range.location + (insertion as NSString).length
+            textView.setSelectedRange(NSRange(location: newCaret, length: 0))
+            textView.didChangeText()
+        case .builtInSessionsPicker:
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+            openSessionsPicker()
+        case .builtInAgentPicker:
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+            openAgentPicker()
+        case .builtInNewSession:
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+            startNewSession()
+        case .builtInModelPicker:
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+            openModelPicker()
+        case .builtInPermissionPicker:
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+            openPermissionPicker()
+        case .builtInStopTurn:
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+            cancelActiveTurn()
+        }
+    }
+
+    private func syncViews(immediate: Bool) {
+        container.approvalPanelView.update(pendingApprovals: state.pendingApprovals)
+        container.composerView.update(state: state)
+        container.timelineView.update(state: state, immediate: immediate)
+        container.needsLayout = true
+    }
+}

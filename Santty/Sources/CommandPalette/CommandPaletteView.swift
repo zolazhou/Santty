@@ -3,12 +3,27 @@ import SwiftUI
 
 @MainActor
 final class CommandPaletteView: NSView {
+    private struct StackedPageEntry {
+        let page: CommandPalettePage
+        var savedQuery: String = ""
+        var savedFilterIndex: Int = 0
+        var savedSelectedID: String? = nil
+    }
+
     var onDismiss: (() -> Void)?
     var onPerformCommand: ((AppCommand) -> Void)?
 
     private var commands: [AppCommand]
     private var filteredCommands: [AppCommand] = []
     private var selectedIndex: Int?
+
+    private var pageStack: [StackedPageEntry] = []
+    private var isStandalonePageSession = false
+    private var rootSavedQuery = ""
+    private var rootSavedKindSegment = 0
+    private var rootSavedSelectedID: String?
+    private var pageLoadTask: Task<Void, Never>?
+    private var pageLoadGeneration: UInt64 = 0
 
     private let panelView = NSView()
     private let vibrancyView = AppAppearanceDefaults.makeVibrancyView()
@@ -21,6 +36,23 @@ final class CommandPaletteView: NSView {
         labels: ["All"] + PaletteItemKind.allCases.map(\.rawValue), trackingMode: .selectOne,
         target: nil, action: nil)
 
+    // Sub-page chrome (Raycast-style breadcrumb header + scope filter + empty state + footer hints)
+    private let subpageHeaderView = NSView()
+    private let backButton = NSButton(title: "", target: nil, action: nil)
+    private let breadcrumbLabel = NSTextField(labelWithString: "")
+    private let pageFilterControl = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
+    private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
+    private let footerDivider = NSView()
+    private let footerBarView = NSView()
+    private let footerCountLabel = NSTextField(labelWithString: "")
+    private let footerHintsLabel = NSTextField(labelWithString: "")
+    private var scrollBottomToPanelConstraint: NSLayoutConstraint?
+    private var scrollBottomToFooterConstraint: NSLayoutConstraint?
+    private var breadcrumbLeadingToBackConstraint: NSLayoutConstraint?
+    private var breadcrumbLeadingToHeaderConstraint: NSLayoutConstraint?
+    private var contentWidthConstraint: NSLayoutConstraint?
+    private var contentHeightConstraint: NSLayoutConstraint?
+
     let preferredContentSize = NSSize(width: 620, height: 560)
 
     private let searchHeight: CGFloat = 56
@@ -29,6 +61,15 @@ final class CommandPaletteView: NSView {
 
     override var acceptsFirstResponder: Bool {
         true
+    }
+
+    var isShowingSubpage: Bool { !pageStack.isEmpty }
+    var currentPageID: String? { pageStack.last?.page.id }
+    var canPopPage: Bool { isStandalonePageSession ? pageStack.count > 1 : !pageStack.isEmpty }
+    var displayedCommandIDs: [String] { filteredCommands.map(\.id) }
+    var selectedCommandID: String? {
+        guard let selectedIndex, filteredCommands.indices.contains(selectedIndex) else { return nil }
+        return filteredCommands[selectedIndex].id
     }
 
     init(commands: [AppCommand] = [], searchQuery: String = "") {
@@ -47,6 +88,7 @@ final class CommandPaletteView: NSView {
         kindPicker.setAccessibilityLabel("Search category")
         kindPicker.translatesAutoresizingMaskIntoConstraints = false
         panelView.addSubview(kindPicker)
+        configureSubpageChrome()
         configureTableView()
         configureConstraints()
         searchField.stringValue = searchQuery
@@ -72,13 +114,264 @@ final class CommandPaletteView: NSView {
         window?.makeFirstResponder(searchField)
     }
 
+    func setContentSize(_ size: NSSize) {
+        contentWidthConstraint?.constant = size.width
+        contentHeightConstraint?.constant = size.height
+        needsLayout = true
+    }
+
     func updateCommands(_ commands: [AppCommand], resetSearch: Bool) {
         self.commands = commands
         if resetSearch {
-            searchField.stringValue = ""
-            kindPicker.selectedSegment = 0
+            resetToRoot()
+            return
         }
-        applyFilter(preserveSelection: !resetSearch)
+        guard !isShowingSubpage else { return }
+        applyFilter(preserveSelection: true)
+    }
+
+    func resetToRoot() {
+        cancelPendingPageLoad()
+        pageStack.removeAll()
+        isStandalonePageSession = false
+        rootSavedQuery = ""
+        rootSavedKindSegment = 0
+        rootSavedSelectedID = nil
+        searchField.stringValue = ""
+        kindPicker.selectedSegment = 0
+        updateSearchPlaceholder("Search anything ...")
+        updateChromeForCurrentLevel()
+        applyFilter(preserveSelection: false)
+    }
+
+    func pushPage(_ page: CommandPalettePage, standalone: Bool = false, initialQuery: String = "") {
+        cancelPendingPageLoad()
+        if standalone {
+            pageStack.removeAll()
+            isStandalonePageSession = true
+        } else if pageStack.isEmpty {
+            rootSavedQuery = searchField.stringValue
+            rootSavedKindSegment = kindPicker.selectedSegment
+            rootSavedSelectedID = selectedCommandID
+        } else {
+            let lastIdx = pageStack.count - 1
+            pageStack[lastIdx].savedQuery = searchField.stringValue
+            pageStack[lastIdx].savedFilterIndex = max(0, pageFilterControl.selectedSegment)
+            pageStack[lastIdx].savedSelectedID = selectedCommandID
+        }
+
+        let initialFilter: Int
+        switch page.filterControl {
+        case .none:
+            initialFilter = 0
+        case let .segmented(_, initialIndex):
+            initialFilter = initialIndex
+        }
+        pageStack.append(StackedPageEntry(page: page, savedQuery: initialQuery, savedFilterIndex: initialFilter))
+        searchField.stringValue = initialQuery
+        updateSearchPlaceholder(page.searchPlaceholder)
+        updateChromeForCurrentLevel()
+        focusSearchField()
+        reloadCurrentPage(preserveSelection: false)
+    }
+
+    @discardableResult
+    func popPage() -> Bool {
+        guard canPopPage else { return false }
+        cancelPendingPageLoad()
+        _ = pageStack.popLast()
+
+        if let current = pageStack.last {
+            searchField.stringValue = current.savedQuery
+            updateSearchPlaceholder(current.page.searchPlaceholder)
+            updateChromeForCurrentLevel()
+            if case .segmented = current.page.filterControl,
+               current.savedFilterIndex >= 0,
+               current.savedFilterIndex < pageFilterControl.segmentCount {
+                pageFilterControl.selectedSegment = current.savedFilterIndex
+            }
+            focusSearchField()
+            reloadCurrentPage(preserveSelection: true, preferredSelectedID: current.savedSelectedID)
+        } else {
+            isStandalonePageSession = false
+            searchField.stringValue = rootSavedQuery
+            kindPicker.selectedSegment = rootSavedKindSegment
+            updateSearchPlaceholder("Search anything ...")
+            updateChromeForCurrentLevel()
+            focusSearchField()
+            applyFilter(preserveSelection: false)
+            if let rootSavedSelectedID,
+               let idx = filteredCommands.firstIndex(where: { $0.id == rootSavedSelectedID }) {
+                selectedIndex = idx
+                updateTableSelection()
+                tableView.scrollRowToVisible(idx)
+            }
+        }
+        return true
+    }
+
+    func cancelPendingPageLoad() {
+        pageLoadTask?.cancel()
+        pageLoadTask = nil
+        pageLoadGeneration &+= 1
+    }
+
+    func reloadCurrentPage(preserveSelection: Bool = true, preferredSelectedID: String? = nil) {
+        guard let current = pageStack.last?.page else {
+            applyFilter(preserveSelection: preserveSelection)
+            return
+        }
+        let targetSelectionID = preferredSelectedID ?? (preserveSelection ? selectedCommandID : nil)
+        let query = searchField.stringValue
+        let filterIndex = max(0, pageFilterControl.selectedSegment)
+        pageLoadTask?.cancel()
+        pageLoadGeneration &+= 1
+        let generation = pageLoadGeneration
+
+        pageLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let loaded = await current.loadItems(query, filterIndex)
+            guard !Task.isCancelled, self.pageLoadGeneration == generation else { return }
+            self.filteredCommands = loaded
+            self.selectedIndex =
+                targetSelectionID.flatMap { id in loaded.firstIndex { $0.id == id && $0.isEnabled } }
+                ?? loaded.firstIndex(where: \.isEnabled)
+                ?? loaded.indices.first
+            self.tableView.reloadData()
+            self.updateTableSelection()
+            if let idx = self.selectedIndex {
+                self.tableView.scrollRowToVisible(idx)
+            }
+            self.updateSubpageEmptyAndFooter(for: current, query: query, filterIndex: filterIndex)
+        }
+    }
+
+    private func updateSearchPlaceholder(_ text: String) {
+        searchField.placeholderAttributedString = NSAttributedString(
+            string: text,
+            attributes: [
+                .foregroundColor: CommandPaletteColors.placeholderText,
+                .font: NSFont.systemFont(ofSize: 22, weight: .regular),
+            ]
+        )
+    }
+
+    private func configureSubpageChrome() {
+        subpageHeaderView.translatesAutoresizingMaskIntoConstraints = false
+        subpageHeaderView.isHidden = true
+        panelView.addSubview(subpageHeaderView)
+
+        backButton.isBordered = false
+        backButton.wantsLayer = true
+        backButton.layer?.cornerRadius = 6
+        backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
+        backButton.imageScaling = .scaleProportionallyDown
+        backButton.contentTintColor = CommandPaletteColors.primaryText
+        backButton.toolTip = "Back (Esc)"
+        backButton.target = self
+        backButton.action = #selector(backButtonTapped)
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+        subpageHeaderView.addSubview(backButton)
+
+        breadcrumbLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        breadcrumbLabel.textColor = CommandPaletteColors.primaryText
+        breadcrumbLabel.lineBreakMode = .byTruncatingHead
+        breadcrumbLabel.translatesAutoresizingMaskIntoConstraints = false
+        subpageHeaderView.addSubview(breadcrumbLabel)
+
+        pageFilterControl.target = self
+        pageFilterControl.action = #selector(changePageFilter)
+        pageFilterControl.translatesAutoresizingMaskIntoConstraints = false
+        subpageHeaderView.addSubview(pageFilterControl)
+
+        emptyStateLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        emptyStateLabel.textColor = CommandPaletteColors.secondaryText
+        emptyStateLabel.alignment = .center
+        emptyStateLabel.isHidden = true
+        emptyStateLabel.translatesAutoresizingMaskIntoConstraints = false
+        panelView.addSubview(emptyStateLabel)
+
+        footerDivider.wantsLayer = true
+        footerDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        footerDivider.isHidden = true
+        footerDivider.translatesAutoresizingMaskIntoConstraints = false
+        panelView.addSubview(footerDivider)
+
+        footerBarView.isHidden = true
+        footerBarView.translatesAutoresizingMaskIntoConstraints = false
+        panelView.addSubview(footerBarView)
+
+        footerCountLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        footerCountLabel.textColor = CommandPaletteColors.secondaryText
+        footerCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerBarView.addSubview(footerCountLabel)
+
+        footerHintsLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        footerHintsLabel.textColor = CommandPaletteColors.secondaryText
+        footerHintsLabel.alignment = .right
+        footerHintsLabel.lineBreakMode = .byTruncatingHead
+        footerHintsLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerBarView.addSubview(footerHintsLabel)
+    }
+
+    private func updateChromeForCurrentLevel() {
+        let onSubpage = isShowingSubpage
+        kindPicker.isHidden = onSubpage
+        subpageHeaderView.isHidden = !onSubpage
+        footerDivider.isHidden = !onSubpage
+        footerBarView.isHidden = !onSubpage
+        scrollBottomToPanelConstraint?.isActive = !onSubpage
+        scrollBottomToFooterConstraint?.isActive = onSubpage
+
+        if let entry = pageStack.last {
+            let showBack = canPopPage
+            backButton.isHidden = !showBack
+            breadcrumbLeadingToBackConstraint?.isActive = showBack
+            breadcrumbLeadingToHeaderConstraint?.isActive = !showBack
+
+            let titles = pageStack.map(\.page.title)
+            breadcrumbLabel.stringValue = titles.joined(separator: "  ›  ")
+
+            switch entry.page.filterControl {
+            case .none:
+                pageFilterControl.isHidden = true
+                pageFilterControl.segmentCount = 0
+            case let .segmented(labels, initialIndex):
+                pageFilterControl.isHidden = labels.isEmpty
+                pageFilterControl.segmentCount = labels.count
+                for (idx, label) in labels.enumerated() {
+                    pageFilterControl.setLabel(label, forSegment: idx)
+                }
+                if !labels.isEmpty {
+                    let clamped = max(0, min(initialIndex, labels.count - 1))
+                    pageFilterControl.selectedSegment = clamped
+                }
+            }
+            footerHintsLabel.stringValue = entry.page.footerHints ?? ""
+            footerCountLabel.stringValue = ""
+            emptyStateLabel.isHidden = true
+        } else {
+            emptyStateLabel.isHidden = true
+        }
+    }
+
+    private func updateSubpageEmptyAndFooter(for page: CommandPalettePage, query: String, filterIndex: Int) {
+        let isEmpty = filteredCommands.isEmpty
+        emptyStateLabel.isHidden = !isEmpty
+        if isEmpty {
+            emptyStateLabel.stringValue = page.emptyMessage(query, filterIndex)
+        }
+        let count = filteredCommands.count
+        footerCountLabel.stringValue = count == 1 ? "1 item" : "\(count) items"
+    }
+
+    @objc private func backButtonTapped() {
+        _ = popPage()
+    }
+
+    @objc private func changePageFilter() {
+        reloadCurrentPage(preserveSelection: false)
+        focusSearchField()
     }
 
     private func configureSearchField() {
@@ -152,9 +445,37 @@ final class CommandPaletteView: NSView {
     }
 
     private func configureConstraints() {
+        let scrollBottomToPanel = scrollView.bottomAnchor.constraint(
+            equalTo: panelView.bottomAnchor,
+            constant: -contentInset
+        )
+        let scrollBottomToFooter = scrollView.bottomAnchor.constraint(
+            equalTo: footerDivider.topAnchor,
+            constant: -4
+        )
+        scrollBottomToFooter.isActive = false
+        self.scrollBottomToPanelConstraint = scrollBottomToPanel
+        self.scrollBottomToFooterConstraint = scrollBottomToFooter
+
+        let breadcrumbToBack = breadcrumbLabel.leadingAnchor.constraint(
+            equalTo: backButton.trailingAnchor,
+            constant: 6
+        )
+        let breadcrumbToHeader = breadcrumbLabel.leadingAnchor.constraint(
+            equalTo: subpageHeaderView.leadingAnchor
+        )
+        breadcrumbToHeader.isActive = false
+        self.breadcrumbLeadingToBackConstraint = breadcrumbToBack
+        self.breadcrumbLeadingToHeaderConstraint = breadcrumbToHeader
+
+        let widthConstraint = widthAnchor.constraint(equalToConstant: preferredContentSize.width)
+        let heightConstraint = heightAnchor.constraint(equalToConstant: preferredContentSize.height)
+        self.contentWidthConstraint = widthConstraint
+        self.contentHeightConstraint = heightConstraint
+
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: preferredContentSize.width),
-            heightAnchor.constraint(equalToConstant: preferredContentSize.height),
+            widthConstraint,
+            heightConstraint,
 
             panelView.leadingAnchor.constraint(equalTo: leadingAnchor),
             panelView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -174,6 +495,24 @@ final class CommandPaletteView: NSView {
             kindPicker.centerXAnchor.constraint(equalTo: panelView.centerXAnchor),
             kindPicker.topAnchor.constraint(equalTo: panelView.topAnchor, constant: 14),
             kindPicker.heightAnchor.constraint(equalToConstant: 24),
+
+            subpageHeaderView.leadingAnchor.constraint(equalTo: panelView.leadingAnchor, constant: 14),
+            subpageHeaderView.trailingAnchor.constraint(equalTo: panelView.trailingAnchor, constant: -14),
+            subpageHeaderView.topAnchor.constraint(equalTo: panelView.topAnchor, constant: 12),
+            subpageHeaderView.heightAnchor.constraint(equalToConstant: 26),
+
+            backButton.leadingAnchor.constraint(equalTo: subpageHeaderView.leadingAnchor),
+            backButton.centerYAnchor.constraint(equalTo: subpageHeaderView.centerYAnchor),
+            backButton.widthAnchor.constraint(equalToConstant: 24),
+            backButton.heightAnchor.constraint(equalToConstant: 24),
+
+            breadcrumbToBack,
+            breadcrumbLabel.centerYAnchor.constraint(equalTo: subpageHeaderView.centerYAnchor),
+            breadcrumbLabel.trailingAnchor.constraint(lessThanOrEqualTo: pageFilterControl.leadingAnchor, constant: -10),
+
+            pageFilterControl.trailingAnchor.constraint(equalTo: subpageHeaderView.trailingAnchor),
+            pageFilterControl.centerYAnchor.constraint(equalTo: subpageHeaderView.centerYAnchor),
+            pageFilterControl.heightAnchor.constraint(equalToConstant: 24),
 
             searchField.leadingAnchor.constraint(
                 equalTo: searchContainerView.contentView.leadingAnchor,
@@ -200,10 +539,28 @@ final class CommandPaletteView: NSView {
                 equalTo: searchContainerView.bottomAnchor,
                 constant: 8
             ),
-            scrollView.bottomAnchor.constraint(
-                equalTo: panelView.bottomAnchor,
-                constant: -contentInset
-            ),
+            scrollBottomToPanel,
+
+            emptyStateLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
+            emptyStateLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
+            emptyStateLabel.widthAnchor.constraint(lessThanOrEqualTo: scrollView.widthAnchor, constant: -40),
+
+            footerDivider.leadingAnchor.constraint(equalTo: panelView.leadingAnchor, constant: 12),
+            footerDivider.trailingAnchor.constraint(equalTo: panelView.trailingAnchor, constant: -12),
+            footerDivider.bottomAnchor.constraint(equalTo: footerBarView.topAnchor),
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
+
+            footerBarView.leadingAnchor.constraint(equalTo: panelView.leadingAnchor, constant: 14),
+            footerBarView.trailingAnchor.constraint(equalTo: panelView.trailingAnchor, constant: -14),
+            footerBarView.bottomAnchor.constraint(equalTo: panelView.bottomAnchor),
+            footerBarView.heightAnchor.constraint(equalToConstant: 28),
+
+            footerCountLabel.leadingAnchor.constraint(equalTo: footerBarView.leadingAnchor),
+            footerCountLabel.centerYAnchor.constraint(equalTo: footerBarView.centerYAnchor),
+
+            footerHintsLabel.leadingAnchor.constraint(greaterThanOrEqualTo: footerCountLabel.trailingAnchor, constant: 12),
+            footerHintsLabel.trailingAnchor.constraint(equalTo: footerBarView.trailingAnchor),
+            footerHintsLabel.centerYAnchor.constraint(equalTo: footerBarView.centerYAnchor),
 
             tableView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
@@ -213,11 +570,50 @@ final class CommandPaletteView: NSView {
 
     @discardableResult
     func handleKeyDown(_ event: NSEvent) -> Bool {
+        if (window?.firstResponder as? NSTextView)?.hasMarkedText() == true {
+            return false
+        }
+
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if let currentPage = pageStack.last?.page {
+            // Tab / Shift-Tab cycles sub-page scope filter.
+            if event.keyCode == 48, !pageFilterControl.isHidden, pageFilterControl.segmentCount > 1 {
+                let delta = mods.contains(.shift) ? -1 : 1
+                let count = pageFilterControl.segmentCount
+                pageFilterControl.selectedSegment = (pageFilterControl.selectedSegment + delta + count) % count
+                reloadCurrentPage(preserveSelection: false)
+                return true
+            }
+            // Backspace on empty search pops back to parent level (Raycast convention).
+            if event.keyCode == 51, mods.isEmpty, searchField.stringValue.isEmpty, canPopPage {
+                _ = popPage()
+                return true
+            }
+            // Sub-page specific secondary actions (e.g. ⌘P pin, ⌘⌫ delete).
+            let selectedItem = selectedIndex.flatMap {
+                filteredCommands.indices.contains($0) ? filteredCommands[$0] : nil
+            }
+            if let asyncAction = currentPage.keyAction?(event, selectedItem) {
+                Task { @MainActor [weak self] in
+                    let shouldReload = await asyncAction()
+                    if shouldReload {
+                        self?.reloadCurrentPage(preserveSelection: true)
+                    }
+                }
+                return true
+            }
+        }
+
         switch CommandPaletteKeyAction(event: event) {
         case .confirm:
             performSelectedCommand()
         case .cancel:
-            onDismiss?()
+            if canPopPage {
+                _ = popPage()
+            } else {
+                onDismiss?()
+            }
         case .moveSelection(let direction):
             moveSelection(by: direction)
         case nil:
@@ -301,6 +697,11 @@ final class CommandPaletteView: NSView {
             return
         }
 
+        if let makeSubpage = command.opensSubpage {
+            pushPage(makeSubpage(), standalone: false)
+            return
+        }
+
         onPerformCommand?(command)
     }
 
@@ -314,6 +715,14 @@ extension CommandPaletteView: NSTextFieldDelegate {
     {
         guard control === searchField, commandSelector == #selector(NSResponder.insertTab(_:))
         else { return false }
+        if isShowingSubpage {
+            if !pageFilterControl.isHidden, pageFilterControl.segmentCount > 1 {
+                pageFilterControl.selectedSegment =
+                    (pageFilterControl.selectedSegment + 1) % pageFilterControl.segmentCount
+                reloadCurrentPage(preserveSelection: false)
+            }
+            return true
+        }
         kindPicker.selectedSegment = (kindPicker.selectedSegment + 1) % kindPicker.segmentCount
         applyFilter()
         return true
@@ -324,7 +733,11 @@ extension CommandPaletteView: NSTextFieldDelegate {
             return
         }
 
-        applyFilter()
+        if isShowingSubpage {
+            reloadCurrentPage(preserveSelection: true)
+        } else {
+            applyFilter()
+        }
     }
 }
 
@@ -650,9 +1063,14 @@ private final class CommandPaletteCellView: NSTableCellView {
     private func updateContent() {
         titleLabel.stringValue = command?.title ?? ""
         categoryLabel.stringValue = command?.subtitle ?? command.map(Self.categoryTitle(for:)) ?? ""
-        shortcutLabel.stringValue =
-            command?.shortcut
-            ?? ((command?.isCurrent == true ? "Current · " : "") + Self.kindTitle(for: command))
+        if let shortcut = command?.shortcut {
+            shortcutLabel.stringValue = shortcut
+        } else if command?.opensSubpage != nil {
+            shortcutLabel.stringValue = "Open ›"
+        } else {
+            shortcutLabel.stringValue =
+                (command?.isCurrent == true ? "Current · " : "") + Self.kindTitle(for: command)
+        }
         iconView.image =
             command.map(Self.icon(for:))
             ?? NSImage(systemSymbolName: "command", accessibilityDescription: nil)

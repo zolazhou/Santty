@@ -1,0 +1,210 @@
+import Foundation
+
+enum AgentToolCallKind: String, Codable, Sendable, Equatable {
+    case read
+    case edit
+    case delete
+    case move
+    case search
+    case execute
+    case think
+    case fetch
+    case other
+
+    init(rawACPValue: String?) {
+        switch rawACPValue?.lowercased() {
+        case "read": self = .read
+        case "edit": self = .edit
+        case "delete": self = .delete
+        case "move": self = .move
+        case "search": self = .search
+        case "execute", "bash", "command", "terminal": self = .execute
+        case "think": self = .think
+        case "fetch", "web": self = .fetch
+        default: self = .other
+        }
+    }
+}
+
+enum AgentToolCallStatus: String, Codable, Sendable, Equatable {
+    case pending
+    case inProgress
+    case completed
+    case failed
+
+    init(rawACPValue: String?) {
+        switch rawACPValue?.lowercased() {
+        case "pending": self = .pending
+        case "in_progress", "inprogress", "running": self = .inProgress
+        case "completed", "complete", "done", "success": self = .completed
+        case "failed", "error", "cancelled", "canceled": self = .failed
+        default: self = .inProgress
+        }
+    }
+}
+
+struct AgentFileDiff: Sendable, Equatable {
+    let path: String
+    let oldText: String?
+    let newText: String
+}
+
+struct AgentToolCallSnapshot: Sendable, Equatable {
+    let id: String
+    var title: String
+    var kind: AgentToolCallKind
+    var status: AgentToolCallStatus
+    var locations: [String]
+    var rawInput: AgentJSONValue?
+    var outputText: String?
+    var diffs: [AgentFileDiff]
+
+    init(
+        id: String,
+        title: String,
+        kind: AgentToolCallKind = .other,
+        status: AgentToolCallStatus = .inProgress,
+        locations: [String] = [],
+        rawInput: AgentJSONValue? = nil,
+        outputText: String? = nil,
+        diffs: [AgentFileDiff] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.status = status
+        self.locations = locations
+        self.rawInput = rawInput
+        self.outputText = outputText
+        self.diffs = diffs
+    }
+}
+
+enum AgentApprovalOptionKind: String, Codable, Sendable, Equatable {
+    case allowOnce
+    case allowAlways
+    case rejectOnce
+    case rejectAlways
+    case other
+
+    init(rawACPValue: String?) {
+        switch rawACPValue?.lowercased() {
+        case "allow_once", "allowonce": self = .allowOnce
+        case "allow_always", "allowalways": self = .allowAlways
+        case "reject_once", "rejectonce": self = .rejectOnce
+        case "reject_always", "rejectalways": self = .rejectAlways
+        default: self = .other
+        }
+    }
+}
+
+struct AgentApprovalOption: Sendable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let kind: AgentApprovalOptionKind
+}
+
+enum AgentApprovalDecision: Sendable, Equatable {
+    case selected(optionID: String)
+    case cancelled
+}
+
+struct AgentApprovalRequest: Sendable, Equatable, Identifiable {
+    let id: String
+    let toolCallID: String?
+    let title: String
+    let detail: String?
+    let kind: AgentToolCallKind
+    let options: [AgentApprovalOption]
+}
+
+enum AgentPlanStatus: String, Codable, Sendable, Equatable {
+    case pending
+    case inProgress
+    case completed
+
+    init(rawACPValue: String?) {
+        switch rawACPValue?.lowercased() {
+        case "pending": self = .pending
+        case "in_progress", "inprogress": self = .inProgress
+        case "completed", "done": self = .completed
+        default: self = .pending
+        }
+    }
+}
+
+struct AgentPlanEntry: Sendable, Equatable {
+    let content: String
+    let status: AgentPlanStatus
+    let priority: String?
+}
+
+struct AgentSlashCommand: Sendable, Equatable, Hashable {
+    let name: String
+    let description: String?
+    let inputHint: String?
+}
+
+enum AgentStopReason: String, Codable, Sendable, Equatable {
+    case endTurn
+    case maxTokens
+    case maxTurnRequests
+    case refusal
+    case cancelled
+    case unknown
+
+    init(rawACPValue: String?) {
+        switch rawACPValue?.lowercased() {
+        case "end_turn", "endturn", "completed", "stop": self = .endTurn
+        case "max_tokens", "maxtokens": self = .maxTokens
+        case "max_turn_requests", "maxturnrequests": self = .maxTurnRequests
+        case "refusal": self = .refusal
+        case "cancelled", "canceled", "interrupted": self = .cancelled
+        default: self = .unknown
+        }
+    }
+}
+
+struct AgentTokenUsage: Sendable, Equatable {
+    let inputTokens: Int?
+    let outputTokens: Int?
+    let cachedTokens: Int?
+    let costUSD: Double?
+}
+
+/// Unified event stream emitted by every provider adapter (ACP, Codex app-server, Pi RPC).
+enum AgentSessionEvent: Sendable, Equatable {
+    case sessionReady(
+        sessionID: String,
+        serverName: String?,
+        serverVersion: String?,
+        capabilities: NativeAgentCapabilities,
+        models: [NativeAgentModelInfo],
+        selectedModelID: String?,
+        selectedReasoningEffort: String? = nil
+    )
+    case commandsUpdated([AgentSlashCommand])
+    case modelChanged(modelID: String, reasoningEffort: String?)
+    case turnStarted(turnID: String)
+    case textDelta(turnID: String?, itemID: String?, delta: String)
+    case thinkingDelta(turnID: String?, itemID: String?, delta: String)
+    case toolCallStarted(turnID: String?, call: AgentToolCallSnapshot)
+    case toolCallUpdated(
+        turnID: String?,
+        callID: String,
+        title: String?,
+        kind: AgentToolCallKind?,
+        status: AgentToolCallStatus?,
+        locations: [String]?,
+        rawInput: AgentJSONValue?,
+        outputText: String?,
+        diffs: [AgentFileDiff]?
+    )
+    case approvalRequested(AgentApprovalRequest)
+    case approvalResolved(requestID: String, decision: AgentApprovalDecision)
+    case planUpdated(turnID: String?, entries: [AgentPlanEntry])
+    case turnCompleted(turnID: String?, stopReason: AgentStopReason, usage: AgentTokenUsage?)
+    case notice(String)
+    case error(message: String, recoverable: Bool)
+    case disconnected(reason: String?)
+}

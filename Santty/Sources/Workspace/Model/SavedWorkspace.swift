@@ -28,8 +28,17 @@ struct SavedWorkspace: Codable, Sendable, Equatable {
         var tabs: [Tab]
     }
 
+    struct AgentSession: Codable, Sendable, Equatable {
+        var providerID: String
+        var threadID: UUID? = nil
+        var sessionID: String? = nil
+        var modelID: String? = nil
+        var reasoningEffort: String? = nil
+        var permissionMode: String? = nil
+    }
+
     struct Pane: Codable, Sendable, Equatable {
-        enum Kind: String, Codable, Sendable { case localTerminal, herdrTerminal, browser, workspaces, agents }
+        enum Kind: String, Codable, Sendable { case localTerminal, herdrTerminal, browser, workspaces, agents, agentSession }
         let id: UUID
         let kind: Kind
         var name: String?
@@ -39,6 +48,7 @@ struct SavedWorkspace: Codable, Sendable, Equatable {
         var herdr: HerdrTerminalBinding? = nil
         var herdrRunPending: Bool? = nil
         var herdrViewer: Bool? = nil
+        var agentSession: AgentSession? = nil
     }
 
     struct Floating: Codable, Sendable, Equatable { let paneID: UUID; let size: CGSize? }
@@ -103,6 +113,23 @@ struct SavedWorkspace: Codable, Sendable, Equatable {
                     throw CLIError("Terminal backend does not match its workspace")
                 }
                 guard pane.kind == .herdrTerminal || (pane.herdr == nil && pane.herdrRunPending == nil && pane.herdrViewer == nil) else { throw CLIError("Unexpected core terminal binding") }
+                guard pane.kind == .agentSession || pane.agentSession == nil else {
+                    throw CLIError("Unexpected native agent session metadata")
+                }
+                if pane.kind == .agentSession {
+                    guard remote == nil else {
+                        throw CLIError("Native agent panes are not supported in remote Herdr workspaces")
+                    }
+                    if let agentSession = pane.agentSession {
+                        guard !agentSession.providerID.isEmpty, agentSession.providerID.utf8.count <= 64,
+                              (agentSession.sessionID?.utf8.count ?? 0) <= 256,
+                              (agentSession.modelID?.utf8.count ?? 0) <= 256,
+                              (agentSession.reasoningEffort?.utf8.count ?? 0) <= 64,
+                              (agentSession.permissionMode?.utf8.count ?? 0) <= 64 else {
+                            throw CLIError("Invalid native agent session metadata")
+                        }
+                    }
+                }
                 if pane.herdrViewer == true, pane.herdr == nil || pane.herdrRunPending == true {
                     throw CLIError("External viewers require an existing terminal binding")
                 }

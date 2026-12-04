@@ -176,6 +176,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     var herdrCoreClient = HerdrCoreClient.shared
     private var agentObserver: NSObjectProtocol?
     private var agentPopover: AgentManagerPopoverController?
+    var onShowCommandPalettePage: ((CommandPalettePage, CommandPalettePresentation, String) -> Void)?
+
+    private var agentProviderPickerPopover: AgentProviderPickerPopoverController?
     private var agentNavigationTask: Task<Void, Never>?
 
     private struct LocalWorkspaceState {
@@ -337,6 +340,11 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                     if frame.contains(point) { self.focusSidebarPane(pane.id); return }
                 }
                 for case let pane as AgentsPaneController in self.selectedTabState?.paneControllers.values ?? [:].values {
+                    guard pane.hostView.window === event.window else { continue }
+                    let frame = pane.hostView.convert(pane.hostView.bounds, to: self.view)
+                    if frame.contains(point) { self.handlePaneFocusRequest(withID: pane.id); return }
+                }
+                for case let pane as AgentSessionPaneController in self.selectedTabState?.paneControllers.values ?? [:].values {
                     guard pane.hostView.window === event.window else { continue }
                     let frame = pane.hostView.convert(pane.hostView.bounds, to: self.view)
                     if frame.contains(point) { self.handlePaneFocusRequest(withID: pane.id); return }
@@ -504,6 +512,8 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             canSplitFocusedPane
         case #selector(newBrowserPane(_:)), #selector(newAgentsPane(_:)), #selector(newWorkspacesPane(_:)):
             focusedPaneController != nil && focusedPaneIsTiled
+        case #selector(newAgentSessionPane(_:)):
+            canCreateNativeAgentPane
         case #selector(focusBrowserLocationBar(_:)):
             focusedBrowserPaneController != nil
         case #selector(convertFocusedPaneToBrowser(_:)):
@@ -610,6 +620,167 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
     @objc func newAgentsPane(_: Any?) {
         splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) { self.makeAgentsPaneController() }
+    }
+
+    @objc func newAgentSessionPane(_: Any?) {
+        guard canCreateNativeAgentPane else {
+            NSSound.beep()
+            return
+        }
+        let cwd = resolvedWorkingDirectoryForNewAgentPane()
+        presentAgentProviderPicker { [weak self] providerID in
+            guard let self, self.canCreateNativeAgentPane else { return }
+            self.splitFocusedPane(along: self.automaticSplitAxis(for: self.focusedPaneController)) {
+                self.makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd)
+            }
+        }
+    }
+
+    private func presentAgentProviderPicker(onSelect: @escaping (NativeAgentProviderID) -> Void) {
+        if agentProviderPickerPopover?.isShown == true {
+            agentProviderPickerPopover?.close()
+            return
+        }
+        let picker = AgentProviderPickerPopoverController(
+            providers: NativeAgentSettingsStore.shared.allAvailableDescriptors(),
+            previousFirstResponder: view.window?.firstResponder,
+            onSelect: onSelect,
+            onClose: { [weak self] in self?.agentProviderPickerPopover = nil }
+        )
+        agentProviderPickerPopover = picker
+        if let window = view.window {
+            picker.showCentered(in: window)
+        } else {
+            let anchor = focusedPaneController?.hostView ?? view
+            picker.show(relativeTo: anchor)
+        }
+    }
+
+    func makeAgentSessionsPalettePage(
+        forPaneID paneID: PaneID? = nil,
+        threadStore: AgentThreadStore = .shared
+    ) -> CommandPalettePage {
+        let targetPane: AgentSessionPaneController? = {
+            if let paneID {
+                return paneController(withID: paneID) as? AgentSessionPaneController
+            }
+            return focusedPaneController as? AgentSessionPaneController
+        }()
+        let cwd = targetPane?.workingDirectory ?? resolvedWorkingDirectoryForNewAgentPane()
+        let activeThreadID = targetPane?.state.threadID
+
+        return AgentSessionsPalettePage.makePage(
+            workingDirectory: cwd,
+            activeThreadID: activeThreadID,
+            threadStore: threadStore,
+            beforeLoad: { [weak targetPane] in
+                await targetPane?.persistCurrentThreadNow()
+            },
+            onSelectThread: { [weak self] summary in
+                self?.openAgentSession(summary: summary, preferredPaneID: paneID)
+            },
+            onDeleteThread: { [weak self] deletedThreadID in
+                guard let self else { return }
+                for tab in self.paneOwnerTabs {
+                    for case let pane as AgentSessionPaneController in tab.paneControllers.values {
+                        if pane.state.threadID == deletedThreadID, !pane.state.isBusy {
+                            await pane.startNewSessionAsync(saveCurrent: false)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    func openAgentSessionsPalette(
+        forPaneID paneID: PaneID? = nil,
+        presentation: CommandPalettePresentation = .centered
+    ) {
+        onShowCommandPalettePage?(makeAgentSessionsPalettePage(forPaneID: paneID), presentation, "")
+    }
+
+    func makeComposerCommandsPalettePage(forPaneID paneID: PaneID) -> CommandPalettePage {
+        guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else {
+            return AgentSessionsPalettePage.emptyPlaceholder()
+        }
+        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: pane.providerID)
+        let providerName = descriptor?.displayName ?? pane.providerID.rawValue
+        return AgentComposerCommandsPalettePage.makePage(
+            providerName: providerName,
+            isBusy: pane.state.isBusy,
+            availableCommands: pane.state.availableCommands,
+            makeSessionsPage: { [weak self] in
+                self?.makeAgentSessionsPalettePage(forPaneID: paneID)
+                    ?? AgentSessionsPalettePage.emptyPlaceholder()
+            },
+            onOpenAgentPicker: { [weak pane] in pane?.openAgentPicker() },
+            onOpenModelPicker: { [weak pane] in pane?.openModelPicker() },
+            onOpenPermissionPicker: { [weak pane] in pane?.openPermissionPicker() },
+            onNewSession: { [weak pane] in pane?.startNewSession() },
+            onStopTurn: { [weak pane] in pane?.cancelActiveTurn() },
+            onInsertSlashCommand: { [weak pane] text in
+                pane?.insertSlashCommandFromPalette(text)
+            }
+        )
+    }
+
+    func openComposerCommandsPalette(forPaneID paneID: PaneID, initialQuery: String = "") {
+        guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else { return }
+        let presentation = pane.composerPalettePresentation
+        let page = makeComposerCommandsPalettePage(forPaneID: paneID)
+        onShowCommandPalettePage?(page, presentation, initialQuery)
+    }
+
+    func openAgentSession(summary: AgentThreadSummary, preferredPaneID: PaneID? = nil) {
+        // 1. If the session is already open in a pane in the active workspace/sidebar, focus it.
+        for tab in [selectedTabState, sidebar.tab].compactMap({ $0 }) {
+            for case let pane as AgentSessionPaneController in tab.paneControllers.values {
+                if pane.state.threadID == summary.id {
+                    handlePaneFocusRequest(withID: pane.id)
+                    applyFocusedPaneResponder(forceReactivate: true)
+                    return
+                }
+            }
+        }
+
+        // 2. If the targeted or currently focused pane is an idle Agent Chat pane, load in place.
+        let targetPane: AgentSessionPaneController? = {
+            if let preferredPaneID {
+                return paneController(withID: preferredPaneID) as? AgentSessionPaneController
+            }
+            return focusedPaneController as? AgentSessionPaneController
+        }()
+        if let targetPane, !targetPane.state.isBusy {
+            targetPane.loadThread(id: summary.id)
+            handlePaneFocusRequest(withID: targetPane.id)
+            applyFocusedPaneResponder(forceReactivate: true)
+            return
+        }
+
+        // 3. Otherwise open it in a new Agent Chat pane (blocked in Remote Herdr workspaces).
+        guard canCreateNativeAgentPane else {
+            NSSound.beep()
+            return
+        }
+        splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) {
+            self.makeAgentSessionPaneController(
+                providerID: summary.activeProviderID,
+                workingDirectory: summary.workingDirectory,
+                threadID: summary.id
+            )
+        }
+    }
+
+    private func paneController(withID paneID: PaneID) -> (any PaneControlling)? {
+        if let sidebarPane = sidebar.tab.paneControllers[paneID] {
+            return sidebarPane
+        }
+        for tab in tabs {
+            if let pane = tab.paneControllers[paneID] {
+                return pane
+            }
+        }
+        return nil
     }
 
     @objc func newWorkspacesPane(_: Any?) {
@@ -1060,6 +1231,81 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             self.focusMainRegion()
         }
         pane.update(sessions: store.snapshots, messages: store.messageSnapshots)
+        return pane
+    }
+
+    private var canCreateNativeAgentPane: Bool {
+        !isClosingWindow && focusedPaneController != nil && focusedPaneIsTiled
+            && (sidebarIsFocused || workspaceRemote == nil)
+    }
+
+    private func resolvedWorkingDirectoryForNewAgentPane() -> String {
+        if let agent = focusedPaneController as? AgentSessionPaneController {
+            return agent.workingDirectory
+        }
+        if let terminal = focusedTerminalPaneController,
+           terminal.herdrSession?.remote == nil,
+           let cwd = terminal.workingDirectoryForNewPane,
+           !cwd.isEmpty {
+            return cwd
+        }
+        if !sidebarIsFocused, workspaceRemote == nil, let tab = selectedTabState {
+            for case let terminal as TerminalPaneController in tab.paneControllers.values
+            where terminal.herdrSession?.remote == nil {
+                if let cwd = terminal.workingDirectoryForNewPane, !cwd.isEmpty {
+                    return cwd
+                }
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.path
+    }
+
+    func makeAgentSessionPaneController(
+        id: PaneID = UUID(),
+        providerID: NativeAgentProviderID = .antigravity,
+        workingDirectory: String? = nil,
+        threadID: UUID? = nil,
+        resumeSessionID: String? = nil,
+        modelID: String? = nil,
+        reasoningEffort: String? = nil,
+        permissionMode: NativeAgentPermissionMode = .ask,
+        adapterFactory: @escaping AgentSessionPaneController.AdapterFactory = AgentSessionPaneController.defaultAdapterFactory
+    ) -> AgentSessionPaneController {
+        let resolvedCWD = workingDirectory?.isEmpty == false
+            ? workingDirectory!
+            : FileManager.default.homeDirectoryForCurrentUser.path
+        let pane = AgentSessionPaneController(
+            id: id,
+            providerID: providerID,
+            workingDirectory: resolvedCWD,
+            threadID: threadID,
+            resumeSessionID: resumeSessionID,
+            modelID: modelID,
+            reasoningEffort: reasoningEffort,
+            permissionMode: permissionMode,
+            adapterFactory: adapterFactory
+        )
+        pane.updateAppearance()
+        pane.onFocusRequest = { [weak self] paneID in
+            self?.handlePaneFocusRequest(withID: paneID)
+        }
+        pane.onTitleChange = { [weak self] paneID in
+            self?.handleTitleChange(for: paneID)
+            self?.scheduleWorkspaceSave()
+        }
+        pane.onStatePersistChange = { [weak self] _ in
+            self?.scheduleWorkspaceSave()
+        }
+        pane.onNotableTransition = { [weak self, weak pane] paneID, transition in
+            guard let self, let pane else { return }
+            self.handleNativeAgentTransition(paneID: paneID, title: pane.name ?? pane.displayTitle, transition: transition)
+        }
+        pane.onOpenSessionsPalette = { [weak self] paneID, presentation in
+            self?.openAgentSessionsPalette(forPaneID: paneID, presentation: presentation)
+        }
+        pane.onOpenComposerCommandsPalette = { [weak self] paneID, initialQuery in
+            self?.openComposerCommandsPalette(forPaneID: paneID, initialQuery: initialQuery)
+        }
         return pane
     }
 
@@ -1548,10 +1794,15 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
     }
 
+    private func closeHandle(for pane: any PaneControlling) -> PaneCloseHandle? {
+        (pane as? TerminalPaneController)?.closeHandle
+            ?? (pane as? AgentSessionPaneController)?.closeHandle
+    }
+
     private func closeTargets(_ panes: [any PaneControlling]) throws -> [PaneCloseTarget] {
         try panes.map { pane in
             guard let tab = paneOwnerTabs.first(where:{ $0.paneControllers[pane.id] === pane }) else { throw PaneCloseFailure.paneChanged }
-            let handle = (pane as? TerminalPaneController)?.closeHandle
+            let handle = closeHandle(for: pane)
             return PaneCloseTarget(id:pane.id,owner:pane,
                 validate:{ try handle?.validate($0) },begin:{ try handle?.begin($0) },
                 finish:{ try await handle?.finish($0) },isCurrent:{ [weak self, weak tab, pane] in
@@ -1566,7 +1817,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private func closeHerdrPanes(_ panes: [any PaneControlling], intent: PaneCloseIntent = .terminate,
                                  isScopeCurrent: @escaping @MainActor () -> Bool = { true },
                                  then completion: @escaping @MainActor () -> Void) -> Bool {
-        guard panes.contains(where:{ ($0 as? TerminalPaneController)?.closeHandle.needsAwait(for:intent) == true }) else { return false }
+        guard panes.contains(where:{ closeHandle(for: $0)?.needsAwait(for:intent) == true }) else { return false }
         let ids = Set(panes.map(\.id))
         guard closingHerdrPaneIDs.isDisjoint(with:ids) else { return true }
         let targets: [PaneCloseTarget]
@@ -2911,6 +3162,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             AppCommand(id: "sidebar.browser", title: "Add Browser to Sidebar", shortcut: nil, isEnabled: true, perform: { [weak self] in self?.addSidebarBrowser(nil) }),
             AppCommand(id: "sidebar.workspaces", title: "Add Workspaces to Sidebar", shortcut: nil, isEnabled: true, perform: { [weak self] in self?.addSidebarWorkspaces(nil) }),
             AppCommand(id: "sidebar.agents", title: "Add Agents to Sidebar", shortcut: nil, isEnabled: true, perform: { [weak self] in self?.addSidebarAgents(nil) }),
+            AppCommand(id: "sidebar.agentSession", title: "Add Agent Chat to Sidebar", shortcut: nil, isEnabled: true, perform: { [weak self] in self?.addSidebarAgentSession(nil) }),
             AppCommand(id: "agents.show", title: KeybindingAction.showAgents.title, shortcut: KeybindingSettings.displayShortcut(for: .showAgents), isEnabled: !isClosingWindow, perform: { [weak self] in self?.showAgentManager(nil) }),
             AppCommand(id: "workspace.new", title: "New Local Workspace", shortcut: KeybindingSettings.displayShortcut(for: .newWorkspace), isEnabled: canCreateLocalWorkspace, perform: { [weak self] in self?.newWorkspace(nil) }),
             AppCommand(id: "workspace.rename", title: "Rename Workspace", shortcut: KeybindingSettings.displayShortcut(for: .renameWorkspace), isEnabled: canCloseWorkspace, perform: { [weak self] in self?.renameWorkspace(nil) }),
@@ -2966,6 +3218,26 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 shortcut: nil,
                 isEnabled: focusedPaneController != nil && focusedPaneIsTiled,
                 perform: { [weak self] in self?.newAgentsPane(nil) }
+            ),
+            AppCommand(
+                id: "pane.agentSession.new",
+                title: "New Agent Chat Pane",
+                shortcut: nil,
+                isEnabled: canCreateNativeAgentPane,
+                brandIcon: .antigravity,
+                perform: { [weak self] in self?.newAgentSessionPane(nil) }
+            ),
+            AppCommand(
+                id: "agent.sessions",
+                title: "Agent Sessions",
+                shortcut: nil,
+                isEnabled: canCreateNativeAgentPane || (focusedPaneController is AgentSessionPaneController),
+                subtitle: "Browse, search, or resume past conversations",
+                symbol: "clock.arrow.circlepath",
+                opensSubpage: { [weak self] in
+                    self?.makeAgentSessionsPalettePage() ?? AgentSessionsPalettePage.emptyPlaceholder()
+                },
+                perform: { [weak self] in self?.openAgentSessionsPalette() }
             ),
             AppCommand(
                 id: "pane.browser.new",
@@ -3218,14 +3490,18 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         )
     }
 
-    private func applyFocusedPaneResponder() {
+    private func applyFocusedPaneResponder(forceReactivate: Bool = false) {
         guard !cliPreservingResponder, hasAppeared, let window = view.window else {
             return
         }
 
         if let focusedPaneController = activePaneTab?.focusedPaneController {
             recordWindowFocus(focusedPaneController.id)
-            window.makeFirstResponder(focusedPaneController.focusTargetView)
+            let target = focusedPaneController.focusTargetView
+            if forceReactivate, window.firstResponder === target {
+                window.makeFirstResponder(nil)
+            }
+            window.makeFirstResponder(target)
             focusedPaneController.fitToSize()
         } else {
             window.makeFirstResponder(rootView)
@@ -3234,7 +3510,26 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     }
 
     func restoreFocusAfterCommandPalette() {
-        applyFocusedPaneResponder()
+        guard !hasActiveFloatingAgentPicker else { return }
+        if let window = view.window, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+        }
+        applyFocusedPaneResponder(forceReactivate: true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.hasActiveFloatingAgentPicker else { return }
+            if let window = self.view.window, window.isVisible, window.isKeyWindow {
+                self.applyFocusedPaneResponder(forceReactivate: true)
+            }
+        }
+    }
+
+    private var hasActiveFloatingAgentPicker: Bool {
+        if agentProviderPickerPopover?.isShown == true { return true }
+        if let agentPane = focusedPaneController as? AgentSessionPaneController,
+           agentPane.hasPresentedFloatingPicker {
+            return true
+        }
+        return false
     }
 
     @discardableResult
@@ -3468,6 +3763,40 @@ extension WorkspaceViewController {
 
     var canSendAgentNotifications: Bool { workspaceStore?.canWrite != false }
     var debugAgentSnapshots: [AgentSessionSnapshot] { herdrCoreClient.agents.snapshots }
+
+    private func handleNativeAgentTransition(paneID: PaneID, title: String, transition: AgentNotableTransition) {
+        guard canSendAgentNotifications, !isClosingWindow else { return }
+        let appIsFront = NSApp.isActive && view.window?.isKeyWindow == true
+        let paneIsCurrentlyFocused = appIsFront && focusedPaneController?.id == paneID
+        guard !paneIsCurrentlyFocused else { return }
+
+        let body: String
+        switch transition {
+        case let .waitingApproval(request):
+            body = "Approval required: \(request.title)"
+        case let .turnCompleted(_, stopReason):
+            guard stopReason != .cancelled else { return }
+            body = "Response ready"
+        case let .turnFailed(_, message):
+            body = "Error: \(message)"
+        }
+        AgentNotifier.shared.notifyNativeAgent(paneID: paneID, title: title, body: body)
+    }
+
+    func navigateToNativeAgentPane(_ paneID: PaneID) {
+        guard !isClosingWindow else { return }
+        if sidebar.tab.containsPane(withID: paneID) {
+            if !sidebar.isVisible { toggleSidebar(nil) }
+            focusSidebarPane(paneID)
+            return
+        }
+        for workspace in localWorkspaceStates {
+            if let tab = workspace.tabs.first(where: { $0.containsPane(withID: paneID) }) {
+                navigateFromPalette(workspaceID: workspace.id, tabID: tab.id, paneID: paneID)
+                return
+            }
+        }
+    }
 }
 
 extension WorkspaceViewController {
@@ -4109,6 +4438,16 @@ extension WorkspaceViewController {
                 if pane is AgentsPaneController {
                     return .init(id: pane.id, kind: .agents, name: pane.name, title: pane.displayTitle)
                 }
+                if let agentSession = pane as? AgentSessionPaneController {
+                    return .init(
+                        id: pane.id,
+                        kind: .agentSession,
+                        name: pane.name,
+                        title: pane.displayTitle,
+                        cwd: agentSession.workingDirectory,
+                        agentSession: agentSession.restorationSnapshot
+                    )
+                }
                 precondition(pane is SidebarListPaneController, "Unsupported pane type")
                 return .init(id: pane.id, kind: .workspaces, name: pane.name, title: pane.displayTitle)
             }
@@ -4231,6 +4570,20 @@ extension WorkspaceViewController {
                         controller = makeWorkspacesPaneController(id: pane.id)
                     case .agents:
                         controller = makeAgentsPaneController(id: pane.id)
+                    case .agentSession:
+                        let savedMeta = pane.agentSession
+                        let provider = savedMeta.map { NativeAgentProviderID(rawValue: $0.providerID) } ?? .antigravity
+                        let mode = savedMeta?.permissionMode.flatMap(NativeAgentPermissionMode.init(rawValue:)) ?? .ask
+                        controller = makeAgentSessionPaneController(
+                            id: pane.id,
+                            providerID: provider,
+                            workingDirectory: pane.cwd,
+                            threadID: savedMeta?.threadID,
+                            resumeSessionID: savedMeta?.sessionID,
+                            modelID: savedMeta?.modelID,
+                            reasoningEffort: savedMeta?.reasoningEffort,
+                            permissionMode: mode
+                        )
                     }
                     controller.name = pane.name
                     controllers[pane.id] = controller
@@ -4343,11 +4696,11 @@ extension WorkspaceViewController {
     }
 
     private func palettePaneSymbol(_ pane: any PaneControlling) -> String {
-        pane is AgentsPaneController ? "sparkles" : pane is BrowserPaneController ? "globe" : pane is SidebarListPaneController ? "list.bullet" : "terminal"
+        pane is AgentSessionPaneController ? "bubble.left.and.bubble.right" : pane is AgentsPaneController ? "sparkles" : pane is BrowserPaneController ? "globe" : pane is SidebarListPaneController ? "list.bullet" : "terminal"
     }
 
     private func palettePaneSubtitle(_ pane: any PaneControlling, tab: WorkspaceTabState, workspace: String) -> String {
-        let kind = pane is AgentsPaneController ? "Agents" : pane is BrowserPaneController ? "Browser" : pane is SidebarListPaneController ? "Workspaces" : "Terminal"
+        let kind = pane is AgentSessionPaneController ? "Agent Chat" : pane is AgentsPaneController ? "Agents" : pane is BrowserPaneController ? "Browser" : pane is SidebarListPaneController ? "Workspaces" : "Terminal"
         let presentation = tab.activeFloatingPaneState?.paneID == pane.id ? " · Floating" : tab.isPaneDetached(pane.id) ? " · Hidden" : ""
         return "\(workspace) › \(tab.displayTitle) · \(kind)\(presentation)"
     }
@@ -4422,6 +4775,14 @@ extension WorkspaceViewController {
     @objc func addSidebarWorkspaces(_: Any?) { addSidebarPane(makeWorkspacesPaneController()) }
 
     @objc func addSidebarAgents(_: Any?) { addSidebarPane(makeAgentsPaneController()) }
+
+    @objc func addSidebarAgentSession(_: Any?) {
+        let cwd = resolvedWorkingDirectoryForNewAgentPane()
+        presentAgentProviderPicker { [weak self] providerID in
+            guard let self else { return }
+            self.addSidebarPane(self.makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd))
+        }
+    }
 
     private func makeWorkspacesPaneController(id: PaneID = UUID()) -> SidebarListPaneController {
         let pane = SidebarListPaneController(id: id)
@@ -4511,9 +4872,10 @@ extension WorkspaceViewController {
                 isSelected: owner?.id == localWorkspaceID && tab.id == selectedTabID,
                 panes: tab.paneControllers.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { pane in
                     let terminal = pane as? TerminalPaneController
+                    let agentSession = pane as? AgentSessionPaneController
                     return CLIPane(id: pane.id, title: pane.displayTitle, name: pane.name,
-                        kind: terminal != nil ? "terminal" : pane is AgentsPaneController ? "agents" : pane is SidebarListPaneController ? "workspaces" : pane is RestoredPanePlaceholderController ? "unavailable" : "browser",
-                        cwd: terminal?.workingDirectoryForNewPane,
+                        kind: terminal != nil ? "terminal" : agentSession != nil ? "agentSession" : pane is AgentsPaneController ? "agents" : pane is SidebarListPaneController ? "workspaces" : pane is RestoredPanePlaceholderController ? "unavailable" : "browser",
+                        cwd: terminal?.workingDirectoryForNewPane ?? agentSession?.workingDirectory,
                         foregroundProcessGroupID: terminal?.herdrSession?.remote == nil ? terminal?.foregroundProcessID : nil,
                         isFocused: tab.focusedPaneID == pane.id, isLive: pane.isLive,
                         isDetached: tab.isPaneDetached(pane.id))

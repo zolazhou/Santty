@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminalSettingsObserver: NSObjectProtocol?
     private var keybindingSettingsObserver: NSObjectProtocol?
     private var pendingAgentTarget: HerdrTerminalBinding?
+    private var pendingNativeAgentPaneID: UUID?
 
     func applicationDidFinishLaunching(_: Notification) {
         TerminalLoggingConfiguration.apply()
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             AgentNotifier.shared.onActivate = { [weak self] target in self?.pendingAgentTarget = target }
+            AgentNotifier.shared.onActivatePane = { [weak self] paneID in self?.pendingNativeAgentPaneID = paneID }
             installMenuKeyEquivalentMonitor()
             installKeybindingSettingsObserver()
         }
@@ -104,6 +106,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !restorationTest { NSApp.activate(ignoringOtherApps: true) }
         self.window = window
         self.workspaceViewController = workspaceViewController
+        workspaceViewController.onShowCommandPalettePage = { [weak self] page, presentation, initialQuery in
+            guard let self, let window = self.window else { return }
+            self.commandPaletteWindowController.showPage(
+                page,
+                relativeTo: window,
+                presentation: presentation,
+                initialQuery: initialQuery
+            )
+        }
         if !restorationTest {
             HerdrCoreClient.shared.agents.onNotification = { [weak workspaceViewController] message in
                 guard workspaceViewController?.canSendAgentNotifications == true else { return }
@@ -117,10 +128,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     workspace.navigateToAgent(target)
                 } else { self.pendingAgentTarget = target }
             }
+            AgentNotifier.shared.onActivatePane = { [weak self] paneID in
+                guard let self else { return }
+                if let workspace = self.workspaceViewController {
+                    self.window?.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                    workspace.navigateToNativeAgentPane(paneID)
+                } else { self.pendingNativeAgentPaneID = paneID }
+            }
             HerdrCoreClient.shared.startAgentMonitoring()
             if let target = pendingAgentTarget {
                 pendingAgentTarget = nil
                 workspaceViewController.navigateToAgent(target)
+            }
+            if let paneID = pendingNativeAgentPaneID {
+                pendingNativeAgentPaneID = nil
+                workspaceViewController.navigateToNativeAgentPane(paneID)
             }
         }
         if !restorationTest {
@@ -305,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         commandPaletteWindowController.onCommand = { [weak self] command in
             command.perform()
-            if command.kind == .command {
+            if command.kind == .command || command.id.hasPrefix(AgentSessionsPalettePage.commandIDPrefix) {
                 self?.workspaceViewController?.restoreFocusAfterCommandPalette()
             }
         }

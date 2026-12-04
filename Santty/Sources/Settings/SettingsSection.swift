@@ -6,6 +6,7 @@ enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
     case terminal
     case herdr
     case keybindings
+    case agents
 
     var id: Self { self }
 
@@ -21,6 +22,8 @@ enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
             "Herdr"
         case .keybindings:
             "Keybindings"
+        case .agents:
+            "Agents"
         }
     }
 
@@ -36,6 +39,8 @@ enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
             "network"
         case .keybindings:
             "keyboard"
+        case .agents:
+            "sparkles"
         }
     }
 }

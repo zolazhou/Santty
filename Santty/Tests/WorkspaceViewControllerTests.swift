@@ -2301,13 +2301,13 @@ final class WorkspaceViewControllerTests: XCTestCase {
                 XCTAssertEqual(
                     controller.debugCommandSnapshots.map(\.id),
                     [
-                        "sidebar.toggle", "sidebar.left", "sidebar.right", "sidebar.browser", "sidebar.workspaces", "sidebar.agents",
+                        "sidebar.toggle", "sidebar.left", "sidebar.right", "sidebar.browser", "sidebar.workspaces", "sidebar.agents", "sidebar.agentSession",
                         "agents.show", "workspace.new", "workspace.rename", "workspace.new.herdr.remote", "workspace.new.herdr", "workspace.close", "pane.rename",
                         "pane.copyID",
                         "pane.split.horizontal",
                         "pane.split.vertical",
                         "pane.terminal.new", "pane.workspaces.new",
-                        "pane.agents.new", "pane.browser.new",
+                        "pane.agents.new", "pane.agentSession.new", "agent.sessions", "pane.browser.new",
                         "pane.browser.location",
                         "pane.browser.convert",
                         "pane.terminal.convert",

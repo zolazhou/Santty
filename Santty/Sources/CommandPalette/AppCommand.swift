@@ -19,6 +19,9 @@ struct AppCommand {
     var brandIcon: BrandIcon? = nil
     var isCurrent: Bool = false
     var isInCurrentWorkspace: Bool = false
+    /// When set, selecting this command pushes the returned page onto the Command Palette stack
+    /// instead of dismissing the palette.
+    var opensSubpage: (@MainActor () -> CommandPalettePage)? = nil
     let perform: @MainActor () -> Void
 }
 

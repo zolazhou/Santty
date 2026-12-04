@@ -179,6 +179,8 @@ struct SettingsView: View {
             HerdrSettingsPane(createWorkspace: createHerdrWorkspace)
         case .keybindings:
             KeybindingSettingsPane()
+        case .agents:
+            AgentsSettingsPane()
         }
     }
 }
