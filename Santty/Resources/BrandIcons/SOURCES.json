@@ -43,6 +43,13 @@
       "url": "https://raw.githubusercontent.com/primer/octicons/main/icons/copilot-24.svg",
       "source": "https://github.com/primer/octicons/blob/main/icons/copilot-24.svg",
       "mono": true
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "note": "LobeHub 彩色标志",
+      "url": "https://unpkg.com/@lobehub/icons-static-svg@1.107.0/icons/antigravity-color.svg",
+      "source": "https://github.com/lobehub/lobe-icons"
     }
   ]
 }

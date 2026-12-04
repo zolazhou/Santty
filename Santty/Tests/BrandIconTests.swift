@@ -11,6 +11,7 @@ final class BrandIconTests: XCTestCase {
             (.pi, "pi", ["pi", "pi-coding-agent"]),
             (.opencode, "OpenCode", ["opencode", "open-code"]),
             (.copilot, "GitHub Copilot", ["copilot", "github-copilot", "github_copilot", "github copilot", "copilot-cli"]),
+            (.antigravity, "Antigravity", ["antigravity", "ANTIGRAVITY", "google-antigravity", "google_antigravity", "google antigravity", "agy"]),
         ]
         for (icon, title, aliases) in groups {
             for alias in aliases {

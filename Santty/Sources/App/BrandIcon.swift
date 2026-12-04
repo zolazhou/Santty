@@ -7,6 +7,7 @@ enum BrandIcon: String, CaseIterable, Sendable {
     case pi = "BrandPi"
     case opencode = "BrandOpenCode"
     case copilot = "BrandGitHubCopilot"
+    case antigravity = "BrandAntigravity"
 
     @MainActor
     func image(size: CGFloat = 18) -> NSImage? {

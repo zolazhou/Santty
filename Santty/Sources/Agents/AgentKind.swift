@@ -12,6 +12,7 @@ struct AgentKind: RawRepresentable, Codable, Sendable, Equatable {
         case "pi", "pi-coding-agent": .pi
         case "opencode", "open-code": .opencode
         case "copilot", "github-copilot", "github_copilot", "github copilot", "copilot-cli": .copilot
+        case "antigravity", "google-antigravity", "google_antigravity", "google antigravity", "agy": .antigravity
         default: nil
         }
     }
@@ -22,6 +23,7 @@ struct AgentKind: RawRepresentable, Codable, Sendable, Equatable {
         case .pi: "pi"
         case .opencode: "OpenCode"
         case .copilot: "GitHub Copilot"
+        case .antigravity: "Antigravity"
         case .herdr, nil: rawValue.isEmpty || rawValue == "agent" ? "Agent" : rawValue
         }
     }

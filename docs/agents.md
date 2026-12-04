@@ -25,8 +25,8 @@ unread state are local to this app, kept in memory with a 256-message limit.
 Use **Pane → New Agents Pane** for an Agents list beside your terminals, or
 **Pane → Sidebar → Add Agents** for a persistent sidebar list. Both show Agents
 with per-agent message popovers, share live updates and navigation, and restore
-with the saved layout. Codex, Claude Code, pi, OpenCode and GitHub Copilot use
-local brand icons; status dots remain separate from agent identity. Unknown
+with the saved layout. Codex, Claude Code, pi, OpenCode, GitHub Copilot and
+Antigravity use local brand icons; status dots remain separate from agent identity. Unknown
 agent types retain their reported names and a generic icon. Herdr workspaces
 also use their brand icon in the Workspaces list, picker and command palette.
 Original SVGs, source references and license notices are bundled in
