@@ -1200,6 +1200,61 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertEqual(insertedText, "/compact ")
     }
 
+    @MainActor
+    func testFloatingAgentPaneHitTestsComposerControlsWithoutDoubleFlip() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("FloatingHitTestStore", isDirectory: true))
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            adapterFactory: { _ in nil }
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 1000, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let parent = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        window.contentView = parent
+
+        for overlayOnly in [false, true] {
+            let rootView = WorkspaceRootView(frame: parent.bounds)
+            rootView.isFloatingOverlayOnly = overlayOnly
+            parent.addSubview(rootView)
+            rootView.layoutSubtreeIfNeeded()
+
+            let targetFrame = rootView.floatingPaneTargetFrame()
+            rootView.installFloatingPaneView(controller.hostView, initialFrame: targetFrame, animated: false)
+            rootView.layoutSubtreeIfNeeded()
+
+            let hostView = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+            let composer = hostView.composerView
+            let targets: [(String, NSView)] = [
+                ("modelPill", composer.modelPickerAnchorView),
+                ("agentBadge", composer.agentPickerAnchorView),
+                ("permissionPill", composer.permissionPickerAnchorView),
+                ("textView", composer.textView),
+            ]
+
+            for (name, target) in targets {
+                let centerInTarget = NSPoint(x: target.bounds.midX, y: target.bounds.midY)
+                let pointInParent = target.convert(centerInTarget, to: parent)
+                let hit = try XCTUnwrap(rootView.hitTest(pointInParent), "Expected hit for \(name) (overlayOnly=\(overlayOnly))")
+                XCTAssertTrue(
+                    hit === target || hit.isDescendant(of: target),
+                    "Expected hit for \(name) (overlayOnly=\(overlayOnly)) to be inside \(type(of: target)), got \(type(of: hit))"
+                )
+            }
+
+            rootView.removeFloatingPaneView()
+            rootView.removeFromSuperview()
+        }
+
+        try await closeController(controller)
+    }
+
     private static func makeKeyEvent(
         keyCode: UInt16,
         characters: String,
