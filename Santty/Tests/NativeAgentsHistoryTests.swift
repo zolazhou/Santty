@@ -1233,7 +1233,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
             let composer = hostView.composerView
             let targets: [(String, NSView)] = [
                 ("modelPill", composer.modelPickerAnchorView),
-                ("agentBadge", composer.agentPickerAnchorView),
+                ("agentBadge", hostView.headerView.agentPickerAnchorView),
                 ("permissionPill", composer.permissionPickerAnchorView),
                 ("textView", composer.textView),
             ]
@@ -1603,6 +1603,196 @@ final class NativeAgentsHistoryTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         )
+    }
+
+    @MainActor
+    func testEmbeddedCommandPaletteRendersIndependentlyInsideArbitraryView() async throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 700, height: 480),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let arbitraryContainer = NSView(frame: NSRect(x: 40, y: 40, width: 520, height: 300))
+        hostWindow.contentView?.addSubview(arbitraryContainer)
+
+        var performedID: String?
+        var dismissedCount = 0
+        let embeddedPalette = CommandPaletteView(presentationMode: .embedded)
+        embeddedPalette.frame = arbitraryContainer.bounds
+        embeddedPalette.onDismiss = { dismissedCount += 1 }
+        embeddedPalette.onPerformCommand = { performedID = $0.id }
+        arbitraryContainer.addSubview(embeddedPalette)
+        hostWindow.makeKeyAndOrderFront(nil)
+        arbitraryContainer.layoutSubtreeIfNeeded()
+
+        // Embedded mode adapts to arbitrary host frame without imposing fixed window constraints.
+        XCTAssertEqual(embeddedPalette.presentationMode, .embedded)
+        XCTAssertEqual(embeddedPalette.frame.width, 520, accuracy: 0.5)
+        XCTAssertEqual(embeddedPalette.frame.height, 300, accuracy: 0.5)
+
+        let page = CommandPalettePage(
+            id: "embedded.demo",
+            title: "Demo",
+            loadItems: { query, _ in
+                let items = [
+                    AppCommand(id: "demo.first", title: "First Item", shortcut: nil, isEnabled: true) {},
+                    AppCommand(id: "demo.second", title: "Second Item", shortcut: nil, isEnabled: true) {},
+                ]
+                return CommandPaletteFilter.results(items, query: query, kind: nil)
+            }
+        )
+        embeddedPalette.activateEmbeddedSession()
+        embeddedPalette.pushPage(page, standalone: true)
+        try await waitUntil { embeddedPalette.displayedCommandIDs == ["demo.first", "demo.second"] }
+
+        let downEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 125, characters: ""))
+        let returnEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 36, characters: "\r"))
+        let escEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 53, characters: "\u{1b}"))
+        XCTAssertTrue(embeddedPalette.handleKeyDown(downEvent))
+        XCTAssertEqual(embeddedPalette.selectedCommandID, "demo.second")
+        XCTAssertTrue(embeddedPalette.handleKeyDown(returnEvent))
+        XCTAssertEqual(performedID, "demo.second")
+
+        XCTAssertTrue(embeddedPalette.handleKeyDown(escEvent))
+        XCTAssertEqual(dismissedCount, 1)
+
+        embeddedPalette.deactivateEmbeddedSession()
+        hostWindow.orderOut(nil)
+    }
+
+    @MainActor
+    func testComposerEmbedsCommandPaletteInOuterLayerAndRestoresFocusOnDismiss() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("EmbeddedComposerPaletteStore", isDirectory: true))
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            adapterFactory: { _ in nil }
+        )
+        controller.state.apply(.commandsUpdated([
+            AgentSlashCommand(name: "compact", description: "Compact conversation", inputHint: nil),
+            AgentSlashCommand(name: "skill:review", description: "Review diff", inputHint: nil, kind: .skill),
+        ]))
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 920, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let hostView = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        hostView.frame = NSRect(x: 0, y: 0, width: 920, height: 680)
+        hostWindow.contentView = hostView
+        hostWindow.makeKeyAndOrderFront(nil)
+        hostView.layoutSubtreeIfNeeded()
+
+        let composer = hostView.composerView
+        let restingHeight = composer.frame.height
+        let restingBottomInset = hostView.timelineView.bottomDockInset
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isHidden)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isDescendant(of: composer.outerCardAnchorView))
+
+        // Typing `/` opens the embedded Command Palette directly inside the Composer's darker outer layer.
+        composer.textView.string = "/"
+        composer.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        composer.textView.didChangeText()
+        hostView.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertFalse(composer.embeddedCommandPaletteView.isHidden)
+        XCTAssertEqual(composer.textView.string, "")
+        XCTAssertGreaterThan(composer.frame.height, restingHeight + 120)
+        XCTAssertEqual(composer.embeddedCommandPaletteView.superview, composer.outerCardAnchorView)
+        XCTAssertLessThanOrEqual(composer.embeddedCommandPaletteView.frame.maxY, composer.completionAnchorView.frame.minY)
+        XCTAssertEqual(
+            hostView.timelineView.bottomDockInset,
+            restingBottomInset,
+            "Expanding the embedded command palette must not jolt the timeline scroll inset"
+        )
+        XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerCommandsPalettePage.pageID)
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.displayedCommandIDs.contains("composer.sessions")
+                && composer.embeddedCommandPaletteView.displayedCommandIDs.contains("composer.slash.compact")
+        }
+
+        // Pressing Escape collapses the outer layer and restores focus to Composer textView.
+        let escEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 53, characters: "\u{1b}"))
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isHidden)
+        XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
+        XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+
+        // Typing `$` opens the embedded Skills page inside the outer layer.
+        composer.textView.string = "$"
+        composer.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        composer.textView.didChangeText()
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerSkillsPalettePage.pageID)
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.displayedCommandIDs == ["composer.skill.review"]
+        }
+
+        // Executing the skill item collapses the embedded palette and inserts into the Composer.
+        let returnEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 36, characters: "\r"))
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertTrue(composer.textView.string.contains("review"))
+
+        hostWindow.orderOut(nil)
+        try await closeController(controller)
+    }
+
+    @MainActor
+    func testPinnedHeaderDisplaysDirectoryThenConversationTitleAndTopInset() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("PinnedHeaderStore", isDirectory: true))
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            adapterFactory: { _ in nil }
+        )
+        let hostView = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        hostView.frame = NSRect(x: 0, y: 0, width: 860, height: 600)
+        hostView.layoutSubtreeIfNeeded()
+
+        let expectedContent = hostView.bounds.insetBy(dx: 2, dy: 2)
+        // Pinned top header spans the full pane content width and reserves timeline top inset.
+        XCTAssertEqual(hostView.headerView.frame.minX, expectedContent.minX, accuracy: 0.5)
+        XCTAssertEqual(hostView.headerView.frame.minY, expectedContent.minY, accuracy: 0.5)
+        XCTAssertEqual(hostView.headerView.frame.width, expectedContent.width, accuracy: 0.5)
+        XCTAssertEqual(hostView.timelineView.topDockInset, ceil(hostView.headerView.frame.height), accuracy: 0.5)
+
+        // PaneNameBadgeView stays stacked on top of headerView.
+        let headerIndex = try XCTUnwrap(hostView.subviews.firstIndex(of: hostView.headerView))
+        let badgeIndex = try XCTUnwrap(hostView.subviews.firstIndex(of: hostView.nameBadge))
+        XCTAssertGreaterThan(badgeIndex, headerIndex)
+
+        // Before a conversation title is available, header shows abbreviated directory + folder icon.
+        let expectedAbbrev = (tempDir.path as NSString).abbreviatingWithTildeInPath
+        XCTAssertFalse(hostView.headerView.isShowingConversationTitle)
+        XCTAssertTrue(hostView.headerView.isFolderIconVisible)
+        XCTAssertEqual(hostView.headerView.displayedLeadingText, expectedAbbrev)
+
+        // Once a user turn starts and derives a title, header replaces directory with title.
+        controller.state.beginUserTurn(turnID: "t-1", text: "Refactor embedded command palette")
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(hostView.headerView.isShowingConversationTitle)
+        XCTAssertFalse(hostView.headerView.isFolderIconVisible)
+        XCTAssertEqual(hostView.headerView.displayedLeadingText, "Refactor embedded command palette")
+
+        // Resetting to a new thread switches header back to directory.
+        controller.state.resetForNewThread()
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(hostView.headerView.isShowingConversationTitle)
+        XCTAssertTrue(hostView.headerView.isFolderIconVisible)
+        XCTAssertEqual(hostView.headerView.displayedLeadingText, expectedAbbrev)
+
+        try await closeController(controller)
     }
 
     // MARK: - Helpers

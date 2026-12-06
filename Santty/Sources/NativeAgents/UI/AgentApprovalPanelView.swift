@@ -10,6 +10,7 @@ final class AgentApprovalPanelView: NSView {
     private let glassBackgroundView = NSVisualEffectView()
     private let glassTintView = NSView()
     private let iconContainerView = FlippedContainerView()
+    private var isFloatingPane = false
     private let iconView = NSImageView()
     private let attentionDotView = NSView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
@@ -338,12 +339,20 @@ final class AgentApprovalPanelView: NSView {
         return super.hitTest(point)
     }
 
-    func updateAppearance() {
+    func updateAppearance(isFloating: Bool? = nil) {
+        if let isFloating {
+            isFloatingPane = isFloating
+        }
+        glassBackgroundView.blendingMode = .withinWindow
+        glassBackgroundView.material = isFloatingPane ? .popover : .hudWindow
+        glassBackgroundView.state = .active
+        let tintAlpha: CGFloat = isFloatingPane ? 0.30 : 0.52
+
         effectiveAppearance.performAsCurrentDrawingAppearance {
             cardView.layer?.backgroundColor = NSColor.clear.cgColor
             cardView.layer?.borderWidth = 1
             cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
-            glassTintView.layer?.backgroundColor = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 0.42).cgColor
+            glassTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
 
             attentionDotView.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
             attentionDotView.layer?.borderWidth = 1

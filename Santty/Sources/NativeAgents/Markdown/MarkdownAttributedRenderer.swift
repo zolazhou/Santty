@@ -158,7 +158,6 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     private var primaryTextColor: NSColor { scheme.primaryText }
     private var headerTextColor: NSColor { scheme.tableHeaderText }
     private var secondaryTextColor: NSColor { scheme.secondaryText }
-    private var inlineCodeBG: NSColor { scheme.inlineCodeBackground }
     private var inlineCodeColor: NSColor { scheme.inlineCodeText }
     private var linkColor: NSColor { scheme.link }
 
@@ -266,10 +265,9 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     mutating func visitInlineCode(_ inlineCode: InlineCode) -> NSMutableAttributedString {
-        NSMutableAttributedString(string: " \(inlineCode.code) ", attributes: [
+        NSMutableAttributedString(string: inlineCode.code, attributes: [
             .font: monoFont,
             .foregroundColor: inlineCodeColor,
-            .backgroundColor: inlineCodeBG,
         ])
     }
 

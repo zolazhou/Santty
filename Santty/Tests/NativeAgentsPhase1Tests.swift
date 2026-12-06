@@ -427,7 +427,7 @@ final class NativeAgentsPhase1Tests: XCTestCase {
 
         // Verify coalesced text, thinking, updated tool call with diff, and resolved approval
         let thinking = turn.items.compactMap { item -> String? in
-            if case let .thinking(_, text, isStreaming) = item {
+            if case let .thinking(_, text, isStreaming, _, _) = item {
                 XCTAssertFalse(isStreaming)
                 return text
             }

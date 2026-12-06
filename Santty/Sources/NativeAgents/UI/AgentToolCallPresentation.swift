@@ -386,6 +386,51 @@ enum AgentFileIconRenderer {
     }
 }
 
+// MARK: - Duration Formatting
+
+enum AgentDurationFormatter {
+    /// Formats a work or thinking duration into a compact human-readable label:
+    /// `1s`, `28s`, `1m 15s`, `9m`, `1h 5m`.
+    static func format(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, seconds)
+        let totalSeconds = Int(clamped.rounded())
+        if totalSeconds < 60 {
+            return "\(max(1, totalSeconds))s"
+        }
+        let totalMinutes = totalSeconds / 60
+        let remainingSeconds = totalSeconds % 60
+        if totalMinutes < 60 {
+            if totalMinutes >= 5 || remainingSeconds == 0 {
+                return "\(totalMinutes)m"
+            }
+            return "\(totalMinutes)m \(remainingSeconds)s"
+        }
+        let hours = totalMinutes / 60
+        let remainingMinutes = totalMinutes % 60
+        if remainingMinutes == 0 {
+            return "\(hours)h"
+        }
+        return "\(hours)h \(remainingMinutes)m"
+    }
+
+    static func workedTitle(startedAt: Date, finishedAt: Date?) -> String? {
+        guard let finishedAt else { return nil }
+        let elapsed = finishedAt.timeIntervalSince(startedAt)
+        guard elapsed.isFinite, elapsed >= 0 else { return nil }
+        return "Worked for \(format(elapsed))"
+    }
+
+    static func thinkingTitle(isStreaming: Bool, durationSeconds: TimeInterval?) -> String {
+        if isStreaming {
+            return "Thinking…"
+        }
+        if let durationSeconds, durationSeconds.isFinite, durationSeconds >= 0.5 {
+            return "Thought for \(format(durationSeconds))"
+        }
+        return "Thought"
+    }
+}
+
 // MARK: - Tool Call Presentation Formatter
 
 struct AgentParsedFileReference: Sendable, Equatable {
@@ -519,15 +564,55 @@ struct AgentToolCallPresentation: Sendable, Equatable {
         isTurnActive: Bool,
         isExpanded: Bool
     ) -> String {
-        guard !calls.isEmpty else { return "Activity" }
+        groupHeaderTitle(
+            forSteps: calls.map { .toolCall($0) },
+            isTurnActive: isTurnActive,
+            isExpanded: isExpanded,
+            titleOverride: nil
+        )
+    }
 
-        let activeCall = calls.last(where: { $0.status == .inProgress || $0.status == .pending })
-        if isTurnActive || activeCall != nil {
-            let focus = activeCall ?? calls.last!
-            return presentContinuousHeadline(for: focus)
+    static func groupHeaderTitle(
+        forSteps steps: [AgentActivityStep],
+        isTurnActive: Bool,
+        isExpanded: Bool,
+        titleOverride: String? = nil
+    ) -> String {
+        if let titleOverride, !titleOverride.isEmpty {
+            return titleOverride
+        }
+        guard !steps.isEmpty else { return "Activity" }
+
+        let activeStep = steps.last(where: \.isActive)
+        if isTurnActive || activeStep != nil {
+            let focus = activeStep ?? steps.last!
+            switch focus {
+            case let .toolCall(call):
+                return presentContinuousHeadline(for: call)
+            case .thinking:
+                return "Thinking…"
+            }
         }
 
-        if calls.count == 1, let only = calls.first {
+        let calls: [AgentToolCallSnapshot] = steps.compactMap { step in
+            if case let .toolCall(call) = step { return call }
+            return nil
+        }
+
+        if calls.isEmpty {
+            let totalThinking = steps.reduce(0.0) { partial, step in
+                if case let .thinking(_, _, _, duration) = step, let duration, duration.isFinite {
+                    return partial + max(0, duration)
+                }
+                return partial
+            }
+            return AgentDurationFormatter.thinkingTitle(
+                isStreaming: false,
+                durationSeconds: totalThinking >= 0.5 ? totalThinking : nil
+            )
+        }
+
+        if calls.count == 1, steps.count == 1, let only = calls.first {
             let pres = format(call: only)
             switch pres.style {
             case let .file(verb, ref, _):
@@ -535,10 +620,6 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             case let .action(verb, summary, _, _):
                 return verb.map { "\($0) \(summary)" } ?? summary
             }
-        }
-
-        if isExpanded, let last = calls.last {
-            return presentContinuousHeadline(for: last)
         }
 
         return completedGroupSummary(for: calls)

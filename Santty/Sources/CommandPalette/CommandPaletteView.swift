@@ -3,6 +3,14 @@ import SwiftUI
 
 @MainActor
 final class CommandPaletteView: NSView {
+    enum PresentationMode: Equatable {
+        /// Hosted inside `CommandPalettePanel` with its own behind-window vibrancy and fixed size.
+        case window
+        /// Rendered independently inside an arbitrary parent `NSView` (e.g. Composer outer card),
+        /// filling its host bounds, inheriting host background, and managing its own event monitors.
+        case embedded
+    }
+
     private struct StackedPageEntry {
         let page: CommandPalettePage
         var savedQuery: String = ""
@@ -11,7 +19,10 @@ final class CommandPaletteView: NSView {
     }
 
     var onDismiss: (() -> Void)?
+    var onOutsideClickDismiss: (() -> Void)?
     var onPerformCommand: ((AppCommand) -> Void)?
+
+    let presentationMode: PresentationMode
 
     private var commands: [AppCommand]
     private var filteredCommands: [AppCommand] = []
@@ -24,10 +35,13 @@ final class CommandPaletteView: NSView {
     private var rootSavedSelectedID: String?
     private var pageLoadTask: Task<Void, Never>?
     private var pageLoadGeneration: UInt64 = 0
+    private var isEmbeddedSessionActive = false
+    nonisolated(unsafe) private var embeddedKeyMonitor: Any?
+    nonisolated(unsafe) private var embeddedMouseMonitor: Any?
 
     private let panelView = NSView()
     private let vibrancyView = AppAppearanceDefaults.makeVibrancyView()
-    private let searchContainerView = CommandPaletteSearchContainerView()
+    private let searchContainerView: CommandPaletteSearchContainerView
     private let scrollView = NSScrollView()
     private let tableView = CommandPaletteTableView()
     private let tableColumn = NSTableColumn(identifier: .commandPaletteCommand)
@@ -55,8 +69,11 @@ final class CommandPaletteView: NSView {
 
     let preferredContentSize = NSSize(width: 620, height: 560)
 
-    private let searchHeight: CGFloat = 56
-    private let rowHeight: CGFloat = 44
+    private var searchHeight: CGFloat { presentationMode == .embedded ? 38 : 56 }
+    private var searchFieldHeight: CGFloat { presentationMode == .embedded ? 28 : 44 }
+    private var searchFontSize: CGFloat { presentationMode == .embedded ? 15 : 22 }
+    private var searchHorizontalInset: CGFloat { presentationMode == .embedded ? 14 : 18 }
+    private var rowHeight: CGFloat { presentationMode == .embedded ? 40 : 44 }
     private let contentInset: CGFloat = 8
 
     override var acceptsFirstResponder: Bool {
@@ -71,9 +88,23 @@ final class CommandPaletteView: NSView {
         guard let selectedIndex, filteredCommands.indices.contains(selectedIndex) else { return nil }
         return filteredCommands[selectedIndex].id
     }
+    var isOwningFirstResponder: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if responder === self || responder === searchField { return true }
+        if let view = responder as? NSView {
+            return view.isDescendant(of: self)
+        }
+        return false
+    }
 
-    init(commands: [AppCommand] = [], searchQuery: String = "") {
+    init(
+        commands: [AppCommand] = [],
+        searchQuery: String = "",
+        presentationMode: PresentationMode = .window
+    ) {
         self.commands = commands
+        self.presentationMode = presentationMode
+        self.searchContainerView = CommandPaletteSearchContainerView(usesVibrancy: presentationMode == .window)
         super.init(frame: .zero)
 
         wantsLayer = true
@@ -95,14 +126,41 @@ final class CommandPaletteView: NSView {
         applyFilter()
     }
 
+    deinit {
+        if let embeddedKeyMonitor {
+            NSEvent.removeMonitor(embeddedKeyMonitor)
+        }
+        if let embeddedMouseMonitor {
+            NSEvent.removeMonitor(embeddedMouseMonitor)
+        }
+    }
+
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         nil
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, presentationMode == .embedded {
+            removeEmbeddedMonitors()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.makeFirstResponder(searchField)
+        if presentationMode == .window {
+            window?.makeFirstResponder(searchField)
+        } else if window != nil, isEmbeddedSessionActive {
+            installEmbeddedMonitorsIfNeeded()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            footerDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        }
     }
 
     override func layout() {
@@ -110,8 +168,78 @@ final class CommandPaletteView: NSView {
         tableColumn.width = scrollView.contentSize.width
     }
 
-    func focusSearchField() {
-        window?.makeFirstResponder(searchField)
+    func focusSearchField(moveCaretToEnd: Bool = false) {
+        guard let window else { return }
+        if window.firstResponder !== searchField.currentEditor() {
+            window.makeFirstResponder(searchField)
+        }
+        if moveCaretToEnd, let editor = searchField.currentEditor() {
+            let length = (searchField.stringValue as NSString).length
+            editor.selectedRange = NSRange(location: length, length: 0)
+        }
+    }
+
+    /// Activates local keyboard & outside-click handling for `.embedded` rendering inside a host `NSView`.
+    func activateEmbeddedSession() {
+        guard presentationMode == .embedded else { return }
+        isEmbeddedSessionActive = true
+        installEmbeddedMonitorsIfNeeded()
+    }
+
+    /// Deactivates embedded monitoring, cancels any in-flight page load, and ends search-field editing.
+    func deactivateEmbeddedSession() {
+        isEmbeddedSessionActive = false
+        removeEmbeddedMonitors()
+        cancelPendingPageLoad()
+        if isOwningFirstResponder {
+            window?.endEditing(for: nil)
+        }
+    }
+
+    private func installEmbeddedMonitorsIfNeeded() {
+        guard presentationMode == .embedded, isEmbeddedSessionActive, window != nil else { return }
+        if embeddedKeyMonitor == nil {
+            embeddedKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self,
+                      self.isEmbeddedSessionActive,
+                      !self.isHiddenOrHasHiddenAncestor,
+                      let win = self.window,
+                      event.window === win,
+                      self.isOwningFirstResponder
+                else { return event }
+                return self.handleKeyDown(event) ? nil : event
+            }
+        }
+        if embeddedMouseMonitor == nil {
+            embeddedMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self,
+                      self.isEmbeddedSessionActive,
+                      !self.isHiddenOrHasHiddenAncestor,
+                      let win = self.window,
+                      event.window === win
+                else { return event }
+                let localPoint = self.convert(event.locationInWindow, from: nil)
+                if !self.bounds.contains(localPoint) {
+                    if let onOutsideClickDismiss = self.onOutsideClickDismiss {
+                        onOutsideClickDismiss()
+                    } else {
+                        self.onDismiss?()
+                    }
+                }
+                return event
+            }
+        }
+    }
+
+    private func removeEmbeddedMonitors() {
+        if let embeddedKeyMonitor {
+            NSEvent.removeMonitor(embeddedKeyMonitor)
+            self.embeddedKeyMonitor = nil
+        }
+        if let embeddedMouseMonitor {
+            NSEvent.removeMonitor(embeddedMouseMonitor)
+            self.embeddedMouseMonitor = nil
+        }
     }
 
     func setContentSize(_ size: NSSize) {
@@ -171,7 +299,7 @@ final class CommandPaletteView: NSView {
         searchField.stringValue = initialQuery
         updateSearchPlaceholder(page.searchPlaceholder)
         updateChromeForCurrentLevel()
-        focusSearchField()
+        focusSearchField(moveCaretToEnd: !initialQuery.isEmpty)
         reloadCurrentPage(preserveSelection: false)
     }
 
@@ -251,7 +379,7 @@ final class CommandPaletteView: NSView {
             string: text,
             attributes: [
                 .foregroundColor: CommandPaletteColors.placeholderText,
-                .font: NSFont.systemFont(ofSize: 22, weight: .regular),
+                .font: NSFont.systemFont(ofSize: searchFontSize, weight: .regular),
             ]
         )
     }
@@ -380,10 +508,10 @@ final class CommandPaletteView: NSView {
             string: "Search anything ...",
             attributes: [
                 .foregroundColor: CommandPaletteColors.placeholderText,
-                .font: NSFont.systemFont(ofSize: 22, weight: .regular),
+                .font: NSFont.systemFont(ofSize: searchFontSize, weight: .regular),
             ]
         )
-        searchField.font = .systemFont(ofSize: 22, weight: .regular)
+        searchField.font = .systemFont(ofSize: searchFontSize, weight: .regular)
         searchField.textColor = CommandPaletteColors.primaryText
         searchField.focusRingType = .none
         searchField.isBordered = false
@@ -409,6 +537,7 @@ final class CommandPaletteView: NSView {
         vibrancyView.translatesAutoresizingMaskIntoConstraints = false
         vibrancyView.material = .popover
         vibrancyView.blendingMode = .behindWindow
+        vibrancyView.isHidden = presentationMode == .embedded
         panelView.addSubview(vibrancyView)
     }
 
@@ -468,15 +597,7 @@ final class CommandPaletteView: NSView {
         self.breadcrumbLeadingToBackConstraint = breadcrumbToBack
         self.breadcrumbLeadingToHeaderConstraint = breadcrumbToHeader
 
-        let widthConstraint = widthAnchor.constraint(equalToConstant: preferredContentSize.width)
-        let heightConstraint = heightAnchor.constraint(equalToConstant: preferredContentSize.height)
-        self.contentWidthConstraint = widthConstraint
-        self.contentHeightConstraint = heightConstraint
-
-        NSLayoutConstraint.activate([
-            widthConstraint,
-            heightConstraint,
-
+        var constraints: [NSLayoutConstraint] = [
             panelView.leadingAnchor.constraint(equalTo: leadingAnchor),
             panelView.trailingAnchor.constraint(equalTo: trailingAnchor),
             panelView.topAnchor.constraint(equalTo: topAnchor),
@@ -493,12 +614,12 @@ final class CommandPaletteView: NSView {
             searchContainerView.heightAnchor.constraint(equalToConstant: searchHeight),
 
             kindPicker.centerXAnchor.constraint(equalTo: panelView.centerXAnchor),
-            kindPicker.topAnchor.constraint(equalTo: panelView.topAnchor, constant: 14),
+            kindPicker.topAnchor.constraint(equalTo: panelView.topAnchor, constant: presentationMode == .embedded ? 10 : 14),
             kindPicker.heightAnchor.constraint(equalToConstant: 24),
 
             subpageHeaderView.leadingAnchor.constraint(equalTo: panelView.leadingAnchor, constant: 14),
             subpageHeaderView.trailingAnchor.constraint(equalTo: panelView.trailingAnchor, constant: -14),
-            subpageHeaderView.topAnchor.constraint(equalTo: panelView.topAnchor, constant: 12),
+            subpageHeaderView.topAnchor.constraint(equalTo: panelView.topAnchor, constant: presentationMode == .embedded ? 10 : 12),
             subpageHeaderView.heightAnchor.constraint(equalToConstant: 26),
 
             backButton.leadingAnchor.constraint(equalTo: subpageHeaderView.leadingAnchor),
@@ -516,16 +637,16 @@ final class CommandPaletteView: NSView {
 
             searchField.leadingAnchor.constraint(
                 equalTo: searchContainerView.contentView.leadingAnchor,
-                constant: 18
+                constant: searchHorizontalInset
             ),
             searchField.trailingAnchor.constraint(
                 equalTo: searchContainerView.contentView.trailingAnchor,
-                constant: -18
+                constant: -searchHorizontalInset
             ),
             searchField.centerYAnchor.constraint(
                 equalTo: searchContainerView.contentView.centerYAnchor
             ),
-            searchField.heightAnchor.constraint(equalToConstant: 44),
+            searchField.heightAnchor.constraint(equalToConstant: searchFieldHeight),
 
             scrollView.leadingAnchor.constraint(
                 equalTo: panelView.leadingAnchor,
@@ -537,7 +658,7 @@ final class CommandPaletteView: NSView {
             ),
             scrollView.topAnchor.constraint(
                 equalTo: searchContainerView.bottomAnchor,
-                constant: 8
+                constant: presentationMode == .embedded ? 6 : 8
             ),
             scrollBottomToPanel,
 
@@ -565,7 +686,17 @@ final class CommandPaletteView: NSView {
             tableView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             tableView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
-        ])
+        ]
+
+        if presentationMode == .window {
+            let widthConstraint = widthAnchor.constraint(equalToConstant: preferredContentSize.width)
+            let heightConstraint = heightAnchor.constraint(equalToConstant: preferredContentSize.height)
+            self.contentWidthConstraint = widthConstraint
+            self.contentHeightConstraint = heightConstraint
+            constraints.append(contentsOf: [widthConstraint, heightConstraint])
+        }
+
+        NSLayoutConstraint.activate(constraints)
     }
 
     @discardableResult
@@ -713,17 +844,21 @@ extension CommandPaletteView: NSTextFieldDelegate {
     )
         -> Bool
     {
-        guard control === searchField, commandSelector == #selector(NSResponder.insertTab(_:))
+        guard control === searchField,
+              commandSelector == #selector(NSResponder.insertTab(_:))
+                || commandSelector == #selector(NSResponder.insertBacktab(_:))
         else { return false }
+        let delta = commandSelector == #selector(NSResponder.insertBacktab(_:)) ? -1 : 1
         if isShowingSubpage {
             if !pageFilterControl.isHidden, pageFilterControl.segmentCount > 1 {
-                pageFilterControl.selectedSegment =
-                    (pageFilterControl.selectedSegment + 1) % pageFilterControl.segmentCount
+                let count = pageFilterControl.segmentCount
+                pageFilterControl.selectedSegment = (pageFilterControl.selectedSegment + delta + count) % count
                 reloadCurrentPage(preserveSelection: false)
             }
             return true
         }
-        kindPicker.selectedSegment = (kindPicker.selectedSegment + 1) % kindPicker.segmentCount
+        let count = kindPicker.segmentCount
+        kindPicker.selectedSegment = (kindPicker.selectedSegment + delta + count) % count
         applyFilter()
         return true
     }
@@ -875,9 +1010,12 @@ extension NSUserInterfaceItemIdentifier {
 @MainActor
 private final class CommandPaletteSearchContainerView: NSView {
     let contentView = NSView()
+    private let usesVibrancy: Bool
+    private let bottomDivider = NSView()
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(usesVibrancy: Bool = true) {
+        self.usesVibrancy = usesVibrancy
+        super.init(frame: .zero)
         configureEffectView()
     }
 
@@ -889,17 +1027,43 @@ private final class CommandPaletteSearchContainerView: NSView {
     private func configureEffectView() {
         contentView.translatesAutoresizingMaskIntoConstraints = false
 
-        let vibrancyView = NSVisualEffectView()
-        vibrancyView.translatesAutoresizingMaskIntoConstraints = false
-        vibrancyView.material = .popover
-        vibrancyView.blendingMode = .behindWindow
-        vibrancyView.state = .active
+        if usesVibrancy {
+            let vibrancyView = NSVisualEffectView()
+            vibrancyView.translatesAutoresizingMaskIntoConstraints = false
+            vibrancyView.material = .popover
+            vibrancyView.blendingMode = .behindWindow
+            vibrancyView.state = .active
 
-        addSubview(vibrancyView)
-        pin(vibrancyView, to: self)
+            addSubview(vibrancyView)
+            pin(vibrancyView, to: self)
+        } else {
+            bottomDivider.wantsLayer = true
+            bottomDivider.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(bottomDivider)
+            NSLayoutConstraint.activate([
+                bottomDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+                bottomDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+                bottomDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
+                bottomDivider.heightAnchor.constraint(equalToConstant: 1),
+            ])
+            updateDividerAppearance()
+        }
 
         addSubview(contentView)
         pin(contentView, to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if !usesVibrancy {
+            updateDividerAppearance()
+        }
+    }
+
+    private func updateDividerAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            bottomDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
+        }
     }
 
     private func pin(_ childView: NSView, to parentView: NSView) {

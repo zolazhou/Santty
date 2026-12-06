@@ -154,7 +154,7 @@ struct PersistedTokenUsage: Codable, Sendable, Equatable {
 
 enum PersistedTimelineItem: Codable, Sendable, Equatable {
     case assistantText(id: String, text: String)
-    case thinking(id: String, text: String)
+    case thinking(id: String, text: String, durationSeconds: TimeInterval? = nil)
     case toolCall(PersistedToolCall)
     case resolvedApproval(id: String, title: String, outcomeLabel: String)
     case plan(id: String, entries: [PersistedPlanEntry])
@@ -166,8 +166,8 @@ enum PersistedTimelineItem: Codable, Sendable, Equatable {
         switch item {
         case let .assistantText(id, text, _):
             self = .assistantText(id: id, text: text)
-        case let .thinking(id, text, _):
-            self = .thinking(id: id, text: String(text.prefix(16_384)))
+        case let .thinking(id, text, _, _, durationSeconds):
+            self = .thinking(id: id, text: String(text.prefix(16_384)), durationSeconds: durationSeconds)
         case let .toolCall(call):
             self = .toolCall(PersistedToolCall(from: call))
         case let .approval(request, resolution):
@@ -195,8 +195,8 @@ enum PersistedTimelineItem: Codable, Sendable, Equatable {
         switch self {
         case let .assistantText(id, text):
             return .assistantText(id: id, text: text, isStreaming: false)
-        case let .thinking(id, text):
-            return .thinking(id: id, text: text, isStreaming: false)
+        case let .thinking(id, text, durationSeconds):
+            return .thinking(id: id, text: text, isStreaming: false, startedAt: nil, durationSeconds: durationSeconds)
         case let .toolCall(call):
             return .toolCall(call.toDomain())
         case let .resolvedApproval(id, title, outcomeLabel):

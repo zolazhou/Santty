@@ -441,156 +441,6 @@ private final class AgentComposerPillControl: NSControl {
     }
 }
 
-/// Interactive Agent badge in the top-right of the Composer strip: shows provider icon, name,
-/// subtle switch chevron (when idle), and connection status dot. Clicking opens the Agent switcher.
-@MainActor
-private final class AgentComposerAgentBadgeControl: NSControl {
-    private let iconView = NSImageView()
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let chevronView = NSImageView()
-    private let statusDot = NSView()
-    private var trackingArea: NSTrackingArea?
-    private var isHovered = false
-    private var chromeScale: CGFloat = 1
-    var isSwitchable = true { didSet { updateAppearance() } }
-    var isActivePopover = false { didSet { updateAppearance() } }
-    var onPress: (() -> Void)?
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 8
-
-        iconView.imageScaling = .scaleProportionallyDown
-        addSubview(iconView)
-
-        nameLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        nameLabel.textColor = ListPaneStyle.secondaryTextColor
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.maximumNumberOfLines = 1
-        addSubview(nameLabel)
-
-        chevronView.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)
-        chevronView.imageScaling = .scaleProportionallyDown
-        chevronView.contentTintColor = ListPaneStyle.tertiaryTextColor
-        addSubview(chevronView)
-
-        statusDot.wantsLayer = true
-        statusDot.layer?.cornerRadius = 3.5
-        addSubview(statusDot)
-
-        updateAppearance()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    func configure(
-        icon: NSImage?,
-        name: String,
-        dotColor: NSColor,
-        isSwitchable: Bool,
-        typography: AgentPaneTypography = .default
-    ) {
-        chromeScale = typography.chromeScale
-        nameLabel.font = NSFont.systemFont(ofSize: typography.composerAgentBadgeFontSize, weight: .medium)
-        iconView.image = icon
-        nameLabel.stringValue = name
-        self.isSwitchable = isSwitchable
-        chevronView.isHidden = !isSwitchable
-        toolTip = isSwitchable
-            ? "Switch Agent (⌘⇧A) — keeps conversation"
-            : "Wait for current turn to finish before switching Agent"
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            statusDot.layer?.backgroundColor = dotColor.cgColor
-        }
-        needsLayout = true
-    }
-
-    func fittingWidth(maxWidth: CGFloat) -> CGFloat {
-        let nameW = ceil(nameLabel.attributedStringValue.size().width)
-        let iconSize = ceil(14 * chromeScale)
-        let chevronW: CGFloat = chevronView.isHidden ? 0 : ceil(12 * chromeScale)
-        return min(maxWidth, max(64, 8 + iconSize + 5 + nameW + 4 + chevronW + 7 + 7 + 8))
-    }
-
-    override func layout() {
-        super.layout()
-        let h = bounds.height
-        let dotW: CGFloat = 7
-        statusDot.frame = NSRect(x: bounds.width - 8 - dotW, y: floor((h - dotW) / 2), width: dotW, height: dotW)
-
-        var rightEdge = statusDot.frame.minX - 6
-        if !chevronView.isHidden {
-            let chevW = ceil(9 * chromeScale)
-            let chevH = ceil(10 * chromeScale)
-            chevronView.frame = NSRect(x: rightEdge - chevW, y: floor((h - chevH) / 2), width: chevW, height: chevH)
-            rightEdge = chevronView.frame.minX - 4
-        }
-        let iconSize = ceil(14 * chromeScale)
-        iconView.frame = NSRect(x: 8, y: floor((h - iconSize) / 2), width: iconSize, height: iconSize)
-        let nameX = iconView.frame.maxX + 5
-        let labelH = max(16, ceil(nameLabel.attributedStringValue.size().height) + 2)
-        nameLabel.frame = NSRect(x: nameX, y: floor((h - labelH) / 2), width: max(12, rightEdge - nameX), height: labelH)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        updateAppearance()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        updateAppearance()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isSwitchable else {
-            NSSound.beep()
-            return
-        }
-        onPress?()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
-    private func updateAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            if isActivePopover {
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
-                layer?.borderWidth = 1
-                layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-            } else if isHovered, isSwitchable {
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
-                layer?.borderWidth = 0
-                layer?.borderColor = nil
-            } else {
-                layer?.backgroundColor = NSColor.clear.cgColor
-                layer?.borderWidth = 0
-                layer?.borderColor = nil
-            }
-        }
-    }
-}
-
 @MainActor
 final class FlippedContainerView: NSView {
     override var isFlipped: Bool { true }
@@ -849,22 +699,24 @@ private final class AgentComposerAttachmentItemView: NSView {
     }
 }
 
-/// Two-tier elevated AppKit Composer matching the reference design:
-/// - Top context strip: Folder icon + current directory (read-only) & clickable Agent badge + status dot
-///   (idle click or `⌘⇧A` switches Agents while keeping the conversation via portable context handoff).
-/// - Inner rounded input card: optional top dropped-files strip + multiline IME-safe text view + footer bar
-///   with searchable Model/Reasoning pill, Permission mode selector, and circular Send/Stop button (no voice).
+/// Two-tier elevated AppKit Composer:
+/// - Darker outer frosted-glass shell (`outerCardView`): tightly frames the inner input card at rest,
+///   and expands upward to host the embedded `CommandPaletteView` (`/` Commands, `$` Skills, `/sessions`).
+/// - Lighter inner rounded input card: optional top dropped-files strip + multiline IME-safe text view
+///   + footer bar with searchable Model/Reasoning pill, Permission mode selector, and Send/Stop button.
 @MainActor
 final class AgentComposerView: NSView {
     static let maxCardWidth: CGFloat = 780
+    static let preferredEmbeddedPaletteHeight: CGFloat = 336
+    private static let innerInset: CGFloat = 4
 
-    // Outer container & top context strip
+    // Outer container (darker glass layer) & embedded command palette
     private let outerCardView = FlippedContainerView()
     private let outerGlassView = NSVisualEffectView()
     private let outerTintView = NSView()
-    private let folderIconView = NSImageView()
-    private let cwdLabel = NSTextField(labelWithString: "")
-    private let agentBadge = AgentComposerAgentBadgeControl()
+    private var isFloatingPane = false
+    let embeddedCommandPaletteView = CommandPaletteView(presentationMode: .embedded)
+    private(set) var isCommandPaletteVisible = false
 
     // Inner elevated input card
     private let innerCardView = AgentComposerDropCardView()
@@ -889,7 +741,6 @@ final class AgentComposerView: NSView {
     private weak var lastState: AgentThreadState?
 
     var modelPickerAnchorView: NSView { modelPill }
-    var agentPickerAnchorView: NSView { agentBadge }
     var permissionPickerAnchorView: NSView { permissionPill }
     var completionAnchorView: NSView { innerCardView }
     var outerCardAnchorView: NSView { outerCardView }
@@ -904,6 +755,8 @@ final class AgentComposerView: NSView {
     var onHeightChange: (() -> Void)?
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
+    var onCommandPaletteDismiss: ((_ restoreFocus: Bool) -> Void)?
+    var onCommandPalettePerformCommand: ((AppCommand) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -939,23 +792,17 @@ final class AgentComposerView: NSView {
         outerTintView.wantsLayer = true
         outerCardView.addSubview(outerTintView)
 
-        folderIconView.unregisterDraggedTypes()
-        folderIconView.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Directory")
-        folderIconView.imageScaling = .scaleProportionallyDown
-        folderIconView.contentTintColor = ListPaneStyle.secondaryTextColor
-        outerCardView.addSubview(folderIconView)
-
-        cwdLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        cwdLabel.textColor = ListPaneStyle.secondaryTextColor
-        cwdLabel.lineBreakMode = .byTruncatingHead
-        cwdLabel.maximumNumberOfLines = 1
-        outerCardView.addSubview(cwdLabel)
-
-        agentBadge.onPress = { [weak self] in
-            self?.onFocusRequest?()
-            self?.onOpenAgentPicker?()
+        embeddedCommandPaletteView.isHidden = true
+        embeddedCommandPaletteView.onDismiss = { [weak self] in
+            self?.onCommandPaletteDismiss?(true)
         }
-        outerCardView.addSubview(agentBadge)
+        embeddedCommandPaletteView.onOutsideClickDismiss = { [weak self] in
+            self?.onCommandPaletteDismiss?(false)
+        }
+        embeddedCommandPaletteView.onPerformCommand = { [weak self] command in
+            self?.onCommandPalettePerformCommand?(command)
+        }
+        outerCardView.addSubview(embeddedCommandPaletteView)
 
         innerCardView.wantsLayer = true
         innerCardView.layer?.cornerRadius = 13
@@ -1165,12 +1012,29 @@ final class AgentComposerView: NSView {
         modelPill.isActivePopover = isOpen
     }
 
-    func setAgentPopoverOpen(_ isOpen: Bool) {
-        agentBadge.isActivePopover = isOpen
-    }
-
     func setPermissionPopoverOpen(_ isOpen: Bool) {
         permissionPill.isActivePopover = isOpen
+    }
+
+    /// Presents a `CommandPalettePage` directly inside the Composer's darker outer layer above the input card.
+    func showCommandPalette(page: CommandPalettePage, initialQuery: String = "") {
+        isCommandPaletteVisible = true
+        embeddedCommandPaletteView.isHidden = false
+        embeddedCommandPaletteView.activateEmbeddedSession()
+        needsLayout = true
+        onHeightChange?()
+        superview?.layoutSubtreeIfNeeded()
+        embeddedCommandPaletteView.pushPage(page, standalone: true, initialQuery: initialQuery)
+    }
+
+    /// Collapses and deactivates the embedded Command Palette inside the Composer's outer layer.
+    func hideCommandPalette() {
+        guard isCommandPaletteVisible else { return }
+        isCommandPaletteVisible = false
+        embeddedCommandPaletteView.deactivateEmbeddedSession()
+        embeddedCommandPaletteView.isHidden = true
+        needsLayout = true
+        onHeightChange?()
     }
 
     func applyTypography(_ typography: AgentPaneTypography) {
@@ -1182,7 +1046,6 @@ final class AgentComposerView: NSView {
         typing[.font] = inputFont
         textView.typingAttributes = typing
         textView.needsDisplay = true
-        cwdLabel.font = NSFont.systemFont(ofSize: typography.composerCwdFontSize, weight: .medium)
         for itemView in attachmentItemViews {
             itemView.updateScale(typography.chromeScale)
         }
@@ -1199,20 +1062,6 @@ final class AgentComposerView: NSView {
         lastState = state
         let descriptor = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)
         let providerName = descriptor?.displayName ?? state.providerID.rawValue
-
-        // Top context strip: read-only directory + switchable Agent badge + status dot
-        let abbreviated = (state.workingDirectory as NSString).abbreviatingWithTildeInPath
-        cwdLabel.font = NSFont.systemFont(ofSize: typography.composerCwdFontSize, weight: .medium)
-        cwdLabel.stringValue = abbreviated
-        cwdLabel.toolTip = state.workingDirectory
-
-        agentBadge.configure(
-            icon: descriptor?.brandIcon?.image(size: ceil(14 * typography.chromeScale)),
-            name: providerName,
-            dotColor: statusDotColor(for: state),
-            isSwitchable: !state.isBusy,
-            typography: typography
-        )
 
         // Placeholder
         textView.placeholderText = "Ask \(providerName) anything, @ files, / actions, $ skills"
@@ -1280,26 +1129,46 @@ final class AgentComposerView: NSView {
         attachments.isEmpty ? 0 : ceil(60 * typography.chromeScale)
     }
 
-    func preferredHeight(forWidth width: CGFloat) -> CGFloat {
+    private func measuredInnerCardHeight(forWidth width: CGFloat) -> CGFloat {
         let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
-        let textWidth = max(80, col.width - 20)
+        let textWidth = max(80, col.width - Self.innerInset * 2 - 12)
         let textH = measuredTextHeight(forWidth: textWidth)
         let minTextH = max(34, ceil(typography.composerInputFontSize + 24.5))
         let maxTextH = ceil(148 * max(1, typography.scale))
         let clampedTextH = min(maxTextH, max(minTextH, textH))
-        let topStripH = ceil(32 * typography.chromeScale)
         let footerH = ceil(38 * typography.chromeScale)
         let attachmentsH = attachments.isEmpty ? 0 : (attachmentStripHeight + 2)
-        let innerH = attachmentsH + clampedTextH + footerH
-        return topStripH + innerH + 4 + 18
+        return attachmentsH + clampedTextH + footerH
     }
 
-    func updateAppearance() {
+    func restingPreferredHeight(forWidth width: CGFloat) -> CGFloat {
+        measuredInnerCardHeight(forWidth: width) + Self.innerInset * 2 + 16
+    }
+
+    func preferredHeight(
+        forWidth width: CGFloat,
+        maxPaletteHeight: CGFloat = AgentComposerView.preferredEmbeddedPaletteHeight
+    ) -> CGFloat {
+        let resting = restingPreferredHeight(forWidth: width)
+        guard isCommandPaletteVisible else { return resting }
+        let paletteH = min(Self.preferredEmbeddedPaletteHeight, max(0, floor(maxPaletteHeight)))
+        return resting + paletteH
+    }
+
+    func updateAppearance(isFloating: Bool? = nil) {
+        if let isFloating {
+            isFloatingPane = isFloating
+        }
+        outerGlassView.blendingMode = .withinWindow
+        outerGlassView.material = isFloatingPane ? .popover : .hudWindow
+        outerGlassView.state = .active
+        let tintAlpha: CGFloat = isFloatingPane ? 0.28 : 0.50
+
         effectiveAppearance.performAsCurrentDrawingAppearance {
             outerCardView.layer?.backgroundColor = NSColor.clear.cgColor
             outerCardView.layer?.borderWidth = 1
             outerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            outerTintView.layer?.backgroundColor = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 0.34).cgColor
+            outerTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
 
             if isDropHighlighted {
                 let accent = AppAppearanceSettings.accentColor
@@ -1336,30 +1205,29 @@ final class AgentComposerView: NSView {
         let cardW = col.width
         let cardX = col.x
 
-        let outerH = max(72, bounds.height - 16)
+        let outerH = max(64, bounds.height - 16)
         outerCardView.frame = NSRect(x: cardX, y: 4, width: cardW, height: outerH)
         outerGlassView.frame = outerCardView.bounds
         outerTintView.frame = outerCardView.bounds
 
-        // Top strip
-        let stripH = ceil(32 * typography.chromeScale)
-        let badgeH = ceil(22 * typography.chromeScale)
-        let badgeW = agentBadge.fittingWidth(maxWidth: ceil(165 * typography.chromeScale))
-        agentBadge.frame = NSRect(x: cardW - 8 - badgeW, y: floor((stripH - badgeH) / 2), width: badgeW, height: badgeH)
-
-        let folderW = ceil(14 * typography.chromeScale)
-        let folderH = ceil(13 * typography.chromeScale)
-        folderIconView.frame = NSRect(x: 12, y: floor((stripH - folderH) / 2), width: folderW, height: folderH)
-        let cwdX = folderIconView.frame.maxX + 5
-        let cwdMaxW = max(30, agentBadge.frame.minX - cwdX - 8)
-        let cwdH = max(16, ceil(cwdLabel.attributedStringValue.size().height) + 2)
-        cwdLabel.frame = NSRect(x: cwdX, y: floor((stripH - cwdH) / 2), width: cwdMaxW, height: cwdH)
-
-        // Inner elevated card
-        let innerInset: CGFloat = 4
+        // Embedded command palette (optional, inside darker outer card above inner input card)
+        let innerInset = Self.innerInset
         let innerW = max(120, cardW - innerInset * 2)
-        let innerH = max(56, outerH - stripH - innerInset)
-        innerCardView.frame = NSRect(x: innerInset, y: stripH, width: innerW, height: innerH)
+        let innerY: CGFloat
+        let innerH: CGFloat
+        if isCommandPaletteVisible {
+            let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
+            let minPaletteH = min(120, max(0, outerH - innerInset * 2 - 56))
+            innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minPaletteH))
+            let paletteH = max(0, outerH - innerH - innerInset * 2)
+            embeddedCommandPaletteView.frame = NSRect(x: 0, y: 0, width: cardW, height: paletteH)
+            innerY = paletteH + innerInset
+        } else {
+            embeddedCommandPaletteView.frame = .zero
+            innerY = innerInset
+            innerH = max(56, outerH - innerInset * 2)
+        }
+        innerCardView.frame = NSRect(x: innerInset, y: innerY, width: innerW, height: innerH)
 
         let footerH = ceil(38 * typography.chromeScale)
         let stripTopH = attachmentStripHeight
@@ -1411,22 +1279,6 @@ final class AgentComposerView: NSView {
         let modelMaxW = max(60, permissionPill.frame.minX - modelX - 8)
         let modelW = modelPill.fittingWidth(maxWidth: modelMaxW)
         modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
-    }
-
-    private func statusDotColor(for state: AgentThreadState) -> NSColor {
-        if !state.pendingApprovals.isEmpty {
-            return .systemOrange
-        }
-        switch state.connectionState {
-        case .ready:
-            return state.isBusy ? .systemYellow : NSColor(srgbRed: 0.35, green: 0.82, blue: 0.50, alpha: 1.0)
-        case .connecting:
-            return .systemYellow
-        case .failed:
-            return .systemRed
-        case .idle, .closed:
-            return ListPaneStyle.tertiaryTextColor
-        }
     }
 
     private func updateSendButtonAppearance() {
@@ -1488,7 +1340,9 @@ final class AgentComposerView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         onFocusRequest?()
-        onReturnFocusToComposer?()
+        if !isCommandPaletteVisible {
+            onReturnFocusToComposer?()
+        }
         super.mouseDown(with: event)
     }
 

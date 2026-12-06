@@ -81,16 +81,34 @@ struct AgentPaneTypography: Equatable, Sendable {
 enum AgentColumnMetrics {
     static let maxWidth: CGFloat = 780
     static let sidePadding: CGFloat = 16
+    static let timelineHorizontalInset: CGFloat = 12
+    static let workIndentStep: CGFloat = 14
 
+    /// Outer column frame used by docked cards (Composer, Approval, Completion).
     static func columnFrame(
         in containerWidth: CGFloat,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) -> (x: CGFloat, width: CGFloat) {
         let available = max(140, containerWidth - sidePadding * 2)
         let scaledMaxWidth = min(1200, max(maxWidth, ceil(maxWidth * typography.scale)))
         let width = min(scaledMaxWidth, available)
         let x = floor((containerWidth - width) / 2)
-        return (x, width)
+        let indent = max(0, CGFloat(indentLevel)) * workIndentStep
+        return (x + indent, max(60, width - indent))
+    }
+
+    /// Slightly narrower inner reading column for Timeline rows so content aligns with
+    /// Composer's inner chrome (`+12pt`) and stays cleanly inside Composer's rounded corners.
+    static func timelineColumnFrame(
+        in containerWidth: CGFloat,
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
+    ) -> (x: CGFloat, width: CGFloat) {
+        let outer = columnFrame(in: containerWidth, typography: typography)
+        let inset = min(timelineHorizontalInset, max(0, (outer.width - 80) / 2))
+        let indent = max(0, CGFloat(indentLevel)) * workIndentStep
+        return (outer.x + inset + indent, max(60, outer.width - inset * 2 - indent))
     }
 }
 
@@ -375,7 +393,7 @@ final class AgentUserMessageCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography)
         let maxBubbleW = max(80, floor(col.width * 0.78))
         let rightEdge = col.x + col.width
         var cursorY: CGFloat = Self.topPadding
@@ -460,7 +478,7 @@ final class AgentUserMessageCellView: NSTableCellView {
         width: CGFloat,
         typography: AgentPaneTypography = .default
     ) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography)
         let maxBubbleW = max(80, floor(col.width * 0.78))
 
         var total: CGFloat = topPadding + bottomPadding
@@ -496,6 +514,7 @@ final class AgentMarkdownCellView: NSTableCellView {
 
     private let textView = SelectableDisplayTextView()
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
     var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
@@ -509,8 +528,14 @@ final class AgentMarkdownCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(source: String, isFinal: Bool, typography: AgentPaneTypography = .default) {
+    func configure(
+        source: String,
+        isFinal: Bool,
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
+    ) {
         self.typography = typography
+        self.indentLevel = indentLevel
         let scheme = MarkdownColorScheme.current
         textView.applyMarkdownColorScheme(scheme)
         let attributed = MarkdownAttributedRenderer.shared.renderProse(
@@ -525,7 +550,7 @@ final class AgentMarkdownCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         textView.frame = NSRect(x: col.x, y: 4, width: col.width, height: max(12, bounds.height - 8))
         textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
     }
@@ -534,9 +559,10 @@ final class AgentMarkdownCellView: NSTableCellView {
         source: String,
         isFinal: Bool,
         width: CGFloat,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
         let attributed = MarkdownAttributedRenderer.shared.renderProse(
             source,
             baseFontSize: typography.markdownBaseFontSize,
@@ -584,6 +610,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
     private var rawSource = ""
     private var isFinal = false
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
     private var lastSignature: RenderSignature?
     private var lastRendered: RenderedMarkdownTable?
     private var trackingArea: NSTrackingArea?
@@ -645,11 +672,17 @@ final class AgentMarkdownTableCellView: NSTableCellView {
         tableScrollView.reflectScrolledClipView(tableScrollView.contentView)
     }
 
-    func configure(source: String, isFinal: Bool, typography: AgentPaneTypography = .default) {
+    func configure(
+        source: String,
+        isFinal: Bool,
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
+    ) {
         let sourceChanged = rawSource != source
         rawSource = source
         self.isFinal = isFinal
         self.typography = typography
+        self.indentLevel = indentLevel
         tableTextView.applyMarkdownColorScheme(.current)
         copyButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         if sourceChanged {
@@ -716,7 +749,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         let cardHeight = max(24, bounds.height - 10)
         cardView.frame = NSRect(x: col.x, y: 5, width: col.width, height: cardHeight)
 
@@ -784,9 +817,10 @@ final class AgentMarkdownTableCellView: NSTableCellView {
         source: String,
         isFinal: Bool,
         width: CGFloat,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
         let availableWidth = max(120, col.width - 2)
         let rendered = MarkdownAttributedRenderer.shared.renderTable(
             source,
@@ -812,6 +846,7 @@ final class AgentCodeBlockCellView: NSTableCellView {
     private let codeTextView = SelectableDisplayTextView()
     private var rawCode = ""
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
 
     var onFocusClick: (() -> Void)? { didSet { codeTextView.onFocusClick = onFocusClick } }
     var onReturnFocusToComposer: (() -> Void)? { didSet { codeTextView.onReturnFocusToComposer = onReturnFocusToComposer } }
@@ -859,9 +894,15 @@ final class AgentCodeBlockCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(language: String?, code: String, typography: AgentPaneTypography = .default) {
+    func configure(
+        language: String?,
+        code: String,
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
+    ) {
         rawCode = code
         self.typography = typography
+        self.indentLevel = indentLevel
         let scheme = MarkdownColorScheme.current
         codeTextView.applyMarkdownColorScheme(scheme)
         languageLabel.font = NSFont.monospacedSystemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
@@ -892,7 +933,7 @@ final class AgentCodeBlockCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         let headerH = Self.headerHeight(for: typography)
         let cardHeight = max(headerH + 22, bounds.height - 10)
         cardView.frame = NSRect(x: col.x, y: 5, width: col.width, height: cardHeight)
@@ -948,6 +989,78 @@ final class AgentCodeBlockCellView: NSTableCellView {
     }
 }
 
+// MARK: - Turn Work Outer Collapsible Header Cell ("Worked for 9m")
+
+@MainActor
+final class AgentTurnWorkHeaderCellView: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("AgentTurnWorkHeaderCell")
+
+    private let headerButton = NSButton(title: "", target: nil, action: nil)
+    private var typography: AgentPaneTypography = .default
+    var onToggle: (() -> Void)?
+    var onFocusClick: (() -> Void)?
+    var onReturnFocusToComposer: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        headerButton.isBordered = false
+        headerButton.refusesFirstResponder = true
+        headerButton.alignment = .left
+        headerButton.lineBreakMode = .byTruncatingTail
+        headerButton.target = self
+        headerButton.action = #selector(toggleTapped)
+        addSubview(headerButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func configure(
+        title: String,
+        isExpanded: Bool,
+        typography: AgentPaneTypography = .default
+    ) {
+        self.typography = typography
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let out = NSMutableAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.60),
+            .paragraphStyle: paragraph,
+        ])
+        out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
+            .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.42),
+            .paragraphStyle: paragraph,
+        ]))
+        headerButton.attributedTitle = out
+        needsLayout = true
+    }
+
+    @objc private func toggleTapped() {
+        onFocusClick?()
+        onToggle?()
+        onReturnFocusToComposer?()
+    }
+
+    override func layout() {
+        super.layout()
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography)
+        let headerH = Self.headerHeight(for: typography)
+        headerButton.frame = NSRect(x: col.x, y: 2, width: col.width, height: headerH)
+    }
+
+    static func headerHeight(for typography: AgentPaneTypography) -> CGFloat {
+        max(22, ceil(typography.toolHeaderFontSize + 10.5))
+    }
+
+    static func requiredHeight(typography: AgentPaneTypography = .default) -> CGFloat {
+        headerHeight(for: typography) + 6
+    }
+}
+
 // MARK: - Thinking Collapsible Cell (Whisper-Quiet Minimal Row)
 
 @MainActor
@@ -958,6 +1071,7 @@ final class AgentThinkingCellView: NSTableCellView {
     private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
     private let textView = SelectableDisplayTextView()
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
     var isShimmerActive: Bool { headerShimmer.isActive }
     var isShimmerAnimating: Bool { headerShimmer.isAnimating }
     var onToggle: (() -> Void)?
@@ -985,12 +1099,15 @@ final class AgentThinkingCellView: NSTableCellView {
     func configure(
         text: String,
         isStreaming: Bool,
+        durationSeconds: TimeInterval? = nil,
         isExpanded: Bool,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) {
         self.typography = typography
+        self.indentLevel = indentLevel
         let chevron = isExpanded ? "⌄" : "›"
-        let title = isStreaming ? "Thinking…" : "Thought"
+        let title = AgentDurationFormatter.thinkingTitle(isStreaming: isStreaming, durationSeconds: durationSeconds)
         headerButton.font = NSFont.systemFont(ofSize: typography.thinkingFontSize, weight: .regular)
         headerButton.contentTintColor = isStreaming
             ? NSColor.white.withAlphaComponent(0.92)
@@ -1017,7 +1134,7 @@ final class AgentThinkingCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         let headerH = Self.headerHeight(for: typography)
         headerButton.frame = NSRect(x: col.x, y: 2, width: col.width, height: headerH)
         headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
@@ -1045,11 +1162,12 @@ final class AgentThinkingCellView: NSTableCellView {
         text: String,
         isExpanded: Bool,
         width: CGFloat,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) -> CGFloat {
         let headerH = headerHeight(for: typography)
         guard isExpanded else { return headerH + 4 }
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
         let body = SelectableDisplayTextView.measureHeight(
             for: attributedThinking(text, typography: typography),
             width: max(40, col.width - 14)
@@ -1128,7 +1246,7 @@ final class AgentToolCallCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography)
         let headerH = Self.headerHeight(for: typography)
         let indent: CGFloat = 12
         headerButton.frame = NSRect(x: col.x + indent, y: 2, width: max(40, col.width - indent), height: headerH)
@@ -1259,7 +1377,7 @@ final class AgentToolCallCellView: NSTableCellView {
     ) -> CGFloat {
         let headerH = headerHeight(for: typography)
         guard isExpanded else { return headerH + 4 }
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography)
         let detailWidth = max(40, col.width - 12 - 20)
         let bodyHeight = SelectableDisplayTextView.measureHeight(
             for: detailAttributedString(for: call, typography: typography),
@@ -1277,6 +1395,7 @@ final class AgentApprovalCellView: NSTableCellView {
 
     private let label = NSTextField(labelWithString: "")
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
     var onDecision: ((String, AgentApprovalDecision) -> Void)?
     var onFocusClick: (() -> Void)?
 
@@ -1296,9 +1415,11 @@ final class AgentApprovalCellView: NSTableCellView {
     func configure(
         request: AgentApprovalRequest,
         resolution: AgentApprovalDecision?,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) {
         self.typography = typography
+        self.indentLevel = indentLevel
         label.font = NSFont.systemFont(ofSize: typography.approvalAuditFontSize, weight: .regular)
         switch resolution {
         case let .selected(optionID):
@@ -1314,7 +1435,7 @@ final class AgentApprovalCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         label.frame = NSRect(x: col.x + 12, y: 3, width: max(20, col.width - 12), height: max(14, bounds.height - 6))
     }
 
@@ -1336,6 +1457,7 @@ final class AgentPlanCellView: NSTableCellView {
     private let cardView = FlippedContainerView()
     private let textView = SelectableDisplayTextView()
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
     var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
@@ -1353,15 +1475,20 @@ final class AgentPlanCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(entries: [AgentPlanEntry], typography: AgentPaneTypography = .default) {
+    func configure(
+        entries: [AgentPlanEntry],
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
+    ) {
         self.typography = typography
+        self.indentLevel = indentLevel
         textView.textStorage?.setAttributedString(Self.attributedPlan(entries, typography: typography))
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         cardView.frame = NSRect(x: col.x, y: 4, width: col.width, height: max(30, bounds.height - 8))
         textView.frame = NSRect(x: 12, y: 8, width: max(20, cardView.bounds.width - 24), height: max(12, cardView.bounds.height - 16))
         textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
@@ -1407,9 +1534,10 @@ final class AgentPlanCellView: NSTableCellView {
     static func requiredHeight(
         entries: [AgentPlanEntry],
         width: CGFloat,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
         let h = SelectableDisplayTextView.measureHeight(
             for: attributedPlan(entries, typography: typography),
             width: max(40, col.width - 24)
@@ -1425,6 +1553,7 @@ final class AgentNoticeCellView: NSTableCellView {
     private let label = NSTextField(wrappingLabelWithString: "")
     private lazy var shimmer = AgentTextShimmer(targetView: label)
     private var typography: AgentPaneTypography = .default
+    private var indentLevel: Int = 0
 
     var isShimmerActive: Bool { shimmer.isActive }
     var isShimmerAnimating: Bool { shimmer.isAnimating }
@@ -1444,9 +1573,11 @@ final class AgentNoticeCellView: NSTableCellView {
         text: String,
         isError: Bool,
         isShimmering: Bool = false,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) {
         self.typography = typography
+        self.indentLevel = indentLevel
         label.font = NSFont.systemFont(ofSize: typography.noticeFontSize, weight: .regular)
         label.stringValue = text
         if isError {
@@ -1468,7 +1599,7 @@ final class AgentNoticeCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
         label.frame = NSRect(x: col.x + 12, y: 4, width: max(20, col.width - 12), height: max(14, bounds.height - 8))
         shimmer.updateLayout(textWidth: ceil(label.attributedStringValue.size().width))
     }
@@ -1476,9 +1607,10 @@ final class AgentNoticeCellView: NSTableCellView {
     static func requiredHeight(
         text: String,
         width: CGFloat,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        indentLevel: Int = 0
     ) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: typography.noticeFontSize, weight: .regular)]
         let h = SelectableDisplayTextView.measureHeight(for: NSAttributedString(string: text, attributes: attrs), width: max(40, col.width - 12))
         return max(ceil(typography.noticeFontSize + 13.5), h + 8)
@@ -1538,7 +1670,7 @@ final class AgentHandoffCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography)
         let midY = floor(bounds.height / 2)
         let textSize = label.attributedStringValue.size()
         let textW = ceil(textSize.width)

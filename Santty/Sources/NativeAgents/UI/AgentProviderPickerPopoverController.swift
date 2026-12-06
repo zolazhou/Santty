@@ -55,9 +55,11 @@ final class AgentProviderPickerPopoverController: NSObject {
     }
 
     func show(relativeTo anchorView: NSView, preferredEdge: NSRectEdge = .minY) {
-        _ = preferredEdge
+        let placement: AgentFloatingPanelController.Placement = preferredEdge == .maxY
+            ? .belowView(anchorView, alignment: .trailing)
+            : .aboveView(anchorView, alignment: .trailing)
         panelController?.show(
-            placement: .aboveView(anchorView, alignment: .trailing),
+            placement: placement,
             size: pickerView.preferredSize,
             initialFirstResponder: { [weak pickerView] in pickerView }
         )

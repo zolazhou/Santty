@@ -24,7 +24,13 @@ enum AgentTurnStatus: Sendable, Equatable {
 
 enum AgentTimelineItem: Sendable, Equatable, Identifiable {
     case assistantText(id: String, text: String, isStreaming: Bool)
-    case thinking(id: String, text: String, isStreaming: Bool)
+    case thinking(
+        id: String,
+        text: String,
+        isStreaming: Bool,
+        startedAt: Date? = nil,
+        durationSeconds: TimeInterval? = nil
+    )
     case toolCall(AgentToolCallSnapshot)
     case approval(request: AgentApprovalRequest, resolution: AgentApprovalDecision?)
     case plan(id: String, entries: [AgentPlanEntry])
@@ -35,7 +41,7 @@ enum AgentTimelineItem: Sendable, Equatable, Identifiable {
     var id: String {
         switch self {
         case let .assistantText(id, _, _): id
-        case let .thinking(id, _, _): id
+        case let .thinking(id, _, _, _, _): id
         case let .toolCall(call): "tool:\(call.id)"
         case let .approval(request, _): "approval:\(request.id)"
         case let .plan(id, _): id
@@ -140,6 +146,15 @@ final class AgentThreadState {
 
     var isBusy: Bool {
         turns.last?.status.isActive == true
+    }
+
+    /// Returns the conversation title once available (derived from the first turn or restored
+    /// from persistence), or `nil` while the thread is still an untitled new chat.
+    var conversationTitle: String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed == "New Chat", turns.isEmpty { return nil }
+        return trimmed
     }
 
     var lastCompletedTurnID: String? {
@@ -545,6 +560,7 @@ final class AgentThreadState {
     }
 
     private func appendStreamingText(_ delta: String, itemID: String?, isThinking: Bool, in turnIndex: Int) {
+        let now = Date()
         if let itemID {
             let keyedID = isThinking ? "thinking:\(itemID)" : "text:\(itemID)"
             if let idx = turns[turnIndex].items.firstIndex(where: { $0.id == keyedID }) {
@@ -552,15 +568,28 @@ final class AgentThreadState {
                 case let .assistantText(id, existing, _) where !isThinking:
                     turns[turnIndex].items[idx] = .assistantText(id: id, text: existing + delta, isStreaming: true)
                     return
-                case let .thinking(id, existing, _) where isThinking:
-                    turns[turnIndex].items[idx] = .thinking(id: id, text: existing + delta, isStreaming: true)
+                case let .thinking(id, existing, _, startedAt, durationSeconds) where isThinking:
+                    turns[turnIndex].items[idx] = .thinking(
+                        id: id,
+                        text: existing + delta,
+                        isStreaming: true,
+                        startedAt: startedAt ?? now,
+                        durationSeconds: durationSeconds
+                    )
                     return
                 default:
                     break
                 }
             }
+            closeStreamingTextItems(in: turnIndex, now: now)
             if isThinking {
-                turns[turnIndex].items.append(.thinking(id: keyedID, text: delta, isStreaming: true))
+                turns[turnIndex].items.append(.thinking(
+                    id: keyedID,
+                    text: delta,
+                    isStreaming: true,
+                    startedAt: now,
+                    durationSeconds: nil
+                ))
             } else {
                 turns[turnIndex].items.append(.assistantText(id: keyedID, text: delta, isStreaming: true))
             }
@@ -573,29 +602,50 @@ final class AgentThreadState {
             case let .assistantText(id, existing, true) where !isThinking:
                 turns[turnIndex].items[lastIndex] = .assistantText(id: id, text: existing + delta, isStreaming: true)
                 return
-            case let .thinking(id, existing, true) where isThinking:
-                turns[turnIndex].items[lastIndex] = .thinking(id: id, text: existing + delta, isStreaming: true)
+            case let .thinking(id, existing, true, startedAt, durationSeconds) where isThinking:
+                turns[turnIndex].items[lastIndex] = .thinking(
+                    id: id,
+                    text: existing + delta,
+                    isStreaming: true,
+                    startedAt: startedAt ?? now,
+                    durationSeconds: durationSeconds
+                )
                 return
             default:
                 break
             }
         }
 
-        closeStreamingTextItems(in: turnIndex)
+        closeStreamingTextItems(in: turnIndex, now: now)
         if isThinking {
-            turns[turnIndex].items.append(.thinking(id: nextGeneratedID(prefix: "thinking"), text: delta, isStreaming: true))
+            turns[turnIndex].items.append(.thinking(
+                id: nextGeneratedID(prefix: "thinking"),
+                text: delta,
+                isStreaming: true,
+                startedAt: now,
+                durationSeconds: nil
+            ))
         } else {
             turns[turnIndex].items.append(.assistantText(id: nextGeneratedID(prefix: "text"), text: delta, isStreaming: true))
         }
     }
 
-    private func closeStreamingTextItems(in turnIndex: Int) {
+    private func closeStreamingTextItems(in turnIndex: Int, now: Date = Date()) {
         for idx in turns[turnIndex].items.indices {
             switch turns[turnIndex].items[idx] {
             case let .assistantText(id, text, true):
                 turns[turnIndex].items[idx] = .assistantText(id: id, text: text, isStreaming: false)
-            case let .thinking(id, text, true):
-                turns[turnIndex].items[idx] = .thinking(id: id, text: text, isStreaming: false)
+            case let .thinking(id, text, true, startedAt, existingDuration):
+                let computedDuration: TimeInterval? = existingDuration ?? startedAt.map {
+                    max(0, now.timeIntervalSince($0))
+                }
+                turns[turnIndex].items[idx] = .thinking(
+                    id: id,
+                    text: text,
+                    isStreaming: false,
+                    startedAt: startedAt,
+                    durationSeconds: computedDuration
+                )
             default:
                 break
             }

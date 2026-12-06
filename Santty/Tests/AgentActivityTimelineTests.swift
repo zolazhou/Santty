@@ -143,7 +143,7 @@ final class AgentActivityTimelineTests: XCTestCase {
 
     // MARK: - Timeline Flattening & Grouping
 
-    func testFlattenGroupsContiguousToolCallsAndPreservesStableGroupID() {
+    func testFlattenGroupsContiguousToolCallsAndThinkingWithoutSplittingOnThought() {
         let approvalRequest = AgentApprovalRequest(
             id: "req-1",
             toolCallID: "tc-2",
@@ -158,71 +158,232 @@ final class AgentActivityTimelineTests: XCTestCase {
             status: .running,
             items: [
                 .toolCall(AgentToolCallSnapshot(id: "tc-1", title: "Read purchase.server.ts", kind: .read, status: .completed, locations: ["/repo/purchase.server.ts:1-60"])),
+                .thinking(id: "th-1", text: "Need to inspect directory structure next.", isStreaming: false, startedAt: nil, durationSeconds: 28),
                 .toolCall(AgentToolCallSnapshot(id: "tc-2", title: "list root and docs directories", kind: .execute, status: .completed, rawInput: .object(["command": .string("ls")]))),
                 .approval(request: approvalRequest, resolution: .selected(optionID: "allow")),
+                .thinking(id: "th-2", text: "Now check vitest config.", isStreaming: false, startedAt: nil, durationSeconds: 9),
                 .toolCall(AgentToolCallSnapshot(id: "tc-3", title: "Read vitest.config.ts", kind: .read, status: .completed, locations: ["/repo/vitest.config.ts:1-8"])),
-                .assistantText(id: "txt-1", text: "Done auditing.", isStreaming: false),
+                .assistantText(id: "txt-1", text: "Checking build configuration next.", isStreaming: false),
                 .toolCall(AgentToolCallSnapshot(id: "tc-4", title: "Read Dockerfile", kind: .read, status: .inProgress, locations: ["/repo/Dockerfile:1-28"])),
             ]
         )
 
         let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [], collapsedGroupIDs: [])
-        let groups = rows.compactMap { row -> (String, [AgentToolCallSnapshot], Set<String>, Bool, Bool)? in
-            if case let .activityGroup(id, calls, approved, active, expanded, _) = row {
-                return (id, calls, approved, active, expanded)
+        let groups = rows.compactMap { row -> (String, [AgentActivityStep], Set<String>, Bool, Bool, Bool)? in
+            if case let .activityGroup(id, _, steps, approved, active, isDefaultExpanded, expanded, _, _) = row {
+                return (id, steps, approved, active, isDefaultExpanded, expanded)
             }
             return nil
         }
 
-        XCTAssertEqual(groups.count, 2, "Prose splits contiguous tool calls into two activity groups")
+        XCTAssertEqual(groups.count, 2, "Only intermediate assistant text splits activity groups; thinking stays inside")
         XCTAssertEqual(groups[0].0, "activity:turn-1:tc-1")
-        XCTAssertEqual(groups[0].1.map(\.id), ["tc-1", "tc-2", "tc-3"], "Selected approval for tc-2 stays absorbed without splitting group")
+        XCTAssertEqual(
+            groups[0].1.map(\.id),
+            ["tool:tc-1", "th-1", "tool:tc-2", "th-2", "tool:tc-3"],
+            "Thinking steps and selected approval stay absorbed inside the contiguous segment"
+        )
         XCTAssertEqual(groups[0].2, ["tc-2"])
         XCTAssertFalse(groups[0].3, "Earlier group before prose is not the trailing active group")
-        XCTAssertTrue(groups[0].4)
+        XCTAssertFalse(groups[0].4, "Earlier completed segment in an active turn collapses by default")
+        XCTAssertFalse(groups[0].5)
 
         XCTAssertEqual(groups[1].0, "activity:turn-1:tc-4")
-        XCTAssertEqual(groups[1].1.map(\.id), ["tc-4"])
+        XCTAssertEqual(groups[1].1.map(\.id), ["tool:tc-4"])
         XCTAssertTrue(groups[1].3, "Trailing group in an active turn carries active state")
+        XCTAssertTrue(groups[1].4, "Trailing active group expands by default")
+        XCTAssertTrue(groups[1].5)
 
-        // Collapsing first group keeps its ID and marks isExpanded = false
+        // Collapsing the trailing active group via collapsedGroupIDs marks isExpanded = false
         let collapsedRows = AgentTimelineRow.flatten(
             turns: [turn],
-            expandedRowIDs: [],
-            collapsedGroupIDs: ["activity:turn-1:tc-1"]
+            expandedRowIDs: ["activity:turn-1:tc-1"],
+            collapsedGroupIDs: ["activity:turn-1:tc-4"]
         )
-        if case let .activityGroup(_, _, _, _, isExpanded, _) = collapsedRows[1] {
-            XCTAssertFalse(isExpanded)
+        if case let .activityGroup(_, _, _, _, _, _, isExpanded, _, _) = collapsedRows[1] {
+            XCTAssertTrue(isExpanded, "Earlier segment expands when listed in expandedRowIDs")
         } else {
             XCTFail("Expected first activity group at index 1")
         }
+        if case let .activityGroup(_, _, _, _, _, _, isExpanded, _, _) = collapsedRows[3] {
+            XCTAssertFalse(isExpanded, "Trailing active group collapses when listed in collapsedGroupIDs")
+        } else {
+            XCTFail("Expected trailing activity group at index 3")
+        }
+    }
+
+    func testCompletedMultiSegmentTurnWrapsWorkUnderWorkedForHeaderAndKeepsFinalReplyOutside() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let end = start.addingTimeInterval(9 * 60 + 12) // 9m 12s -> "Worked for 9m"
+        let turn = AgentTurn(
+            id: "turn-multi",
+            userText: "Refactor admin shell",
+            status: .completed(.endTurn),
+            items: [
+                .thinking(id: "th-1", text: "Plan changes", isStreaming: false, startedAt: nil, durationSeconds: 23),
+                .toolCall(AgentToolCallSnapshot(id: "tc-1", title: "Read shell.tsx", kind: .read, status: .completed, locations: ["/repo/shell.tsx:1-40"])),
+                .toolCall(AgentToolCallSnapshot(id: "tc-2", title: "Edit shell.tsx", kind: .edit, status: .completed, locations: ["/repo/shell.tsx"])),
+                .assistantText(id: "txt-mid", text: "正在完成生产构建校验，构建完成后立即汇总结果。", isStreaming: false),
+                .toolCall(AgentToolCallSnapshot(id: "tc-3", title: "Run verify Effect is excluded from client bundle", kind: .execute, status: .completed, rawInput: .object(["command": .string("pnpm verify")]))),
+                .assistantText(id: "txt-final", text: "已按 Admin 风格重构了用户登录后的管理界面。", isStreaming: false),
+            ],
+            startedAt: start,
+            finishedAt: end
+        )
+
+        // Default collapsed state: outer Worked for 9m header + final reply outside
+        let collapsed = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
+        XCTAssertEqual(collapsed.count, 3)
+        guard case .userMessage = collapsed[0] else { return XCTFail("Expected user message") }
+        guard case let .turnWorkHeader(workID, title, isExpanded) = collapsed[1] else {
+            return XCTFail("Expected outer turnWorkHeader, got \(collapsed[1])")
+        }
+        XCTAssertEqual(workID, "work:turn-multi")
+        XCTAssertEqual(title, "Worked for 9m")
+        XCTAssertFalse(isExpanded)
+        guard case let .markdownProse(_, finalSource, true, finalIndent) = collapsed[2] else {
+            return XCTFail("Expected final reply outside work group")
+        }
+        XCTAssertEqual(finalSource, "已按 Admin 风格重构了用户登录后的管理界面。")
+        XCTAssertEqual(finalIndent, 0)
+
+        // Expanded outer work group reveals indented segments + intermediate prose
+        let expanded = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [workID])
+        XCTAssertEqual(expanded.count, 6)
+        guard case .turnWorkHeader("work:turn-multi", "Worked for 9m", true) = expanded[1] else {
+            return XCTFail("Expected expanded turnWorkHeader")
+        }
+        guard case let .activityGroup(seg1ID, seg1Override, seg1Steps, _, false, false, seg1Expanded, _, seg1Indent) = expanded[2] else {
+            return XCTFail("Expected first indented activity segment")
+        }
+        XCTAssertEqual(seg1ID, "activity:turn-multi:th-1")
+        XCTAssertNil(seg1Override)
+        XCTAssertEqual(seg1Steps.map(\.id), ["th-1", "tool:tc-1", "tool:tc-2"])
+        XCTAssertFalse(seg1Expanded, "Inner segments start collapsed when outer group expands")
+        XCTAssertEqual(seg1Indent, 1)
+
+        guard case let .markdownProse(_, midSource, true, midIndent) = expanded[3] else {
+            return XCTFail("Expected indented intermediate narration")
+        }
+        XCTAssertEqual(midSource, "正在完成生产构建校验，构建完成后立即汇总结果。")
+        XCTAssertEqual(midIndent, 1)
+
+        guard case let .activityGroup(_, _, seg2Steps, _, false, false, seg2Expanded, _, seg2Indent) = expanded[4] else {
+            return XCTFail("Expected second indented activity segment")
+        }
+        XCTAssertEqual(seg2Steps.map(\.id), ["tool:tc-3"])
+        XCTAssertFalse(seg2Expanded)
+        XCTAssertEqual(seg2Indent, 1)
+
+        guard case let .markdownProse(_, finalSource2, true, finalIndent2) = expanded[5] else {
+            return XCTFail("Expected final reply at indent 0")
+        }
+        XCTAssertEqual(finalSource2, "已按 Admin 风格重构了用户登录后的管理界面。")
+        XCTAssertEqual(finalIndent2, 0)
+    }
+
+    func testCompletedSingleSegmentTurnMergesWorkedForTitleWithoutDoubleNesting() {
+        let start = Date(timeIntervalSince1970: 2_000)
+        let end = start.addingTimeInterval(42)
+        let turn = AgentTurn(
+            id: "turn-single",
+            userText: "Inspect table view",
+            status: .completed(.endTurn),
+            items: [
+                .thinking(id: "th-1", text: "Check scroll insets", isStreaming: false, startedAt: nil, durationSeconds: 12),
+                .toolCall(AgentToolCallSnapshot(id: "tc-1", title: "Read AgentTimelineTableView.swift", kind: .read, status: .completed, locations: ["/repo/AgentTimelineTableView.swift:1-80"])),
+                .assistantText(id: "txt-final", text: "Looks good.", isStreaming: false),
+            ],
+            startedAt: start,
+            finishedAt: end
+        )
+
+        let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
+        XCTAssertEqual(rows.count, 3, "Single-segment completed turn avoids redundant outer turnWorkHeader")
+        guard case let .activityGroup(groupID, titleOverride, steps, _, false, false, isExpanded, _, indentLevel) = rows[1] else {
+            return XCTFail("Expected single merged activityGroup")
+        }
+        XCTAssertEqual(groupID, "activity:turn-single:th-1")
+        XCTAssertEqual(titleOverride, "Worked for 42s")
+        XCTAssertEqual(steps.map(\.id), ["th-1", "tool:tc-1"])
+        XCTAssertFalse(isExpanded)
+        XCTAssertEqual(indentLevel, 0)
+    }
+
+    func testPureSingleThinkingTurnStaysLightweightThinkingRow() {
+        let turn = AgentTurn(
+            id: "turn-thought-only",
+            userText: "2+2?",
+            status: .completed(.endTurn),
+            items: [
+                .thinking(id: "th-only", text: "Simple arithmetic.", isStreaming: false, startedAt: nil, durationSeconds: 3),
+                .assistantText(id: "txt-only", text: "4", isStreaming: false),
+            ]
+        )
+
+        let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
+        XCTAssertEqual(rows.count, 3)
+        guard case let .thinking("th-only", "Simple arithmetic.", false, duration, false, 0) = rows[1] else {
+            return XCTFail("Expected standalone thinking row, got \(rows[1])")
+        }
+        XCTAssertEqual(duration, 3)
+    }
+
+    func testDurationFormatterAndLegacyThinkingPersistenceDecoding() throws {
+        XCTAssertEqual(AgentDurationFormatter.format(0.2), "1s")
+        XCTAssertEqual(AgentDurationFormatter.format(9.2), "9s")
+        XCTAssertEqual(AgentDurationFormatter.format(28), "28s")
+        XCTAssertEqual(AgentDurationFormatter.format(60), "1m")
+        XCTAssertEqual(AgentDurationFormatter.format(75), "1m 15s")
+        XCTAssertEqual(AgentDurationFormatter.format(540), "9m")
+        XCTAssertEqual(AgentDurationFormatter.format(558), "9m")
+        XCTAssertEqual(AgentDurationFormatter.format(3660), "1h 1m")
+
+        XCTAssertEqual(AgentDurationFormatter.thinkingTitle(isStreaming: true, durationSeconds: nil), "Thinking…")
+        XCTAssertEqual(AgentDurationFormatter.thinkingTitle(isStreaming: false, durationSeconds: 28), "Thought for 28s")
+        XCTAssertEqual(AgentDurationFormatter.thinkingTitle(isStreaming: false, durationSeconds: nil), "Thought")
+
+        // Legacy persisted thinking JSON without `durationSeconds` must decode cleanly
+        let legacyJSON = #"{"thinking":{"id":"th-legacy","text":"old thought"}}"#
+        let decodedLegacy = try JSONDecoder().decode(PersistedTimelineItem.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy, .thinking(id: "th-legacy", text: "old thought", durationSeconds: nil))
+
+        // Round-trip with durationSeconds preserves timing
+        let timed: PersistedTimelineItem = .thinking(id: "th-timed", text: "new thought", durationSeconds: 19.5)
+        let encoded = try JSONEncoder().encode(timed)
+        let decodedTimed = try JSONDecoder().decode(PersistedTimelineItem.self, from: encoded)
+        XCTAssertEqual(decodedTimed, timed)
     }
 
     // MARK: - Activity Group Cell Capped Viewport & Collapse Metrics
 
     @MainActor
     func testActivityGroupCellCapsHeightForLongListsAndCollapsesCleanly() {
-        let calls = (1...20).map { i in
-            AgentToolCallSnapshot(
+        let steps: [AgentActivityStep] = [
+            .thinking(id: "th-0", text: "Scanning files first.", isStreaming: false, durationSeconds: 14),
+        ] + (1...20).map { i in
+            .toolCall(AgentToolCallSnapshot(
                 id: "tc-\(i)",
                 title: "Read file\(i).ts",
                 kind: .read,
                 status: .completed,
                 locations: ["/repo/src/file\(i).ts:1-\(i * 10)"]
-            )
+            ))
         }
 
         let expandedH = AgentActivityGroupCellView.requiredHeight(
-            calls: calls,
+            steps: steps,
+            isTurnActive: true,
             isGroupExpanded: true,
-            expandedCallIDs: [],
+            expandedStepIDs: [],
             width: 680,
             typography: .default
         )
         let collapsedH = AgentActivityGroupCellView.requiredHeight(
-            calls: calls,
+            steps: steps,
+            isTurnActive: true,
             isGroupExpanded: false,
-            expandedCallIDs: [],
+            expandedStepIDs: [],
             width: 680,
             typography: .default
         )
@@ -237,12 +398,12 @@ final class AgentActivityTimelineTests: XCTestCase {
 
         let cell = AgentActivityGroupCellView(frame: NSRect(x: 0, y: 0, width: 680, height: expandedH))
         cell.configure(
-            groupID: "activity:t1:tc-1",
-            calls: calls,
+            groupID: "activity:t1:th-0",
+            steps: steps,
             approvedToolCallIDs: [],
             isTurnActive: true,
             isGroupExpanded: true,
-            expandedCallIDs: [],
+            expandedStepIDs: [],
             typography: .default
         )
         cell.layoutSubtreeIfNeeded()
@@ -423,16 +584,40 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(host.timelineView.frame, expectedContent, "Timeline should extend all the way to the pane bottom")
         XCTAssertEqual(host.composerView.frame.maxY, expectedContent.maxY)
         XCTAssertEqual(
-            host.timelineView.bottomContentInset,
+            host.timelineView.bottomDockInset,
             ceil(host.composerView.frame.height),
-            "Timeline scroll inset should reserve composer height"
+            "Timeline dock inset should track composer height"
+        )
+        XCTAssertEqual(
+            host.timelineView.bottomContentInset,
+            ceil(host.composerView.frame.height) + host.timelineView.bottomScrollPadding,
+            "Timeline scroll inset should reserve composer height plus bottom breathing padding"
         )
 
-        // Composer outer card uses within-window frosted glass to blur timeline content behind it
+        // Composer outer card uses within-window frosted glass strictly inside its rounded border
         let glassView = host.composerView.outerCardAnchorView.subviews.first { $0 is NSVisualEffectView } as? NSVisualEffectView
         XCTAssertNotNil(glassView)
         XCTAssertEqual(glassView?.blendingMode, .withinWindow)
         XCTAssertEqual(glassView?.state, .active)
+
+        // Timeline reading column sits symmetrically inside Composer's outer card width so
+        // scrolling content clears Composer's rounded top corners cleanly on both sides.
+        let composerCol = AgentColumnMetrics.columnFrame(in: 1000, typography: .default)
+        let timelineCol = AgentColumnMetrics.timelineColumnFrame(in: 1000, typography: .default)
+        XCTAssertEqual(timelineCol.x, composerCol.x + AgentColumnMetrics.timelineHorizontalInset, accuracy: 0.5)
+        XCTAssertEqual(
+            timelineCol.width,
+            composerCol.width - AgentColumnMetrics.timelineHorizontalInset * 2,
+            accuracy: 0.5
+        )
+        let narrowComposerCol = AgentColumnMetrics.columnFrame(in: 420, typography: .default)
+        let narrowTimelineCol = AgentColumnMetrics.timelineColumnFrame(in: 420, typography: .default)
+        XCTAssertEqual(narrowTimelineCol.x, narrowComposerCol.x + AgentColumnMetrics.timelineHorizontalInset, accuracy: 0.5)
+        XCTAssertEqual(
+            narrowTimelineCol.x + narrowTimelineCol.width,
+            narrowComposerCol.x + narrowComposerCol.width - AgentColumnMetrics.timelineHorizontalInset,
+            accuracy: 0.5
+        )
 
         // Transparent side margin outside the centered composer card passes hit-tests through to the timeline
         let leftMarginPoint = NSPoint(x: 10, y: host.composerView.frame.midY)
@@ -457,9 +642,236 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertGreaterThan(host.approvalPanelView.frame.height, 0)
         XCTAssertEqual(host.approvalPanelView.frame.maxY, host.composerView.frame.minY)
         XCTAssertEqual(
-            host.timelineView.bottomContentInset,
+            host.timelineView.bottomDockInset,
             ceil(host.composerView.frame.height + host.approvalPanelView.frame.height)
         )
+        XCTAssertEqual(
+            host.timelineView.bottomContentInset,
+            ceil(host.composerView.frame.height + host.approvalPanelView.frame.height) + host.timelineView.bottomScrollPadding
+        )
+    }
+
+    @MainActor
+    func testTimelineVerticalScrollerSpansFullHeightToComposerBottom() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        hostWindow.contentView = host
+
+        let state = AgentThreadState(
+            threadID: UUID(),
+            providerID: .codex,
+            workingDirectory: "/tmp"
+        )
+        for index in 0..<25 {
+            state.beginUserTurn(turnID: "turn-\(index)", text: "Message \(index) with enough text to scroll past the viewport")
+            state.apply(.textDelta(turnID: "turn-\(index)", itemID: "item-\(index)", delta: "Reply \(index)\nLine 2\nLine 3"))
+            state.apply(.turnCompleted(turnID: "turn-\(index)", stopReason: .endTurn, usage: nil))
+        }
+        host.timelineView.update(state: state, immediate: true)
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        host.timelineView.scrollToBottom(animated: false)
+        hostWindow.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(
+            host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView
+        )
+        let scroller = try XCTUnwrap(scrollView.verticalScroller)
+
+        let expectedInset = host.timelineView.bottomContentInset
+        XCTAssertGreaterThan(expectedInset, 0)
+        XCTAssertEqual(scrollView.contentInsets.bottom, expectedInset, accuracy: 0.5)
+        XCTAssertEqual(scrollView.scrollerInsets.bottom, -expectedInset, accuracy: 0.5)
+        XCTAssertFalse(scroller.isHidden)
+        XCTAssertEqual(
+            scroller.frame.maxY,
+            scrollView.bounds.maxY,
+            accuracy: 0.5,
+            "Vertical scroller should extend all the way to the bottom of the timeline / Composer"
+        )
+        XCTAssertEqual(scroller.doubleValue, 1.0, accuracy: 0.01)
+
+        // Docking an approval panel expands bottomContentInset without shrinking the vertical scroller track
+        let approval = AgentApprovalRequest(
+            id: "req-scroller",
+            toolCallID: "tc-scroller",
+            title: "Run tests",
+            detail: "swift test",
+            kind: .execute,
+            options: [AgentApprovalOption(id: "allow", label: "Allow once", kind: .allowOnce)]
+        )
+        host.approvalPanelView.update(pendingApprovals: [approval])
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let expandedInset = host.timelineView.bottomContentInset
+        XCTAssertGreaterThan(expandedInset, expectedInset)
+        XCTAssertEqual(scrollView.contentInsets.bottom, expandedInset, accuracy: 0.5)
+        XCTAssertEqual(scrollView.scrollerInsets.bottom, -expandedInset, accuracy: 0.5)
+        XCTAssertEqual(
+            scroller.frame.maxY,
+            scrollView.bounds.maxY,
+            accuracy: 0.5,
+            "Vertical scroller should remain full-height when approval panel docks above Composer"
+        )
+    }
+
+    @MainActor
+    func testTimelineBottomBlurOverlayAppearsOnlyOnOverlapWithSmoothFadeAndColumnWidth() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 520),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 1000, height: 520))
+        hostWindow.contentView = host
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(
+            host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView
+        )
+
+        // 1. Empty timeline -> hidden (opacity 0)
+        XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 0, accuracy: 0.001)
+
+        // 2. Short conversation that stops above Composer -> hidden (opacity 0)
+        let shortState = AgentThreadState(
+            threadID: UUID(),
+            providerID: .codex,
+            workingDirectory: "/tmp"
+        )
+        shortState.beginUserTurn(turnID: "short-1", text: "Hello")
+        shortState.apply(.textDelta(turnID: "short-1", itemID: "item-1", delta: "Hi there!"))
+        shortState.apply(.turnCompleted(turnID: "short-1", stopReason: .endTurn, usage: nil))
+        host.timelineView.update(state: shortState, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+        XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 0, accuracy: 0.001)
+
+        // 3. Long conversation scrolled to very bottom -> content clears Composer, so hidden
+        let longState = AgentThreadState(
+            threadID: UUID(),
+            providerID: .codex,
+            workingDirectory: "/tmp"
+        )
+        for index in 0..<25 {
+            longState.beginUserTurn(turnID: "long-\(index)", text: "Message \(index)")
+            longState.apply(.textDelta(turnID: "long-\(index)", itemID: "item-\(index)", delta: "Reply \(index)\nLine 2\nLine 3"))
+            longState.apply(.turnCompleted(turnID: "long-\(index)", stopReason: .endTurn, usage: nil))
+        }
+        host.timelineView.update(state: longState, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        host.timelineView.scrollToBottom(animated: false)
+        hostWindow.layoutIfNeeded()
+
+        XCTAssertEqual(
+            host.timelineView.bottomBlurOverlayOpacity,
+            0,
+            accuracy: 0.001,
+            "At the very bottom, content sits above Composer without overlapping"
+        )
+        XCTAssertFalse(host.timelineView.isBottomFadeMaskActive)
+
+        // Bottom fade mask spans the full clip-view width (past both sides of Composer so no
+        // text leaks on either side) while leaving the sibling vertical scroller unmasked.
+        let expectedCol = AgentColumnMetrics.columnFrame(
+            in: max(120, scrollView.contentSize.width),
+            typography: host.timelineView.typography
+        )
+        let blurFrame = host.timelineView.bottomBlurOverlayFrame
+        XCTAssertEqual(blurFrame.minX, 0, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(blurFrame.width, expectedCol.width)
+        XCTAssertEqual(blurFrame.maxY, host.timelineView.bounds.maxY, accuracy: 0.5)
+
+        // 4. Scrolling up inside the bottom breathing padding keeps the mask inactive;
+        // once content crosses into the Composer dock, fade progresses smoothly proportional to overlap.
+        let bottomOriginY = scrollView.contentView.bounds.origin.y
+        let pad = host.timelineView.bottomScrollPadding
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, bottomOriginY - pad / 2)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 0, accuracy: 0.001)
+        XCTAssertFalse(host.timelineView.isBottomFadeMaskActive)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, bottomOriginY - pad - 8)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let partialOpacity = host.timelineView.bottomBlurOverlayOpacity
+        XCTAssertGreaterThan(partialOpacity, 0.05)
+        XCTAssertLessThan(partialOpacity, 0.95)
+        XCTAssertTrue(host.timelineView.isBottomFadeMaskActive)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, bottomOriginY - pad - 16)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let deeperOpacity = host.timelineView.bottomBlurOverlayOpacity
+        XCTAssertGreaterThan(deeperOpacity, partialOpacity)
+        XCTAssertLessThan(deeperOpacity, 1.0)
+
+        // 5. Scrolling further up reaches full fade: crisp right up to Composer, softly visible
+        // entering Composer's frosted glass, and faded to 0 before the bottom edge gap
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, bottomOriginY - pad - 60)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 1.0, accuracy: 0.001)
+        XCTAssertTrue(host.timelineView.isBottomFadeMaskActive)
+        let maskAlphas = host.timelineView.bottomFadeMaskColors.map(\.alpha)
+        XCTAssertEqual(maskAlphas.count, 7)
+        XCTAssertEqual(maskAlphas[0], 1.0, accuracy: 0.001)
+        XCTAssertEqual(maskAlphas[1], 1.0, accuracy: 0.001)
+        XCTAssertEqual(maskAlphas[2], AgentTimelineTableView.bottomFadeMidAlpha, accuracy: 0.01)
+        XCTAssertEqual(maskAlphas[3], AgentTimelineTableView.bottomFadeCardTopAlpha, accuracy: 0.01)
+        XCTAssertEqual(maskAlphas[4], AgentTimelineTableView.bottomFadeSettleAlpha, accuracy: 0.01)
+        XCTAssertEqual(maskAlphas[5], AgentTimelineTableView.bottomFadeFloorAlpha, accuracy: 0.01)
+        XCTAssertEqual(maskAlphas[6], AgentTimelineTableView.bottomFadeFloorAlpha, accuracy: 0.01)
+        XCTAssertGreaterThan(maskAlphas[4], 0.0, "Content stays softly visible behind Composer's frosted glass")
+
+        // Hit-testing in the feathered band above Composer passes straight through to the timeline
+        let featherPointInTimeline = NSPoint(x: blurFrame.midX, y: blurFrame.minY + 2)
+        let hitView = host.timelineView.hitTest(featherPointInTimeline)
+        XCTAssertNotNil(hitView)
+        XCTAssertTrue(hitView?.isDescendant(of: scrollView) == true)
+
+        // 6. Docking an Approval panel expands the bottom fade zone upward to include Approval
+        let frameBeforeApproval = host.timelineView.bottomBlurOverlayFrame
+        let approval = AgentApprovalRequest(
+            id: "req-blur",
+            toolCallID: "tc-blur",
+            title: "Run tests",
+            detail: "swift test",
+            kind: .execute,
+            options: [AgentApprovalOption(id: "allow", label: "Allow once", kind: .allowOnce)]
+        )
+        host.approvalPanelView.update(pendingApprovals: [approval])
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let frameWithApproval = host.timelineView.bottomBlurOverlayFrame
+        XCTAssertLessThan(frameWithApproval.minY, frameBeforeApproval.minY)
+        XCTAssertEqual(
+            frameWithApproval.height - frameBeforeApproval.height,
+            ceil(host.approvalPanelView.frame.height),
+            accuracy: 1.5
+        )
+        XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 1.0, accuracy: 0.001)
+
+        // Scrolling back to bottom clears the clip-view mask again even with Approval docked
+        host.timelineView.scrollToBottom(animated: false)
+        hostWindow.layoutIfNeeded()
+        XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 0, accuracy: 0.001)
+        XCTAssertFalse(host.timelineView.isBottomFadeMaskActive)
+
+        // 7. No extra vibrancy overlay exists inside timelineView (so floating & tiled modes never mismatch)
+        let extraVibrancy = host.timelineView.subviews.contains { $0 is NSVisualEffectView }
+        XCTAssertFalse(extraVibrancy)
+        host.isFloating = true
+        host.updateAppearance()
+        XCTAssertFalse(host.timelineView.subviews.contains { $0 is NSVisualEffectView })
     }
 
     // MARK: - Active Status & Summary Text Shimmer
@@ -520,11 +932,11 @@ final class AgentActivityTimelineTests: XCTestCase {
         root.addSubview(groupCell)
         groupCell.configure(
             groupID: "activity:t1:sh-1",
-            calls: [readCall],
+            steps: [.toolCall(readCall)],
             approvedToolCallIDs: [],
             isTurnActive: true,
             isGroupExpanded: true,
-            expandedCallIDs: [],
+            expandedStepIDs: [],
             typography: .default
         )
         groupCell.layoutSubtreeIfNeeded()
@@ -532,11 +944,11 @@ final class AgentActivityTimelineTests: XCTestCase {
 
         groupCell.configure(
             groupID: "activity:t1:sh-1",
-            calls: [readCall],
+            steps: [.toolCall(readCall)],
             approvedToolCallIDs: [],
             isTurnActive: false,
             isGroupExpanded: false,
-            expandedCallIDs: [],
+            expandedStepIDs: [],
             typography: .default
         )
         XCTAssertFalse(groupCell.isHeaderShimmerActive)

@@ -8,6 +8,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
     )
     let nameBadge = PaneNameBadgeView()
+    let headerView = AgentSessionHeaderView()
     let timelineView = AgentTimelineTableView()
     let approvalPanelView = AgentApprovalPanelView()
     let composerView = AgentComposerView()
@@ -40,6 +41,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         layer?.masksToBounds = true
         addSubview(vibrancyView)
         addSubview(timelineView)
+        addSubview(headerView)
         addSubview(approvalPanelView)
         addSubview(composerView)
         addSubview(completionPanelView)
@@ -80,6 +82,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     func applyTypography(_ next: AgentPaneTypography) {
         guard typography != next else { return }
         typography = next
+        headerView.applyTypography(next)
         timelineView.applyTypography(next)
         approvalPanelView.applyTypography(next)
         composerView.applyTypography(next)
@@ -140,19 +143,42 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         super.layout()
         vibrancyView.frame = bounds
         let contentBounds = bounds.insetBy(dx: 2, dy: 2)
-        let minComposerH = min(114, ceil(114 * typography.chromeScale))
-        let composerH = min(
-            max(minComposerH, composerView.preferredHeight(forWidth: contentBounds.width)),
+
+        // Full-width pinned top header bar (Directory -> Conversation Title + Agent badge)
+        let headerH = headerView.preferredHeight
+        headerView.frame = NSRect(
+            x: contentBounds.minX,
+            y: contentBounds.minY,
+            width: contentBounds.width,
+            height: headerH
+        )
+
+        let minComposerH = min(84, ceil(84 * typography.chromeScale))
+        let restingComposerH = min(
+            max(minComposerH, composerView.restingPreferredHeight(forWidth: contentBounds.width)),
             max(minComposerH, floor(contentBounds.height * 0.50))
         )
+        let composerH: CGFloat
+        if composerView.isCommandPaletteVisible {
+            let maxAvailableForComposer = max(restingComposerH, contentBounds.height - headerH - 8)
+            let maxPaletteH = max(0, maxAvailableForComposer - restingComposerH)
+            composerH = min(
+                composerView.preferredHeight(forWidth: contentBounds.width, maxPaletteHeight: maxPaletteH),
+                maxAvailableForComposer
+            )
+        } else {
+            composerH = restingComposerH
+        }
+
         let approvalH: CGFloat = approvalPanelView.hasPendingApproval
             ? min(
                 approvalPanelView.preferredHeight(forWidth: contentBounds.width),
-                max(120, floor((contentBounds.height - composerH) * 0.62))
+                max(120, floor((contentBounds.height - headerH - restingComposerH) * 0.62))
             )
             : 0
-        // Extend the timeline to the bottom edge of the pane so scrolled content passes
-        // behind the frosted-glass Composer/Approval overlay; reserve clearance via contentInsets.
+        // Extend the timeline across the full pane height so scrolled content passes behind
+        // both the frosted top header bar and bottom Composer/Approval overlay; reserve
+        // clearance via top & bottom contentInsets.
         timelineView.frame = contentBounds
         composerView.frame = NSRect(
             x: contentBounds.minX,
@@ -166,11 +192,12 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
             width: contentBounds.width,
             height: approvalH
         )
-        timelineView.setBottomContentInset(composerH + approvalH)
+        timelineView.setTopContentInset(headerH)
+        timelineView.setBottomContentInset(restingComposerH + approvalH)
         if completionPanelView.isShown {
             let col = AgentColumnMetrics.columnFrame(in: contentBounds.width, typography: typography)
             let anchorTopY = (approvalPanelView.hasPendingApproval ? approvalPanelView.frame.minY : composerView.frame.minY) - 6
-            let availableAbove = max(44, anchorTopY - (contentBounds.minY + 8))
+            let availableAbove = max(44, anchorTopY - (contentBounds.minY + headerH + 8))
             let panelH = min(completionPanelView.preferredHeight, availableAbove)
             completionPanelView.frame = NSRect(
                 x: contentBounds.minX + col.x,
@@ -202,8 +229,10 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
             layer?.borderColor = (isFocused ? AppAppearanceSettings.accentColor : NSColor.separatorColor).cgColor
             layer?.backgroundColor = NSColor.black.withAlphaComponent(AppAppearanceSettings.isWindowHidden ? 0 : 0.5).cgColor
         }
-        approvalPanelView.updateAppearance()
-        composerView.updateAppearance()
+        headerView.updateAppearance(isFloating: isFloating)
+        timelineView.updateAppearance(isFloating: isFloating)
+        approvalPanelView.updateAppearance(isFloating: isFloating)
+        composerView.updateAppearance(isFloating: isFloating)
         completionPanelView.updateAppearance()
     }
 }
@@ -281,22 +310,13 @@ final class AgentSessionPaneController: PaneControlling {
     var onStatePersistChange: ((PaneID) -> Void)?
     var onProviderUsed: ((NativeAgentProviderID) -> Void)?
     var onNotableTransition: ((PaneID, AgentNotableTransition) -> Void)?
-    var onOpenSessionsPalette: ((PaneID, CommandPalettePresentation) -> Void)?
-    var onOpenComposerCommandsPalette: ((PaneID, String) -> Void)?
-    var onOpenComposerSkillsPalette: ((PaneID, String) -> Void)?
+    var makeSessionsPalettePage: ((PaneID) -> CommandPalettePage)?
 
     var hasPresentedFloatingPicker: Bool {
         modelPickerPopover?.isShown == true
             || agentPickerPopover?.isShown == true
             || permissionPickerPopover?.isShown == true
-    }
-
-    var composerPalettePresentation: CommandPalettePresentation {
-        let anchor = container.composerView.outerCardAnchorView
-        let width = max(360, anchor.bounds.width)
-        let availableHeight = max(240, floor(container.bounds.height - container.composerView.bounds.height - 24))
-        let height = min(380, availableHeight)
-        return .above(anchor, width: width, height: height, spacing: 8)
+            || container.composerView.isCommandPaletteVisible
     }
 
     init(
@@ -385,6 +405,9 @@ final class AgentSessionPaneController: PaneControlling {
         container.isFocused = isFocused
         container.isFloating = isFloating
         container.nameBadge.isFocused = isFocused
+        if !isFocused {
+            dismissEmbeddedCommandPalette(restoreFocus: false)
+        }
         updateAppearance()
     }
 
@@ -636,23 +659,99 @@ final class AgentSessionPaneController: PaneControlling {
             },
             onClose: { [weak self] in
                 self?.agentPickerPopover = nil
-                self?.container.composerView.setAgentPopoverOpen(false)
+                self?.container.headerView.setAgentPopoverOpen(false)
             }
         )
         agentPickerPopover = popover
-        container.composerView.setAgentPopoverOpen(true)
-        popover.show(relativeTo: container.composerView.agentPickerAnchorView, preferredEdge: .minY)
+        container.headerView.setAgentPopoverOpen(true)
+        popover.show(relativeTo: container.headerView.agentPickerAnchorView, preferredEdge: .maxY)
     }
 
     func openSessionsPicker() {
         closeAllPopovers()
-        let presentation = composerPalettePresentation
         Task { @MainActor [weak self] in
             guard let self, !self.isClosed else { return }
             await self.persistCurrentThreadNow()
             guard !self.isClosed else { return }
-            self.onOpenSessionsPalette?(self.id, presentation)
+            self.presentEmbeddedCommandPalette(self.resolveSessionsPalettePage())
         }
+    }
+
+    func openComposerCommandsPalette(initialQuery: String = "") {
+        presentEmbeddedCommandPalette(makeCommandsPalettePage(), initialQuery: initialQuery)
+    }
+
+    func openComposerSkillsPalette(initialQuery: String = "") {
+        presentEmbeddedCommandPalette(makeSkillsPalettePage(), initialQuery: initialQuery)
+    }
+
+    func presentEmbeddedCommandPalette(_ page: CommandPalettePage, initialQuery: String = "") {
+        guard !isClosed else { return }
+        closeAllPopovers()
+        container.composerView.showCommandPalette(page: page, initialQuery: initialQuery)
+    }
+
+    func dismissEmbeddedCommandPalette(restoreFocus: Bool = true) {
+        guard container.composerView.isCommandPaletteVisible else { return }
+        container.composerView.hideCommandPalette()
+        container.layoutSubtreeIfNeeded()
+        if restoreFocus {
+            focusComposerInput(forceReactivate: true)
+        }
+    }
+
+    func makeCommandsPalettePage() -> CommandPalettePage {
+        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)
+        let providerName = descriptor?.displayName ?? state.providerID.rawValue
+        return AgentComposerCommandsPalettePage.makePage(
+            providerName: providerName,
+            isBusy: state.isBusy,
+            availableCommands: state.availableCommands,
+            makeSessionsPage: { [weak self] in
+                self?.resolveSessionsPalettePage() ?? AgentSessionsPalettePage.emptyPlaceholder()
+            },
+            onOpenAgentPicker: { [weak self] in self?.openAgentPicker() },
+            onOpenModelPicker: { [weak self] in self?.openModelPicker() },
+            onOpenPermissionPicker: { [weak self] in self?.openPermissionPicker() },
+            onNewSession: { [weak self] in self?.startNewSession() },
+            onStopTurn: { [weak self] in self?.cancelActiveTurn() },
+            onInsertSlashCommand: { [weak self] text in
+                self?.insertSlashCommandFromPalette(text)
+            }
+        )
+    }
+
+    func makeSkillsPalettePage() -> CommandPalettePage {
+        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)
+        let providerName = descriptor?.displayName ?? state.providerID.rawValue
+        return AgentComposerSkillsPalettePage.makePage(
+            providerName: providerName,
+            availableCommands: state.availableCommands,
+            onInsertSlashCommand: { [weak self] text in
+                self?.insertSlashCommandFromPalette(text)
+            }
+        )
+    }
+
+    private func resolveSessionsPalettePage() -> CommandPalettePage {
+        if let makeSessionsPalettePage {
+            return makeSessionsPalettePage(id)
+        }
+        return AgentSessionsPalettePage.makePage(
+            workingDirectory: state.workingDirectory,
+            activeThreadID: state.threadID,
+            threadStore: threadStore,
+            beforeLoad: { [weak self] in
+                await self?.persistCurrentThreadNow()
+            },
+            onSelectThread: { [weak self] summary in
+                self?.loadThread(id: summary.id)
+            },
+            onDeleteThread: { [weak self] deletedThreadID in
+                guard let self, self.state.threadID == deletedThreadID, !self.state.isBusy else { return }
+                await self.startNewSessionAsync(saveCurrent: false)
+            }
+        )
     }
 
     func insertSlashCommandFromPalette(_ slashText: String) {
@@ -779,6 +878,7 @@ final class AgentSessionPaneController: PaneControlling {
         modelPickerPopover?.close()
         agentPickerPopover?.close()
         permissionPickerPopover?.close()
+        dismissEmbeddedCommandPalette(restoreFocus: false)
         dismissCompletion()
     }
 
@@ -968,12 +1068,30 @@ final class AgentSessionPaneController: PaneControlling {
             self?.respondToApproval(requestID: requestID, decision: decision)
         }
 
+        container.headerView.onFocusRequest = { [weak self] in
+            guard let self else { return }
+            self.onFocusRequest?(self.id)
+        }
+        container.headerView.onReturnFocusToComposer = { [weak self] in
+            self?.focusComposerInput()
+        }
+        container.headerView.onOpenAgentPicker = { [weak self] in
+            self?.openAgentPicker()
+        }
+
         container.composerView.onFocusRequest = { [weak self] in
             guard let self else { return }
             self.onFocusRequest?(self.id)
         }
         container.composerView.onReturnFocusToComposer = { [weak self] in
             self?.focusComposerInput()
+        }
+        container.composerView.onCommandPaletteDismiss = { [weak self] restoreFocus in
+            self?.dismissEmbeddedCommandPalette(restoreFocus: restoreFocus)
+        }
+        container.composerView.onCommandPalettePerformCommand = { [weak self] command in
+            self?.dismissEmbeddedCommandPalette(restoreFocus: true)
+            command.perform()
         }
         container.composerView.onSend = { [weak self] text, attachments in
             self?.sendUserMessage(text, attachments: attachments)
@@ -1088,34 +1206,24 @@ final class AgentSessionPaneController: PaneControlling {
         switch trigger {
         case let .slashCommand(range, query):
             completionSearchTask?.cancel()
-            if let openComposerPalette = onOpenComposerCommandsPalette {
-                dismissCompletion()
-                let nsText = textView.string as NSString
-                if range.location != NSNotFound, range.location + range.length <= nsText.length {
-                    textView.replaceCharacters(in: range, with: "")
-                    textView.setSelectedRange(NSRange(location: range.location, length: 0))
-                    textView.onTextHeightChange?()
-                }
-                openComposerPalette(id, query)
-            } else {
-                let items = buildSlashCompletionItems(query: query)
-                container.completionPanelView.update(items: items)
+            dismissCompletion()
+            let nsText = textView.string as NSString
+            if range.location != NSNotFound, range.location + range.length <= nsText.length {
+                textView.replaceCharacters(in: range, with: "")
+                textView.setSelectedRange(NSRange(location: range.location, length: 0))
+                textView.onTextHeightChange?()
             }
+            openComposerCommandsPalette(initialQuery: query)
         case let .skillCommand(range, query):
             completionSearchTask?.cancel()
-            if let openSkillsPalette = onOpenComposerSkillsPalette {
-                dismissCompletion()
-                let nsText = textView.string as NSString
-                if range.location != NSNotFound, range.location + range.length <= nsText.length {
-                    textView.replaceCharacters(in: range, with: "")
-                    textView.setSelectedRange(NSRange(location: range.location, length: 0))
-                    textView.onTextHeightChange?()
-                }
-                openSkillsPalette(id, query)
-            } else {
-                let items = buildSkillCompletionItems(query: query)
-                container.completionPanelView.update(items: items)
+            dismissCompletion()
+            let nsText = textView.string as NSString
+            if range.location != NSNotFound, range.location + range.length <= nsText.length {
+                textView.replaceCharacters(in: range, with: "")
+                textView.setSelectedRange(NSRange(location: range.location, length: 0))
+                textView.onTextHeightChange?()
             }
+            openComposerSkillsPalette(initialQuery: query)
         case let .fileMention(_, query):
             completionSearchTask?.cancel()
             let directory = state.workingDirectory
@@ -1136,65 +1244,6 @@ final class AgentSessionPaneController: PaneControlling {
                 }
                 self.container.completionPanelView.update(items: items)
             }
-        }
-    }
-
-    private func buildSlashCompletionItems(query: String) -> [AgentCompletionItem] {
-        var candidates: [AgentCompletionItem] = [
-            AgentCompletionItem(id: "builtin:sessions", title: "sessions", subtitle: "Browse, search, or resume past conversations.", symbolName: "clock.arrow.circlepath", action: .builtInSessionsPicker),
-            AgentCompletionItem(id: "builtin:agent", title: "agent", subtitle: "Switch agent in this pane while carrying over context.", symbolName: "arrow.triangle.2.circlepath", action: .builtInAgentPicker),
-            AgentCompletionItem(id: "builtin:model", title: "model", subtitle: "Choose the active model and reasoning effort.", symbolName: "cpu", action: .builtInModelPicker),
-            AgentCompletionItem(id: "builtin:mode", title: "mode", subtitle: "Change tool and command approval permissions.", symbolName: "lock", action: .builtInPermissionPicker),
-            AgentCompletionItem(id: "builtin:new", title: "new", subtitle: "Save the current thread and start a fresh conversation.", symbolName: "plus.bubble", action: .builtInNewSession),
-        ]
-        if state.isBusy {
-            candidates.append(
-                AgentCompletionItem(id: "builtin:stop", title: "stop", subtitle: "Cancel the currently running turn.", symbolName: "stop.circle", action: .builtInStopTurn)
-            )
-        }
-        for cmd in state.availableCommands {
-            let displayName = cmd.displayName
-            let itemID = cmd.isSkill ? "agent-skill:\(displayName)" : "agent:/\(displayName)"
-            candidates.append(AgentCompletionItem(
-                id: itemID,
-                title: displayName,
-                subtitle: cmd.description,
-                symbolName: cmd.isSkill ? "sparkles" : "command",
-                badge: cmd.isSkill ? "Skill" : nil,
-                isSkill: cmd.isSkill,
-                action: .insertText(cmd.resolvedInsertionText)
-            ))
-        }
-
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return candidates }
-        return candidates.filter { item in
-            let haystack = "\(item.title) \(item.subtitle ?? "") \(item.badge ?? "")".lowercased()
-            return CommandPaletteFilter.matches(query: trimmed, title: haystack)
-        }
-    }
-
-    private func buildSkillCompletionItems(query: String) -> [AgentCompletionItem] {
-        let candidates: [AgentCompletionItem] = state.availableCommands
-            .filter(\.isSkill)
-            .map { cmd in
-                let displayName = cmd.displayName
-                return AgentCompletionItem(
-                    id: "agent-skill:\(displayName)",
-                    title: displayName,
-                    subtitle: cmd.description,
-                    symbolName: "sparkles",
-                    badge: "Skill",
-                    isSkill: true,
-                    action: .insertText(cmd.resolvedInsertionText)
-                )
-            }
-
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return candidates }
-        return candidates.filter { item in
-            let haystack = "\(item.title) \(item.subtitle ?? "") \(item.badge ?? "")".lowercased()
-            return CommandPaletteFilter.matches(query: trimmed, title: haystack)
         }
     }
 
@@ -1241,6 +1290,7 @@ final class AgentSessionPaneController: PaneControlling {
     }
 
     private func syncViews(immediate: Bool) {
+        container.headerView.update(state: state)
         container.approvalPanelView.update(pendingApprovals: state.pendingApprovals)
         container.composerView.update(state: state)
         container.timelineView.update(state: state, immediate: immediate)

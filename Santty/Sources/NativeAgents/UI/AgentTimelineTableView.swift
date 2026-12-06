@@ -28,7 +28,14 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private let emptyTitleLabel = NSTextField(labelWithString: "")
     private let emptySubtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let retryButton = NSButton(title: "Reconnect", target: nil, action: nil)
+    private let bottomFadeMaskLayer = CAGradientLayer()
     private let jumpToBottomButton = NSButton(title: "↓ Latest", target: nil, action: nil)
+
+    static let baseBottomScrollPadding: CGFloat = 24
+    static let bottomFadeMidAlpha: CGFloat = 0.65
+    static let bottomFadeCardTopAlpha: CGFloat = 0.28
+    static let bottomFadeSettleAlpha: CGFloat = 0.15
+    static let bottomFadeFloorAlpha: CGFloat = 0.0
 
     private var rows: [AgentTimelineRow] = []
     private var expandedRowIDs = Set<String>()
@@ -37,8 +44,36 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private var lastRenderedTurns: [AgentTurn] = []
     private var isPinnedToBottom = true
     private var coalesceTask: Task<Void, Never>?
-    private(set) var bottomContentInset: CGFloat = 0
+    private(set) var topDockInset: CGFloat = 0
+    private(set) var bottomDockInset: CGFloat = 0
+    private(set) var bottomBlurOverlayOpacity: CGFloat = 0
     private(set) var typography: AgentPaneTypography = .default
+
+    var bottomScrollPadding: CGFloat {
+        ceil(Self.baseBottomScrollPadding * typography.chromeScale)
+    }
+
+    /// Total bottom scroll inset reserving both the docked Composer/Approval height and
+    /// breathing room so the final timeline row never crowds the Composer top edge.
+    var bottomContentInset: CGFloat {
+        bottomDockInset > 0.5 ? bottomDockInset + bottomScrollPadding : 0
+    }
+
+    var bottomBlurOverlayFrame: NSRect {
+        guard bottomDockInset > 0.5 else { return .zero }
+        let overlayTop = max(0, bounds.height - bottomDockInset - bottomFadeAboveDockHeight)
+        let overlayH = max(0, bounds.height - overlayTop)
+        let width = scrollView.contentView.frame.width > 0 ? scrollView.contentView.frame.width : bounds.width
+        return NSRect(x: 0, y: overlayTop, width: width, height: overlayH)
+    }
+
+    var isBottomFadeMaskActive: Bool {
+        scrollView.contentView.layer?.mask === bottomFadeMaskLayer
+    }
+
+    var bottomFadeMaskColors: [CGColor] {
+        (bottomFadeMaskLayer.colors as? [CGColor]) ?? []
+    }
 
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
@@ -71,6 +106,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         if !rows.isEmpty {
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
         }
+        updateBottomBlurOverlay()
     }
 
     @available(*, unavailable)
@@ -95,6 +131,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
         scrollView.drawsBackground = false
         scrollView.contentView.drawsBackground = false
+        scrollView.contentView.wantsLayer = true
         scrollView.borderType = .noBorder
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
@@ -104,6 +141,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         scrollView.autohidesScrollers = true
         scrollView.documentView = tableView
         scrollView.contentView.postsBoundsChangedNotifications = true
+        bottomFadeMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        bottomFadeMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(scrollBoundsChanged),
@@ -158,6 +197,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         emptyTitleLabel.font = NSFont.systemFont(ofSize: typography.emptyTitleFontSize, weight: .semibold)
         emptySubtitleLabel.font = NSFont.systemFont(ofSize: typography.emptySubtitleFontSize, weight: .regular)
         jumpToBottomButton.font = NSFont.systemFont(ofSize: typography.jumpButtonFontSize, weight: .medium)
+        applyScrollInsets()
         cachedHeights.removeAll(keepingCapacity: true)
         tableView.reloadData()
         if !rows.isEmpty {
@@ -166,6 +206,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         if isPinnedToBottom {
             scrollToBottom(animated: false)
         }
+        updateBottomBlurOverlay()
         needsLayout = true
     }
 
@@ -189,14 +230,12 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
     }
 
-    func setBottomContentInset(_ inset: CGFloat) {
+    func setTopContentInset(_ inset: CGFloat) {
         let clamped = max(0, ceil(inset))
-        guard abs(bottomContentInset - clamped) > 0.5 else { return }
+        guard abs(topDockInset - clamped) > 0.5 else { return }
         let wasPinned = isPinnedToBottom
-        bottomContentInset = clamped
-        let edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: clamped, right: 0)
-        scrollView.contentInsets = edgeInsets
-        scrollView.scrollerInsets = edgeInsets
+        topDockInset = clamped
+        applyScrollInsets()
         needsLayout = true
         if wasPinned, !rows.isEmpty {
             scrollToBottom(animated: false)
@@ -205,8 +244,34 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
     }
 
+    func setBottomContentInset(_ inset: CGFloat) {
+        let clamped = max(0, ceil(inset))
+        guard abs(bottomDockInset - clamped) > 0.5 else { return }
+        let wasPinned = isPinnedToBottom
+        bottomDockInset = clamped
+        applyScrollInsets()
+        needsLayout = true
+        if wasPinned, !rows.isEmpty {
+            scrollToBottom(animated: false)
+        } else {
+            scrollBoundsChanged()
+        }
+    }
+
+    private func applyScrollInsets() {
+        let totalBottomInset = bottomContentInset
+        scrollView.contentInsets = NSEdgeInsets(top: topDockInset, left: 0, bottom: totalBottomInset, right: 0)
+        // AppKit adds `scrollerInsets` on top of `contentInsets`; negate the bottom inset so
+        // the vertical scrollbar spans from below the pinned top header down to the Composer bottom.
+        scrollView.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: -totalBottomInset, right: 0)
+    }
+
+    private var minScrollY: CGFloat {
+        -topDockInset
+    }
+
     private var maxScrollY: CGFloat {
-        max(0, tableView.bounds.height + bottomContentInset - scrollView.contentView.bounds.height)
+        max(minScrollY, tableView.bounds.height + bottomContentInset - scrollView.contentView.bounds.height)
     }
 
     func scrollToBottom(animated: Bool = false) {
@@ -224,6 +289,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
         }
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateBottomBlurOverlay()
     }
 
     func scrollToApproval(requestID: String) {
@@ -234,9 +300,9 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
     func scrollByPageFraction(_ fraction: CGFloat) {
         let clip = scrollView.contentView
-        let visibleHeight = max(40, clip.bounds.height - bottomContentInset)
+        let visibleHeight = max(40, clip.bounds.height - topDockInset - bottomDockInset)
         let step = visibleHeight * fraction
-        let targetY = min(max(0, clip.bounds.origin.y + step), maxScrollY)
+        let targetY = min(max(minScrollY, clip.bounds.origin.y + step), maxScrollY)
         clip.scroll(to: NSPoint(x: 0, y: targetY))
         scrollView.reflectScrolledClipView(clip)
     }
@@ -302,6 +368,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         if isPinnedToBottom {
             scrollToBottom(animated: false)
         }
+        updateBottomBlurOverlay()
         if let window, window.isKeyWindow, window.firstResponder === window {
             onReturnFocusToComposer?()
         }
@@ -317,33 +384,125 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         applyFlattenedRows()
     }
 
-    private func toggleGroupExpanded(groupID: String) {
-        if collapsedGroupIDs.contains(groupID) {
-            collapsedGroupIDs.remove(groupID)
+    private func toggleGroupExpanded(groupID: String, isDefaultExpanded: Bool) {
+        if isDefaultExpanded {
+            if collapsedGroupIDs.contains(groupID) {
+                collapsedGroupIDs.remove(groupID)
+            } else {
+                collapsedGroupIDs.insert(groupID)
+            }
         } else {
-            collapsedGroupIDs.insert(groupID)
+            if expandedRowIDs.contains(groupID) {
+                expandedRowIDs.remove(groupID)
+            } else {
+                expandedRowIDs.insert(groupID)
+            }
         }
         cachedHeights.removeValue(forKey: groupID)
         applyFlattenedRows()
     }
 
-    private func toggleToolCallInGroup(groupID: String, callID: String) {
-        let rowID = "tool:\(callID)"
-        if expandedRowIDs.contains(rowID) {
-            expandedRowIDs.remove(rowID)
+    private func toggleStepInGroup(groupID: String, stepID: String) {
+        if expandedRowIDs.contains(stepID) {
+            expandedRowIDs.remove(stepID)
         } else {
-            expandedRowIDs.insert(rowID)
+            expandedRowIDs.insert(stepID)
         }
         cachedHeights.removeValue(forKey: groupID)
         applyFlattenedRows()
+    }
+
+    private var bottomFadeAboveDockHeight: CGFloat {
+        ceil(12 * typography.chromeScale)
+    }
+
+    private func updateBottomBlurOverlay() {
+        let clipBounds = scrollView.contentView.bounds
+        guard bottomDockInset > 0.5,
+              clipBounds.height > 1,
+              !rows.isEmpty,
+              tableView.numberOfRows > 0 else {
+            bottomBlurOverlayOpacity = 0
+            if scrollView.contentView.layer?.mask != nil {
+                scrollView.contentView.layer?.mask = nil
+            }
+            return
+        }
+
+        let dockTopY = bounds.height - bottomDockInset
+        let lastRowMaxY = tableView.rect(ofRow: tableView.numberOfRows - 1).maxY
+        let contentBottomInViewport = lastRowMaxY - clipBounds.origin.y
+        let overlap = max(0, contentBottomInViewport - dockTopY)
+        let fadeRange = max(18, ceil(24 * typography.chromeScale))
+        let progress = min(1, overlap / fadeRange)
+        let smoothOpacity = progress * progress * (3 - 2 * progress)
+
+        guard smoothOpacity > 0.001 else {
+            bottomBlurOverlayOpacity = 0
+            if scrollView.contentView.layer?.mask != nil {
+                scrollView.contentView.layer?.mask = nil
+            }
+            return
+        }
+
+        bottomBlurOverlayOpacity = smoothOpacity
+
+        // Alpha-mask `scrollView.contentView` across its full width (no extra vibrancy layer outside
+        // Composer so tiled/hidden/floating backgrounds never mismatch). Content feathers visibly
+        // over the ~16pt band leading into Composer's top rim (1.0 -> 0.65 -> 0.28), slides softly
+        // behind Composer's frosted glass (0.28 -> 0.15), and fades to 0 before the bottom gap.
+        let totalH = clipBounds.height
+        let fadeStartY = max(0, dockTopY - bottomFadeAboveDockHeight)
+        let cardTopY = min(totalH, dockTopY + 4)
+        let fadeMidY = (fadeStartY + cardTopY) * 0.5
+        let settleY = min(totalH, dockTopY + ceil(28 * typography.chromeScale))
+        let cardBottomY = max(settleY, min(totalH, totalH - 14))
+
+        let startLoc = max(0, min(1, fadeStartY / totalH))
+        let midLoc = max(startLoc, min(1, fadeMidY / totalH))
+        let cardTopLoc = max(midLoc, min(1, cardTopY / totalH))
+        let settleLoc = max(cardTopLoc, min(1, settleY / totalH))
+        let bottomLoc = max(settleLoc, min(1, cardBottomY / totalH))
+
+        func maskedColor(_ targetResidualAlpha: CGFloat) -> CGColor {
+            let alpha = 1.0 - smoothOpacity * (1.0 - targetResidualAlpha)
+            return NSColor.black.withAlphaComponent(alpha).cgColor
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bottomFadeMaskLayer.frame = clipBounds
+        bottomFadeMaskLayer.locations = [
+            NSNumber(value: 0.0),
+            NSNumber(value: Double(startLoc)),
+            NSNumber(value: Double(midLoc)),
+            NSNumber(value: Double(cardTopLoc)),
+            NSNumber(value: Double(settleLoc)),
+            NSNumber(value: Double(bottomLoc)),
+            NSNumber(value: 1.0),
+        ]
+        bottomFadeMaskLayer.colors = [
+            NSColor.black.cgColor,
+            NSColor.black.cgColor,
+            maskedColor(Self.bottomFadeMidAlpha),
+            maskedColor(Self.bottomFadeCardTopAlpha),
+            maskedColor(Self.bottomFadeSettleAlpha),
+            maskedColor(Self.bottomFadeFloorAlpha),
+            maskedColor(Self.bottomFadeFloorAlpha),
+        ]
+        if scrollView.contentView.layer?.mask !== bottomFadeMaskLayer {
+            scrollView.contentView.layer?.mask = bottomFadeMaskLayer
+        }
+        CATransaction.commit()
     }
 
     @objc private func scrollBoundsChanged() {
         let clipBounds = scrollView.contentView.bounds
         let maxY = maxScrollY
         let distanceFromBottom = maxY - clipBounds.origin.y
-        isPinnedToBottom = distanceFromBottom <= 28 || maxY <= 0.5
+        isPinnedToBottom = distanceFromBottom <= 28 || maxY <= minScrollY + 0.5
         jumpToBottomButton.isHidden = isPinnedToBottom || rows.isEmpty
+        updateBottomBlurOverlay()
     }
 
     @objc private func jumpToBottomTapped() {
@@ -368,7 +527,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
         }
 
-        let visibleHeight = max(120, bounds.height - bottomContentInset)
+        let visibleHeight = max(120, bounds.height - topDockInset - bottomDockInset)
         let emptyWidth = min(ceil(360 * max(1, typography.scale)), max(180, bounds.width - 40))
         let iconSize = ceil(32 * typography.chromeScale)
         let titleH = max(22, ceil(emptyTitleLabel.attributedStringValue.size().height) + 4)
@@ -384,7 +543,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let emptyHeight = iconSize + 8 + titleH + 4 + subtitleH + 6 + retryH
         emptyContainer.frame = NSRect(
             x: floor((bounds.width - emptyWidth) / 2),
-            y: max(12, floor((visibleHeight - emptyHeight) / 2)),
+            y: max(topDockInset + 12, topDockInset + floor((visibleHeight - emptyHeight) / 2)),
             width: emptyWidth,
             height: emptyHeight
         )
@@ -398,15 +557,22 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         jumpToBottomButton.layer?.cornerRadius = jumpH / 2
         jumpToBottomButton.frame = NSRect(
             x: max(12, bounds.width - jumpW - 14),
-            y: max(12, visibleHeight - jumpH - 10),
+            y: max(topDockInset + 12, bounds.height - bottomDockInset - jumpH - 10),
             width: jumpW,
             height: jumpH
         )
+        updateBottomBlurOverlay()
+    }
+
+    func updateAppearance(isFloating: Bool) {
+        updateJumpButtonAppearance()
+        updateBottomBlurOverlay()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateJumpButtonAppearance()
+        updateBottomBlurOverlay()
     }
 
     private func updateJumpButtonAppearance() {
@@ -443,32 +609,65 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 width: width,
                 typography: typography
             )
-        case let .markdownProse(_, source, isFinal):
-            height = AgentMarkdownCellView.requiredHeight(source: source, isFinal: isFinal, width: width, typography: typography)
-        case let .markdownTable(_, source, isFinal):
-            height = AgentMarkdownTableCellView.requiredHeight(source: source, isFinal: isFinal, width: width, typography: typography)
-        case let .codeBlock(_, _, code, _):
-            height = AgentCodeBlockCellView.requiredHeight(code: code, typography: typography)
-        case let .thinking(_, text, _, isExpanded):
-            height = AgentThinkingCellView.requiredHeight(text: text, isExpanded: isExpanded, width: width, typography: typography)
-        case let .activityGroup(_, calls, _, _, isExpanded, expandedCallIDs):
-            height = AgentActivityGroupCellView.requiredHeight(
-                calls: calls,
-                isGroupExpanded: isExpanded,
-                expandedCallIDs: expandedCallIDs,
+        case .turnWorkHeader:
+            height = AgentTurnWorkHeaderCellView.requiredHeight(typography: typography)
+        case let .markdownProse(_, source, isFinal, indentLevel):
+            height = AgentMarkdownCellView.requiredHeight(
+                source: source,
+                isFinal: isFinal,
                 width: width,
+                typography: typography,
+                indentLevel: indentLevel
+            )
+        case let .markdownTable(_, source, isFinal, indentLevel):
+            height = AgentMarkdownTableCellView.requiredHeight(
+                source: source,
+                isFinal: isFinal,
+                width: width,
+                typography: typography,
+                indentLevel: indentLevel
+            )
+        case let .codeBlock(_, _, code, _, _):
+            height = AgentCodeBlockCellView.requiredHeight(code: code, typography: typography)
+        case let .thinking(_, text, _, _, isExpanded, indentLevel):
+            height = AgentThinkingCellView.requiredHeight(
+                text: text,
+                isExpanded: isExpanded,
+                width: width,
+                typography: typography,
+                indentLevel: indentLevel
+            )
+        case let .activityGroup(_, titleOverride, steps, _, isTurnActive, _, isExpanded, expandedStepIDs, indentLevel):
+            height = AgentActivityGroupCellView.requiredHeight(
+                steps: steps,
+                titleOverride: titleOverride,
+                isTurnActive: isTurnActive,
+                isGroupExpanded: isExpanded,
+                expandedStepIDs: expandedStepIDs,
+                width: width,
+                indentLevel: indentLevel,
                 typography: typography
             )
         case let .toolCall(_, call, isExpanded):
             height = AgentToolCallCellView.requiredHeight(call: call, isExpanded: isExpanded, width: width, typography: typography)
-        case let .approval(_, request, _):
+        case let .approval(_, request, _, _):
             height = AgentApprovalCellView.requiredHeight(request: request, width: width, typography: typography)
-        case let .plan(_, entries):
-            height = AgentPlanCellView.requiredHeight(entries: entries, width: width, typography: typography)
+        case let .plan(_, entries, indentLevel):
+            height = AgentPlanCellView.requiredHeight(
+                entries: entries,
+                width: width,
+                typography: typography,
+                indentLevel: indentLevel
+            )
         case .handoff:
             height = AgentHandoffCellView.requiredHeight(typography: typography)
-        case let .notice(_, text, _):
-            height = AgentNoticeCellView.requiredHeight(text: text, width: width, typography: typography)
+        case let .notice(_, text, _, indentLevel):
+            height = AgentNoticeCellView.requiredHeight(
+                text: text,
+                width: width,
+                typography: typography,
+                indentLevel: indentLevel
+            )
         case let .turnStatus(_, status, usage):
             height = AgentNoticeCellView.requiredHeight(text: Self.statusLine(status: status, usage: usage), width: width, typography: typography)
         }
@@ -501,58 +700,81 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.configure(text: text, imagePaths: imagePaths, typography: typography)
             return cell
 
-        case let .markdownProse(_, source, isFinal):
+        case let .turnWorkHeader(id, title, isExpanded):
+            let cell = (tableView.makeView(withIdentifier: AgentTurnWorkHeaderCellView.reuseID, owner: self) as? AgentTurnWorkHeaderCellView)
+                ?? AgentTurnWorkHeaderCellView()
+            cell.identifier = AgentTurnWorkHeaderCellView.reuseID
+            cell.onFocusClick = onFocusRequest
+            cell.onReturnFocusToComposer = onReturnFocusToComposer
+            cell.onToggle = { [weak self] in self?.toggleExpanded(rowID: id) }
+            cell.configure(title: title, isExpanded: isExpanded, typography: typography)
+            return cell
+
+        case let .markdownProse(_, source, isFinal, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentMarkdownCellView.reuseID, owner: self) as? AgentMarkdownCellView)
                 ?? AgentMarkdownCellView()
             cell.identifier = AgentMarkdownCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
-            cell.configure(source: source, isFinal: isFinal, typography: typography)
+            cell.configure(source: source, isFinal: isFinal, typography: typography, indentLevel: indentLevel)
             return cell
 
-        case let .markdownTable(_, source, isFinal):
+        case let .markdownTable(_, source, isFinal, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentMarkdownTableCellView.reuseID, owner: self) as? AgentMarkdownTableCellView)
                 ?? AgentMarkdownTableCellView()
             cell.identifier = AgentMarkdownTableCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
-            cell.configure(source: source, isFinal: isFinal, typography: typography)
+            cell.configure(source: source, isFinal: isFinal, typography: typography, indentLevel: indentLevel)
             return cell
 
-        case let .codeBlock(_, language, code, _):
+        case let .codeBlock(_, language, code, _, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentCodeBlockCellView.reuseID, owner: self) as? AgentCodeBlockCellView)
                 ?? AgentCodeBlockCellView()
             cell.identifier = AgentCodeBlockCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
-            cell.configure(language: language, code: code, typography: typography)
+            cell.configure(language: language, code: code, typography: typography, indentLevel: indentLevel)
             return cell
 
-        case let .thinking(id, text, isStreaming, isExpanded):
+        case let .thinking(id, text, isStreaming, durationSeconds, isExpanded, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentThinkingCellView.reuseID, owner: self) as? AgentThinkingCellView)
                 ?? AgentThinkingCellView()
             cell.identifier = AgentThinkingCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
             cell.onToggle = { [weak self] in self?.toggleExpanded(rowID: id) }
-            cell.configure(text: text, isStreaming: isStreaming, isExpanded: isExpanded, typography: typography)
+            cell.configure(
+                text: text,
+                isStreaming: isStreaming,
+                durationSeconds: durationSeconds,
+                isExpanded: isExpanded,
+                typography: typography,
+                indentLevel: indentLevel
+            )
             return cell
 
-        case let .activityGroup(id, calls, approvedToolCallIDs, isTurnActive, isExpanded, expandedCallIDs):
+        case let .activityGroup(id, titleOverride, steps, approvedToolCallIDs, isTurnActive, isDefaultExpanded, isExpanded, expandedStepIDs, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentActivityGroupCellView.reuseID, owner: self) as? AgentActivityGroupCellView)
                 ?? AgentActivityGroupCellView()
             cell.identifier = AgentActivityGroupCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
-            cell.onToggleGroup = { [weak self] in self?.toggleGroupExpanded(groupID: id) }
-            cell.onToggleCall = { [weak self] callID in self?.toggleToolCallInGroup(groupID: id, callID: callID) }
+            cell.onToggleGroup = { [weak self] in
+                self?.toggleGroupExpanded(groupID: id, isDefaultExpanded: isDefaultExpanded)
+            }
+            cell.onToggleStep = { [weak self] stepID in
+                self?.toggleStepInGroup(groupID: id, stepID: stepID)
+            }
             cell.configure(
                 groupID: id,
-                calls: calls,
+                titleOverride: titleOverride,
+                steps: steps,
                 approvedToolCallIDs: approvedToolCallIDs,
                 isTurnActive: isTurnActive,
                 isGroupExpanded: isExpanded,
-                expandedCallIDs: expandedCallIDs,
+                expandedStepIDs: expandedStepIDs,
+                indentLevel: indentLevel,
                 typography: typography
             )
             return cell
@@ -567,22 +789,22 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.configure(call: call, isExpanded: isExpanded, typography: typography)
             return cell
 
-        case let .approval(_, request, resolution):
+        case let .approval(_, request, resolution, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentApprovalCellView.reuseID, owner: self) as? AgentApprovalCellView)
                 ?? AgentApprovalCellView()
             cell.identifier = AgentApprovalCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onDecision = onApprovalDecision
-            cell.configure(request: request, resolution: resolution, typography: typography)
+            cell.configure(request: request, resolution: resolution, typography: typography, indentLevel: indentLevel)
             return cell
 
-        case let .plan(_, entries):
+        case let .plan(_, entries, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentPlanCellView.reuseID, owner: self) as? AgentPlanCellView)
                 ?? AgentPlanCellView()
             cell.identifier = AgentPlanCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
-            cell.configure(entries: entries, typography: typography)
+            cell.configure(entries: entries, typography: typography, indentLevel: indentLevel)
             return cell
 
         case let .handoff(_, fromProvider, toProvider):
@@ -592,11 +814,11 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.configure(fromProvider: fromProvider, toProvider: toProvider, typography: typography)
             return cell
 
-        case let .notice(_, text, isError):
+        case let .notice(_, text, isError, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentNoticeCellView.reuseID, owner: self) as? AgentNoticeCellView)
                 ?? AgentNoticeCellView()
             cell.identifier = AgentNoticeCellView.reuseID
-            cell.configure(text: text, isError: isError, typography: typography)
+            cell.configure(text: text, isError: isError, typography: typography, indentLevel: indentLevel)
             return cell
 
         case let .turnStatus(_, status, usage):

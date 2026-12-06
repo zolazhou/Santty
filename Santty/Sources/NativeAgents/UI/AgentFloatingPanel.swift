@@ -106,6 +106,7 @@ final class AgentFloatingPanelController: NSObject, NSWindowDelegate {
     enum Placement {
         case centeredInWindow(NSWindow)
         case aboveView(NSView, alignment: HorizontalAlignment = .leading)
+        case belowView(NSView, alignment: HorizontalAlignment = .leading)
     }
 
     private let panel: AgentFloatingPanel
@@ -146,7 +147,7 @@ final class AgentFloatingPanelController: NSObject, NSWindowDelegate {
         switch placement {
         case let .centeredInWindow(win):
             parentWindow = win
-        case let .aboveView(view, _):
+        case let .aboveView(view, _), let .belowView(view, _):
             parentWindow = view.window
         }
 
@@ -286,15 +287,7 @@ final class AgentFloatingPanelController: NSObject, NSWindowDelegate {
             if let window = view.window {
                 let rectInWindow = view.convert(view.bounds, to: nil)
                 let anchorScreen = window.convertToScreen(rectInWindow)
-                let x: CGFloat
-                switch alignment {
-                case .leading:
-                    x = anchorScreen.minX
-                case .center:
-                    x = anchorScreen.midX - size.width / 2
-                case .trailing:
-                    x = anchorScreen.maxX - size.width
-                }
+                let x = alignedX(for: anchorScreen, width: size.width, alignment: alignment)
                 let aboveY = anchorScreen.maxY + 8
                 if aboveY + size.height <= screenFrame.maxY - 8 {
                     rawFrame = NSRect(x: x, y: aboveY, width: size.width, height: size.height)
@@ -309,9 +302,40 @@ final class AgentFloatingPanelController: NSObject, NSWindowDelegate {
                     height: size.height
                 )
             }
+
+        case let .belowView(view, alignment):
+            if let window = view.window {
+                let rectInWindow = view.convert(view.bounds, to: nil)
+                let anchorScreen = window.convertToScreen(rectInWindow)
+                let x = alignedX(for: anchorScreen, width: size.width, alignment: alignment)
+                let belowY = anchorScreen.minY - size.height - 8
+                if belowY >= screenFrame.minY + 8 {
+                    rawFrame = NSRect(x: x, y: belowY, width: size.width, height: size.height)
+                } else {
+                    rawFrame = NSRect(x: x, y: anchorScreen.maxY + 8, width: size.width, height: size.height)
+                }
+            } else {
+                rawFrame = NSRect(
+                    x: screenFrame.midX - size.width / 2,
+                    y: screenFrame.midY - size.height / 2,
+                    width: size.width,
+                    height: size.height
+                )
+            }
         }
 
         panel.setFrame(Self.clampedFrame(rawFrame, within: screenFrame), display: false)
+    }
+
+    private func alignedX(for anchorScreen: NSRect, width: CGFloat, alignment: HorizontalAlignment) -> CGFloat {
+        switch alignment {
+        case .leading:
+            return anchorScreen.minX
+        case .center:
+            return anchorScreen.midX - width / 2
+        case .trailing:
+            return anchorScreen.maxX - width
+        }
     }
 
     private static func clampedFrame(_ frame: NSRect, within bounds: NSRect) -> NSRect {

@@ -260,6 +260,17 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         XCTAssertEqual(santtyLinkColor, MarkdownColorScheme.santtyDark.link)
         XCTAssertNotEqual(santtyLinkColor, AppAppearanceSettings.accentColor)
 
+        let codeRange = ns.range(of: "code")
+        XCTAssertNotEqual(codeRange.location, NSNotFound)
+        XCTAssertEqual(
+            santtyRendered.attribute(.foregroundColor, at: codeRange.location, effectiveRange: nil) as? NSColor,
+            MarkdownColorScheme.santtyDark.inlineCodeText
+        )
+        XCTAssertNil(
+            santtyRendered.attribute(.backgroundColor, at: codeRange.location, effectiveRange: nil),
+            "Inline code should render without a background color box"
+        )
+
         let textView = SelectableDisplayTextView()
         let tvLinkColor = textView.linkTextAttributes?[.foregroundColor] as? NSColor
         XCTAssertEqual(tvLinkColor, MarkdownColorScheme.santtyDark.link)
@@ -393,7 +404,7 @@ final class NativeAgentsPhase2Tests: XCTestCase {
 
         let flattened = AgentTimelineRow.flatten(turns: controller.state.turns, expandedRowIDs: [])
         XCTAssertTrue(flattened.contains {
-            if case let .codeBlock(_, lang, code, _) = $0 {
+            if case let .codeBlock(_, lang, code, _, _) = $0 {
                 return lang == "swift" && code.contains("let x = 1")
             }
             return false

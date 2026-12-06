@@ -682,54 +682,24 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else {
             return AgentSessionsPalettePage.emptyPlaceholder()
         }
-        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: pane.providerID)
-        let providerName = descriptor?.displayName ?? pane.providerID.rawValue
-        return AgentComposerCommandsPalettePage.makePage(
-            providerName: providerName,
-            isBusy: pane.state.isBusy,
-            availableCommands: pane.state.availableCommands,
-            makeSessionsPage: { [weak self] in
-                self?.makeAgentSessionsPalettePage(forPaneID: paneID)
-                    ?? AgentSessionsPalettePage.emptyPlaceholder()
-            },
-            onOpenAgentPicker: { [weak pane] in pane?.openAgentPicker() },
-            onOpenModelPicker: { [weak pane] in pane?.openModelPicker() },
-            onOpenPermissionPicker: { [weak pane] in pane?.openPermissionPicker() },
-            onNewSession: { [weak pane] in pane?.startNewSession() },
-            onStopTurn: { [weak pane] in pane?.cancelActiveTurn() },
-            onInsertSlashCommand: { [weak pane] text in
-                pane?.insertSlashCommandFromPalette(text)
-            }
-        )
+        return pane.makeCommandsPalettePage()
     }
 
     func openComposerCommandsPalette(forPaneID paneID: PaneID, initialQuery: String = "") {
         guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else { return }
-        let presentation = pane.composerPalettePresentation
-        let page = makeComposerCommandsPalettePage(forPaneID: paneID)
-        onShowCommandPalettePage?(page, presentation, initialQuery)
+        pane.openComposerCommandsPalette(initialQuery: initialQuery)
     }
 
     func makeComposerSkillsPalettePage(forPaneID paneID: PaneID) -> CommandPalettePage {
         guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else {
             return AgentSessionsPalettePage.emptyPlaceholder()
         }
-        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: pane.providerID)
-        let providerName = descriptor?.displayName ?? pane.providerID.rawValue
-        return AgentComposerSkillsPalettePage.makePage(
-            providerName: providerName,
-            availableCommands: pane.state.availableCommands,
-            onInsertSlashCommand: { [weak pane] text in
-                pane?.insertSlashCommandFromPalette(text)
-            }
-        )
+        return pane.makeSkillsPalettePage()
     }
 
     func openComposerSkillsPalette(forPaneID paneID: PaneID, initialQuery: String = "") {
         guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else { return }
-        let presentation = pane.composerPalettePresentation
-        let page = makeComposerSkillsPalettePage(forPaneID: paneID)
-        onShowCommandPalettePage?(page, presentation, initialQuery)
+        pane.openComposerSkillsPalette(initialQuery: initialQuery)
     }
 
     func openAgentSession(summary: AgentThreadSummary, preferredPaneID: PaneID? = nil) {
@@ -1336,14 +1306,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             guard let self, let pane else { return }
             self.handleNativeAgentTransition(paneID: paneID, title: pane.name ?? pane.displayTitle, transition: transition)
         }
-        pane.onOpenSessionsPalette = { [weak self] paneID, presentation in
-            self?.openAgentSessionsPalette(forPaneID: paneID, presentation: presentation)
-        }
-        pane.onOpenComposerCommandsPalette = { [weak self] paneID, initialQuery in
-            self?.openComposerCommandsPalette(forPaneID: paneID, initialQuery: initialQuery)
-        }
-        pane.onOpenComposerSkillsPalette = { [weak self] paneID, initialQuery in
-            self?.openComposerSkillsPalette(forPaneID: paneID, initialQuery: initialQuery)
+        pane.makeSessionsPalettePage = { [weak self] paneID in
+            self?.makeAgentSessionsPalettePage(forPaneID: paneID)
+                ?? AgentSessionsPalettePage.emptyPlaceholder()
         }
         return pane
     }
