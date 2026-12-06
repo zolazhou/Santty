@@ -13,6 +13,7 @@ final class AgentProviderPickerPopoverController: NSObject {
         title: String = "New Agent Chat",
         activeProviderID: NativeAgentProviderID? = nil,
         previousFirstResponder: NSResponder?,
+        restoreFocusOnSelect: Bool = false,
         onSelect: @escaping (NativeAgentProviderID) -> Void,
         onClose: @escaping () -> Void = {}
     ) {
@@ -35,7 +36,7 @@ final class AgentProviderPickerPopoverController: NSObject {
         self.panelController = controller
 
         pickerView.onSelect = { [weak self] providerID in
-            self?.panelController?.close(restoreFocus: false)
+            self?.panelController?.close(restoreFocus: restoreFocusOnSelect)
             onSelect(providerID)
         }
         pickerView.onCancel = { [weak self] in

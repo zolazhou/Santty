@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import Santty
@@ -169,6 +170,17 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         )
         XCTAssertNil(AgentComposerTrigger.detect(in: "open /tmp/file", cursorUTF16Location: 14))
         XCTAssertNil(AgentComposerTrigger.detect(in: "/model arg", cursorUTF16Location: 10))
+
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "$", cursorUTF16Location: 1),
+            .skillCommand(tokenRange: NSRange(location: 0, length: 1), query: "")
+        )
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "$cav", cursorUTF16Location: 4),
+            .skillCommand(tokenRange: NSRange(location: 0, length: 4), query: "cav")
+        )
+        XCTAssertNil(AgentComposerTrigger.detect(in: "echo $HOME", cursorUTF16Location: 10))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "$caveman arg", cursorUTF16Location: 12))
     }
 
     func testWorkspaceFileIndexSkipsIgnoredDirectoriesAndRanksMatches() async throws {
@@ -190,5 +202,187 @@ final class NativeAgentsPhase4Tests: XCTestCase {
 
         let filtered = await index.search(in: root.path, query: "composer")
         XCTAssertEqual(filtered, ["Sources/AgentComposerView.swift"])
+    }
+
+    // MARK: - Default Agent Selection, Command Palette Icon & Composer File Drop
+
+    @MainActor
+    func testLastUsedProviderDefaultsToFirstAndPersistsSelection() {
+        let suiteName = "Santty.LastUsedProviderTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-last-used-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let store = NativeAgentSettingsStore(defaults: defaults, installer: ManagedAdapterInstaller(baseDirectory: tempDir))
+
+        // No last-used record -> uses the first available descriptor.
+        XCTAssertNil(store.lastUsedProviderID)
+        XCTAssertEqual(store.resolvedDefaultProviderID(), store.allAvailableDescriptors().first?.id)
+
+        // Recording a provider persists and is returned as default.
+        store.recordLastUsedProvider(.codex)
+        XCTAssertEqual(store.lastUsedProviderID, .codex)
+        XCTAssertEqual(store.resolvedDefaultProviderID(), .codex)
+
+        let reloaded = NativeAgentSettingsStore(defaults: defaults, installer: ManagedAdapterInstaller(baseDirectory: tempDir))
+        XCTAssertEqual(reloaded.lastUsedProviderID, .codex)
+        XCTAssertEqual(reloaded.resolvedDefaultProviderID(), .codex)
+
+        // If a recorded custom provider is removed, falls back to first available descriptor.
+        let custom = CustomACPAgentConfig(id: "temp-custom-agent", name: "Temp", executablePath: "/bin/echo", arguments: [])
+        store.addCustomAgent(custom)
+        store.recordLastUsedProvider(NativeAgentProviderID(rawValue: "temp-custom-agent"))
+        XCTAssertEqual(store.resolvedDefaultProviderID(), NativeAgentProviderID(rawValue: "temp-custom-agent"))
+
+        store.removeCustomAgent(id: "temp-custom-agent")
+        XCTAssertEqual(store.resolvedDefaultProviderID(), store.allAvailableDescriptors().first?.id)
+    }
+
+    @MainActor
+    func testNewAgentChatCommandUsesGenericIconAndCreatesPaneDirectlyWithLastUsedProvider() {
+        let suiteName = "Santty.WorkspaceNewAgentPaneTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-vc-agent-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let store = NativeAgentSettingsStore(defaults: defaults, installer: ManagedAdapterInstaller(baseDirectory: tempDir))
+
+        let controller = WorkspaceViewController()
+        controller.nativeAgentSettingsStore = store
+        controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        controller.debugLoadForTesting()
+
+        // Command Palette entry uses a generic SF symbol instead of Antigravity brand icon.
+        let command = controller.commandPaletteCommands.first { $0.id == "pane.agentSession.new" }
+        XCTAssertNotNil(command)
+        XCTAssertNil(command?.brandIcon)
+        XCTAssertEqual(command?.symbol, "bubble.left.and.text.bubble.right")
+
+        // Without last-used record, creates pane directly using the first available agent.
+        controller.newAgentSessionPane(nil)
+        let firstCreated = controller.debugFocusedAgentSessionPaneController
+        XCTAssertNotNil(firstCreated)
+        XCTAssertEqual(firstCreated?.providerID, store.allAvailableDescriptors().first?.id)
+
+        // With a recorded last-used provider, creates pane directly using that provider.
+        store.recordLastUsedProvider(.codex)
+        controller.newAgentSessionPane(nil)
+        let secondCreated = controller.debugFocusedAgentSessionPaneController
+        XCTAssertNotNil(secondCreated)
+        XCTAssertEqual(secondCreated?.providerID, .codex)
+    }
+
+    @MainActor
+    func testComposerRemovesAddButtonHighlightsOnFileDragAndDisplaysDroppedFilesAtTop() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+        composer.layoutSubtreeIfNeeded()
+
+        // Verify the bottom-left '+' New Session button was removed.
+        func collectButtons(in view: NSView) -> [NSButton] {
+            var result: [NSButton] = []
+            if let button = view as? NSButton { result.append(button) }
+            for sub in view.subviews { result.append(contentsOf: collectButtons(in: sub)) }
+            return result
+        }
+        let buttons = collectButtons(in: composer)
+        XCTAssertFalse(buttons.contains { $0.toolTip?.contains("New Session") == true })
+
+        let baseHeight = composer.preferredHeight(forWidth: 640)
+        XCTAssertFalse(composer.isDropHighlighted)
+        XCTAssertTrue(composer.attachments.isEmpty)
+
+        // Create temporary test files (one PNG image, one Swift file).
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-drop-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let imageURL = root.appendingPathComponent("preview.png")
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        try XCTUnwrap(Data(base64Encoded: pngBase64)).write(to: imageURL)
+
+        let codeURL = root.appendingPathComponent("Example.swift")
+        try Data("let x = 1\n".utf8).write(to: codeURL)
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("santty-drop-test-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.writeObjects([imageURL as NSURL, codeURL as NSURL])
+
+        final class MockDraggingInfo: NSObject, NSDraggingInfo {
+            let pasteboard: NSPasteboard
+            init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard }
+            var draggingDestinationWindow: NSWindow? { nil }
+            var draggingSourceOperationMask: NSDragOperation { .copy }
+            var draggingLocation: NSPoint { .zero }
+            var draggedImageLocation: NSPoint { .zero }
+            var draggedImage: NSImage? { nil }
+            var draggingPasteboard: NSPasteboard { pasteboard }
+            var draggingSource: Any? { nil }
+            var draggingSequenceNumber: Int { 0 }
+            func slideDraggedImage(to screenPoint: NSPoint) {}
+            var draggingFormation: NSDraggingFormation { get { .default } set {} }
+            var animatesToDestination: Bool { get { false } set {} }
+            var numberOfValidItemsForDrop: Int { get { 2 } set {} }
+            func enumerateDraggingItems(
+                options enumOpts: NSDraggingItemEnumerationOptions,
+                for view: NSView?,
+                classes classArray: [AnyClass],
+                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+            ) {}
+            var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+            func resetSpringLoading() {}
+        }
+
+        let dragInfo = MockDraggingInfo(pasteboard: pasteboard)
+
+        // Drag entering textView highlights composer; exiting clears highlight.
+        XCTAssertEqual(composer.textView.draggingEntered(dragInfo), .copy)
+        XCTAssertTrue(composer.isDropHighlighted)
+        composer.textView.draggingExited(dragInfo)
+        XCTAssertFalse(composer.isDropHighlighted)
+
+        // Drag entering inner card (input + model/permission footer) highlights only inner card;
+        // dropping clears highlight and attaches files.
+        XCTAssertEqual(composer.completionAnchorView.draggingEntered(dragInfo), .copy)
+        XCTAssertTrue(composer.isDropHighlighted)
+        XCTAssertEqual(composer.outerCardAnchorView.layer?.borderWidth, 1)
+        XCTAssertEqual(composer.completionAnchorView.layer?.borderWidth, 1.5)
+        XCTAssertTrue(composer.completionAnchorView.performDragOperation(dragInfo))
+        XCTAssertFalse(composer.isDropHighlighted)
+        XCTAssertEqual(composer.completionAnchorView.layer?.borderWidth, 1)
+        XCTAssertEqual(composer.attachments.count, 2)
+        XCTAssertTrue(composer.attachments[0].isImage)
+        XCTAssertFalse(composer.attachments[1].isImage)
+
+        // Dropping duplicates does not duplicate entries.
+        XCTAssertTrue(composer.addAttachments(urls: [imageURL]))
+        XCTAssertEqual(composer.attachments.count, 2)
+
+        // Top attachment strip increases preferred height.
+        let withAttachmentsHeight = composer.preferredHeight(forWidth: 640)
+        XCTAssertGreaterThan(withAttachmentsHeight, baseHeight)
+
+        // Prompt composition formats relative paths and preserves accompanying text.
+        let composed = AgentSessionPaneController.composeUserPromptText(
+            trimmedText: "Please inspect these",
+            attachments: composer.attachments,
+            workingDirectory: root.path
+        )
+        XCTAssertEqual(composed, "@preview.png @Example.swift\nPlease inspect these")
+
+        // Removing an attachment updates state; submitting clears remaining attachments.
+        composer.removeAttachment(id: composer.attachments[1].id)
+        XCTAssertEqual(composer.attachments.count, 1)
+
+        var sentPayload: (String, [AgentPromptAttachment])?
+        composer.onSend = { text, attachments in
+            sentPayload = (text, attachments)
+        }
+        composer.textView.onSubmit?()
+        XCTAssertEqual(sentPayload?.0, "")
+        XCTAssertEqual(sentPayload?.1.map(\.url), [imageURL.standardizedFileURL])
+        XCTAssertTrue(composer.attachments.isEmpty)
+        XCTAssertEqual(composer.preferredHeight(forWidth: 640), baseHeight)
     }
 }

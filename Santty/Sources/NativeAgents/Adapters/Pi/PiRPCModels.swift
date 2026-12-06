@@ -65,6 +65,28 @@ enum PiRPCProtocol {
         return entries
     }
 
+    static func parseAvailableCommands(_ data: AgentJSONValue?) -> [AgentSlashCommand] {
+        let rawList = data?["commands"]?.arrayValue ?? data?.arrayValue ?? []
+        var commands: [AgentSlashCommand] = []
+        var seen = Set<String>()
+        for item in rawList {
+            guard let name = item["name"]?.stringValue, !name.isEmpty else { continue }
+            let normalized = name.lowercased()
+            guard seen.insert(normalized).inserted else { continue }
+            let source = item["source"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isSkill = source == "skill" || normalized.hasPrefix("skill:")
+            let rawToken = name.hasPrefix("/") ? String(name.dropFirst()) : name
+            commands.append(AgentSlashCommand(
+                name: name,
+                description: item["description"]?.stringValue,
+                inputHint: nil,
+                kind: isSkill ? .skill : .command,
+                insertionText: "/\(rawToken) "
+            ))
+        }
+        return commands
+    }
+
     static func toolKind(for toolName: String) -> AgentToolCallKind {
         switch toolName.lowercased() {
         case "read", "read_file", "view": .read

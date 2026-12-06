@@ -174,11 +174,12 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private var workspaceEntries: [WorkspaceEntry] = []
     private var closingHerdrPaneIDs: Set<PaneID> = []
     var herdrCoreClient = HerdrCoreClient.shared
+    var nativeAgentSettingsStore = NativeAgentSettingsStore.shared
+    var nativeAgentAdapterFactoryForTesting: AgentSessionPaneController.AdapterFactory?
     private var agentObserver: NSObjectProtocol?
     private var agentPopover: AgentManagerPopoverController?
     var onShowCommandPalettePage: ((CommandPalettePage, CommandPalettePresentation, String) -> Void)?
 
-    private var agentProviderPickerPopover: AgentProviderPickerPopoverController?
     private var agentNavigationTask: Task<Void, Never>?
 
     private struct LocalWorkspaceState {
@@ -628,31 +629,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
         let cwd = resolvedWorkingDirectoryForNewAgentPane()
-        presentAgentProviderPicker { [weak self] providerID in
-            guard let self, self.canCreateNativeAgentPane else { return }
-            self.splitFocusedPane(along: self.automaticSplitAxis(for: self.focusedPaneController)) {
-                self.makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd)
-            }
-        }
-    }
-
-    private func presentAgentProviderPicker(onSelect: @escaping (NativeAgentProviderID) -> Void) {
-        if agentProviderPickerPopover?.isShown == true {
-            agentProviderPickerPopover?.close()
-            return
-        }
-        let picker = AgentProviderPickerPopoverController(
-            providers: NativeAgentSettingsStore.shared.allAvailableDescriptors(),
-            previousFirstResponder: view.window?.firstResponder,
-            onSelect: onSelect,
-            onClose: { [weak self] in self?.agentProviderPickerPopover = nil }
-        )
-        agentProviderPickerPopover = picker
-        if let window = view.window {
-            picker.showCentered(in: window)
-        } else {
-            let anchor = focusedPaneController?.hostView ?? view
-            picker.show(relativeTo: anchor)
+        let providerID = nativeAgentSettingsStore.resolvedDefaultProviderID()
+        splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) {
+            self.makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd)
         }
     }
 
@@ -731,7 +710,30 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         onShowCommandPalettePage?(page, presentation, initialQuery)
     }
 
+    func makeComposerSkillsPalettePage(forPaneID paneID: PaneID) -> CommandPalettePage {
+        guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else {
+            return AgentSessionsPalettePage.emptyPlaceholder()
+        }
+        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: pane.providerID)
+        let providerName = descriptor?.displayName ?? pane.providerID.rawValue
+        return AgentComposerSkillsPalettePage.makePage(
+            providerName: providerName,
+            availableCommands: pane.state.availableCommands,
+            onInsertSlashCommand: { [weak pane] text in
+                pane?.insertSlashCommandFromPalette(text)
+            }
+        )
+    }
+
+    func openComposerSkillsPalette(forPaneID paneID: PaneID, initialQuery: String = "") {
+        guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else { return }
+        let presentation = pane.composerPalettePresentation
+        let page = makeComposerSkillsPalettePage(forPaneID: paneID)
+        onShowCommandPalettePage?(page, presentation, initialQuery)
+    }
+
     func openAgentSession(summary: AgentThreadSummary, preferredPaneID: PaneID? = nil) {
+        nativeAgentSettingsStore.recordLastUsedProvider(summary.activeProviderID)
         // 1. If the session is already open in a pane in the active workspace/sidebar, focus it.
         for tab in [selectedTabState, sidebar.tab].compactMap({ $0 }) {
             for case let pane as AgentSessionPaneController in tab.paneControllers.values {
@@ -975,6 +977,37 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
     func handleScrollModeKeyEvent(_ event: NSEvent) -> Bool {
         focusedTerminalPaneController?.handleScrollModeKeyEvent(event) ?? false
+    }
+
+    /// Fallback shortcut for Agent Chat Panes: pressing plain `i` when focus is outside
+    /// any editable text input immediately restores focus to the Composer text view.
+    func handleAgentPaneFocusFallbackKeyEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              let window = view.window,
+              window.attachedSheet == nil,
+              !hasActiveFloatingAgentPicker,
+              let agentPane = focusedPaneController as? AgentSessionPaneController,
+              !agentPane.hostView.isHiddenOrHasHiddenAncestor
+        else {
+            return false
+        }
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+        guard mods.isEmpty, event.charactersIgnoringModifiers == "i" else {
+            return false
+        }
+        if let textView = window.firstResponder as? NSTextView, textView.isEditable {
+            return false
+        }
+        if let textField = window.firstResponder as? NSTextField, textField.isEditable {
+            return false
+        }
+        if let displayText = window.firstResponder as? SelectableDisplayTextView {
+            displayText.setSelectedRange(NSRange(location: 0, length: 0))
+        }
+        agentPane.focusComposerInput(forceReactivate: true)
+        return true
     }
 
     @objc func focusNextPane(_: Any?) {
@@ -1283,7 +1316,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             modelID: modelID,
             reasoningEffort: reasoningEffort,
             permissionMode: permissionMode,
-            adapterFactory: adapterFactory
+            adapterFactory: nativeAgentAdapterFactoryForTesting ?? adapterFactory
         )
         pane.updateAppearance()
         pane.onFocusRequest = { [weak self] paneID in
@@ -1296,6 +1329,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         pane.onStatePersistChange = { [weak self] _ in
             self?.scheduleWorkspaceSave()
         }
+        pane.onProviderUsed = { [weak self] providerID in
+            self?.nativeAgentSettingsStore.recordLastUsedProvider(providerID)
+        }
         pane.onNotableTransition = { [weak self, weak pane] paneID, transition in
             guard let self, let pane else { return }
             self.handleNativeAgentTransition(paneID: paneID, title: pane.name ?? pane.displayTitle, transition: transition)
@@ -1305,6 +1341,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
         pane.onOpenComposerCommandsPalette = { [weak self] paneID, initialQuery in
             self?.openComposerCommandsPalette(forPaneID: paneID, initialQuery: initialQuery)
+        }
+        pane.onOpenComposerSkillsPalette = { [weak self] paneID, initialQuery in
+            self?.openComposerSkillsPalette(forPaneID: paneID, initialQuery: initialQuery)
         }
         return pane
     }
@@ -3224,7 +3263,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 title: "New Agent Chat Pane",
                 shortcut: nil,
                 isEnabled: canCreateNativeAgentPane,
-                brandIcon: .antigravity,
+                symbol: "bubble.left.and.text.bubble.right",
                 perform: { [weak self] in self?.newAgentSessionPane(nil) }
             ),
             AppCommand(
@@ -3510,26 +3549,58 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     }
 
     func restoreFocusAfterCommandPalette() {
-        guard !hasActiveFloatingAgentPicker else { return }
-        if let window = view.window, window.isVisible {
-            window.makeKeyAndOrderFront(nil)
-        }
+        guard !hasActiveFloatingAgentPicker,
+              let window = view.window,
+              window.isVisible,
+              window.attachedSheet == nil,
+              NSApp.modalWindow == nil
+        else { return }
+        window.makeKeyAndOrderFront(nil)
         applyFocusedPaneResponder(forceReactivate: true)
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.hasActiveFloatingAgentPicker else { return }
-            if let window = self.view.window, window.isVisible, window.isKeyWindow {
-                self.applyFocusedPaneResponder(forceReactivate: true)
-            }
+            guard let self, !self.hasActiveFloatingAgentPicker,
+                  let window = self.view.window,
+                  window.isVisible,
+                  window.isKeyWindow,
+                  window.attachedSheet == nil,
+                  NSApp.modalWindow == nil
+            else { return }
+            self.applyFocusedPaneResponder(forceReactivate: true)
         }
     }
 
     private var hasActiveFloatingAgentPicker: Bool {
-        if agentProviderPickerPopover?.isShown == true { return true }
         if let agentPane = focusedPaneController as? AgentSessionPaneController,
            agentPane.hasPresentedFloatingPicker {
             return true
         }
         return false
+    }
+
+    private func restoreAgentPaneFocusIfNeeded() {
+        guard !cliPreservingResponder, hasAppeared, !hasActiveFloatingAgentPicker,
+              let window = view.window, window.isKeyWindow, window.attachedSheet == nil,
+              let agentPane = focusedPaneController as? AgentSessionPaneController,
+              !agentPane.hostView.isHiddenOrHasHiddenAncestor
+        else { return }
+
+        let target = agentPane.focusTargetView
+        if let textView = window.firstResponder as? NSTextView {
+            if textView === target {
+                if textView.inputContext !== NSTextInputContext.current {
+                    applyFocusedPaneResponder(forceReactivate: true)
+                }
+                return
+            }
+            if textView.isEditable { return }
+            if textView is SelectableDisplayTextView, textView.selectedRange().length > 0 {
+                return
+            }
+        }
+        if let textField = window.firstResponder as? NSTextField, textField.isEditable {
+            return
+        }
+        applyFocusedPaneResponder(forceReactivate: true)
     }
 
     @discardableResult
@@ -3644,7 +3715,10 @@ extension WorkspaceViewController {
             }
         for name in [NSWindow.didBecomeKeyNotification, NSApplication.didBecomeActiveNotification] {
             paneNameFocusObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateAgentPresentation() }
+                MainActor.assumeIsolated {
+                    self?.updateAgentPresentation()
+                    self?.restoreAgentPaneFocusIfNeeded()
+                }
             })
         }
     }
@@ -3835,6 +3909,9 @@ extension WorkspaceViewController {
     }
     var debugFocusedPaneIsBrowser: Bool {
         focusedPaneController is BrowserPaneController
+    }
+    var debugFocusedAgentSessionPaneController: AgentSessionPaneController? {
+        focusedPaneController as? AgentSessionPaneController
     }
     var debugFocusedPaneIsInScrollMode: Bool {
         focusedTerminalPaneController?.isScrollModeActive == true
@@ -4778,10 +4855,8 @@ extension WorkspaceViewController {
 
     @objc func addSidebarAgentSession(_: Any?) {
         let cwd = resolvedWorkingDirectoryForNewAgentPane()
-        presentAgentProviderPicker { [weak self] providerID in
-            guard let self else { return }
-            self.addSidebarPane(self.makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd))
-        }
+        let providerID = nativeAgentSettingsStore.resolvedDefaultProviderID()
+        addSidebarPane(makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd))
     }
 
     private func makeWorkspacesPaneController(id: PaneID = UUID()) -> SidebarListPaneController {

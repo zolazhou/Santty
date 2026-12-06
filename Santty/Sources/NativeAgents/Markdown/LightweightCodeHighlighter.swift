@@ -3,22 +3,6 @@ import Foundation
 
 /// Zero-dependency fast syntax highlighter for dark-mode code blocks and diffs.
 enum LightweightCodeHighlighter {
-    struct Palette: Sendable {
-        let base = NSColor.white.withAlphaComponent(0.90)
-        let keyword = NSColor(srgbRed: 0.78, green: 0.57, blue: 0.96, alpha: 1.0)
-        let string = NSColor(srgbRed: 0.62, green: 0.85, blue: 0.56, alpha: 1.0)
-        let comment = NSColor.white.withAlphaComponent(0.42)
-        let number = NSColor(srgbRed: 0.94, green: 0.73, blue: 0.45, alpha: 1.0)
-        let typeOrKey = NSColor(srgbRed: 0.47, green: 0.78, blue: 0.97, alpha: 1.0)
-        let diffAddedText = NSColor(srgbRed: 0.58, green: 0.92, blue: 0.64, alpha: 1.0)
-        let diffAddedBG = NSColor(srgbRed: 0.15, green: 0.42, blue: 0.22, alpha: 0.30)
-        let diffRemovedText = NSColor(srgbRed: 0.98, green: 0.56, blue: 0.56, alpha: 1.0)
-        let diffRemovedBG = NSColor(srgbRed: 0.52, green: 0.16, blue: 0.16, alpha: 0.30)
-        let diffHunkText = NSColor(srgbRed: 0.54, green: 0.82, blue: 0.98, alpha: 1.0)
-    }
-
-    private static let palette = Palette()
-
     private static let swiftKeywords: Set<String> = [
         "actor", "as", "async", "await", "break", "case", "catch", "class", "continue",
         "default", "defer", "deinit", "do", "else", "enum", "extension", "false", "fileprivate",
@@ -63,20 +47,25 @@ enum LightweightCodeHighlighter {
         "if", "in", "local", "return", "then", "until", "while",
     ]
 
-    static func highlight(_ code: String, language: String?, fontSize: CGFloat = 12) -> NSAttributedString {
+    static func highlight(
+        _ code: String,
+        language: String?,
+        fontSize: CGFloat = 12,
+        scheme: MarkdownColorScheme = .santtyDark
+    ) -> NSAttributedString {
         let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3
+        paragraph.lineSpacing = max(2, (3 * (fontSize / 12.0)).rounded())
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: palette.base,
+            .foregroundColor: scheme.codeBase,
             .paragraphStyle: paragraph,
         ]
         let attributed = NSMutableAttributedString(string: code, attributes: baseAttributes)
         let normalizedLang = language?.lowercased() ?? ""
 
         if normalizedLang == "diff" || normalizedLang == "patch" {
-            highlightDiff(in: attributed, source: code)
+            highlightDiff(in: attributed, source: code, scheme: scheme)
             return attributed
         }
 
@@ -99,7 +88,7 @@ enum LightweightCodeHighlighter {
             if usesSlashComment, ch == 47, i + 1 < length, charAt(i + 1) == 47 {
                 let start = i
                 while i < length, charAt(i) != 10 { i += 1 }
-                attributed.addAttribute(.foregroundColor, value: palette.comment, range: NSRange(location: start, length: i - start))
+                attributed.addAttribute(.foregroundColor, value: scheme.codeComment, range: NSRange(location: start, length: i - start))
                 continue
             }
 
@@ -109,7 +98,7 @@ enum LightweightCodeHighlighter {
                 i += 2
                 while i + 1 < length, !(charAt(i) == 42 && charAt(i + 1) == 47) { i += 1 }
                 i = min(length, i + 2)
-                attributed.addAttribute(.foregroundColor, value: palette.comment, range: NSRange(location: start, length: i - start))
+                attributed.addAttribute(.foregroundColor, value: scheme.codeComment, range: NSRange(location: start, length: i - start))
                 continue
             }
 
@@ -117,7 +106,7 @@ enum LightweightCodeHighlighter {
             if usesHashComment, ch == 35 {
                 let start = i
                 while i < length, charAt(i) != 10 { i += 1 }
-                attributed.addAttribute(.foregroundColor, value: palette.comment, range: NSRange(location: start, length: i - start))
+                attributed.addAttribute(.foregroundColor, value: scheme.codeComment, range: NSRange(location: start, length: i - start))
                 continue
             }
 
@@ -144,9 +133,9 @@ enum LightweightCodeHighlighter {
                 if normalizedLang == "json" {
                     var look = min(i, length)
                     while look < length, charAt(look) == 32 || charAt(look) == 9 { look += 1 }
-                    color = (look < length && charAt(look) == 58) ? palette.typeOrKey : palette.string
+                    color = (look < length && charAt(look) == 58) ? scheme.codeTypeOrKey : scheme.codeString
                 } else {
-                    color = palette.string
+                    color = scheme.codeString
                 }
                 attributed.addAttribute(.foregroundColor, value: color, range: range)
                 continue
@@ -162,7 +151,7 @@ enum LightweightCodeHighlighter {
                     if !isHexOrNum { break }
                     i += 1
                 }
-                attributed.addAttribute(.foregroundColor, value: palette.number, range: NSRange(location: start, length: i - start))
+                attributed.addAttribute(.foregroundColor, value: scheme.codeNumber, range: NSRange(location: start, length: i - start))
                 continue
             }
 
@@ -174,11 +163,11 @@ enum LightweightCodeHighlighter {
                 let range = NSRange(location: start, length: i - start)
                 let word = nsText.substring(with: range)
                 if keywords.contains(word) {
-                    attributed.addAttribute(.foregroundColor, value: palette.keyword, range: range)
+                    attributed.addAttribute(.foregroundColor, value: scheme.codeKeyword, range: range)
                 } else if normalizedLang == "json", word == "true" || word == "false" || word == "null" {
-                    attributed.addAttribute(.foregroundColor, value: palette.keyword, range: range)
+                    attributed.addAttribute(.foregroundColor, value: scheme.codeKeyword, range: range)
                 } else if let first = word.first, first.isUppercase, word.count > 1 {
-                    attributed.addAttribute(.foregroundColor, value: palette.typeOrKey, range: range)
+                    attributed.addAttribute(.foregroundColor, value: scheme.codeTypeOrKey, range: range)
                 }
                 continue
             }
@@ -189,7 +178,11 @@ enum LightweightCodeHighlighter {
         return attributed
     }
 
-    private static func highlightDiff(in attributed: NSMutableAttributedString, source: String) {
+    private static func highlightDiff(
+        in attributed: NSMutableAttributedString,
+        source: String,
+        scheme: MarkdownColorScheme
+    ) {
         let nsText = source as NSString
         var location = 0
         nsText.enumerateSubstrings(in: NSRange(location: 0, length: nsText.length), options: [.byLines, .substringNotRequired]) { _, lineRange, enclosingRange, _ in
@@ -197,16 +190,16 @@ enum LightweightCodeHighlighter {
             guard lineRange.length > 0 else { return }
             let prefix = nsText.substring(with: NSRange(location: location, length: min(3, lineRange.length)))
             if prefix.hasPrefix("@@") {
-                attributed.addAttribute(.foregroundColor, value: palette.diffHunkText, range: enclosingRange)
+                attributed.addAttribute(.foregroundColor, value: scheme.diffHunkText, range: enclosingRange)
             } else if prefix.hasPrefix("+") && !prefix.hasPrefix("+++") {
                 attributed.addAttributes([
-                    .foregroundColor: palette.diffAddedText,
-                    .backgroundColor: palette.diffAddedBG,
+                    .foregroundColor: scheme.diffAddedText,
+                    .backgroundColor: scheme.diffAddedBackground,
                 ], range: enclosingRange)
             } else if prefix.hasPrefix("-") && !prefix.hasPrefix("---") {
                 attributed.addAttributes([
-                    .foregroundColor: palette.diffRemovedText,
-                    .backgroundColor: palette.diffRemovedBG,
+                    .foregroundColor: scheme.diffRemovedText,
+                    .backgroundColor: scheme.diffRemovedBackground,
                 ], range: enclosingRange)
             }
         }

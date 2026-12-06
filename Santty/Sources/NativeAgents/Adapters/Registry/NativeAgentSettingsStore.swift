@@ -12,9 +12,11 @@ final class NativeAgentSettingsStore: ObservableObject {
 
     private let overridesKey = "nativeAgents.executableOverrides.v1"
     private let customAgentsKey = "nativeAgents.customACPAgents.v1"
+    private let lastUsedProviderKey = "nativeAgents.lastUsedProviderID.v1"
 
     @Published private(set) var executableOverrides: [String: String] = [:]
     @Published private(set) var customAgents: [CustomACPAgentConfig] = []
+    @Published private(set) var lastUsedProviderID: NativeAgentProviderID?
     @Published private(set) var installedManagedAdapters: [InstalledManagedAdapter] = []
     @Published private(set) var registryEntries: [ACPRegistryEntry] = []
     @Published private(set) var isLoadingRegistry = false
@@ -39,6 +41,25 @@ final class NativeAgentSettingsStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([CustomACPAgentConfig].self, from: data) {
             customAgents = decoded
         }
+        if let rawLastUsed = defaults.string(forKey: lastUsedProviderKey),
+           !rawLastUsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastUsedProviderID = NativeAgentProviderID(rawValue: rawLastUsed)
+        }
+    }
+
+    func recordLastUsedProvider(_ providerID: NativeAgentProviderID) {
+        guard !providerID.rawValue.isEmpty else { return }
+        lastUsedProviderID = providerID
+        defaults.set(providerID.rawValue, forKey: lastUsedProviderKey)
+    }
+
+    /// Returns the last used available agent, or the first available agent if none is recorded.
+    func resolvedDefaultProviderID() -> NativeAgentProviderID {
+        let descriptors = allAvailableDescriptors()
+        if let lastUsedProviderID, descriptors.contains(where: { $0.id == lastUsedProviderID }) {
+            return lastUsedProviderID
+        }
+        return descriptors.first?.id ?? .antigravity
     }
 
     func executableOverride(for providerID: NativeAgentProviderID) -> String? {

@@ -93,6 +93,13 @@ actor PiRPCAdapter: AgentProviderAdapter {
                 self.knownModels = PiRPCProtocol.parseAvailableModels(modelsData)
             }
 
+            let availableCommands: [AgentSlashCommand]
+            if let commandsData = try? await sendCommand(type: "get_commands", extra: [:], timeout: .seconds(10)) {
+                availableCommands = PiRPCProtocol.parseAvailableCommands(commandsData)
+            } else {
+                availableCommands = []
+            }
+
             let modelInfos = knownModels.map {
                 NativeAgentModelInfo(
                     id: $0.compositeID,
@@ -118,7 +125,7 @@ actor PiRPCAdapter: AgentProviderAdapter {
                 supportsModelSelection: !modelInfos.isEmpty,
                 supportsPermissionModes: false,
                 supportsSteering: true,
-                supportsSlashCommands: false
+                supportsSlashCommands: !availableCommands.isEmpty
             )
 
             let result = AgentSessionStartResult(
@@ -140,6 +147,9 @@ actor PiRPCAdapter: AgentProviderAdapter {
                 selectedModelID: result.selectedModelID,
                 selectedReasoningEffort: result.selectedReasoningEffort
             ))
+            if !availableCommands.isEmpty {
+                continuation.yield(.commandsUpdated(availableCommands))
+            }
             return result
         } catch {
             await stop()
@@ -366,11 +376,20 @@ actor PiRPCAdapter: AgentProviderAdapter {
             let callID = obj["toolCallId"]?.stringValue ?? UUID().uuidString
             let toolName = obj["toolName"]?.stringValue ?? "tool"
             let args = obj["args"]
+            let kind = PiRPCProtocol.toolKind(for: toolName)
+            let locations: [String]
+            if let path = ACPProtocol.extractFilePath(from: args) {
+                let range = ACPProtocol.extractLineRange(from: args)
+                locations = [ACPProtocol.formatLocation(path: path, startLine: range?.start, endLine: range?.end)]
+            } else {
+                locations = []
+            }
             let snapshot = AgentToolCallSnapshot(
                 id: callID,
                 title: PiRPCProtocol.summarizeToolTitle(name: toolName, args: args),
-                kind: PiRPCProtocol.toolKind(for: toolName),
+                kind: kind,
                 status: .inProgress,
+                locations: locations,
                 rawInput: args
             )
             continuation.yield(.toolCallStarted(turnID: turnID, call: snapshot))

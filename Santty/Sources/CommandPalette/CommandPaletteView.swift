@@ -817,6 +817,12 @@ private enum CommandPaletteColors {
     static let primaryText = NSColor.white.withAlphaComponent(0.94)
     static let secondaryText = NSColor.white.withAlphaComponent(0.56)
     static let placeholderText = NSColor.white.withAlphaComponent(0.42)
+    static let skillIconTint = NSColor(srgbRed: 0.80, green: 0.66, blue: 1.0, alpha: 0.96)
+    static let skillIconBackground = NSColor(srgbRed: 0.52, green: 0.34, blue: 0.94, alpha: 0.22)
+    static let skillIconBorder = NSColor(srgbRed: 0.76, green: 0.60, blue: 1.0, alpha: 0.36)
+    static let skillBadgeText = NSColor(srgbRed: 0.85, green: 0.74, blue: 1.0, alpha: 0.96)
+    static let skillBadgeBackground = NSColor(srgbRed: 0.54, green: 0.36, blue: 0.96, alpha: 0.20)
+    static let skillBadgeBorder = NSColor(srgbRed: 0.76, green: 0.60, blue: 1.0, alpha: 0.38)
 }
 
 enum CommandPaletteKeyAction: Equatable {
@@ -1010,9 +1016,13 @@ private final class CommandPaletteCellView: NSTableCellView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let categoryLabel = NSTextField(labelWithString: "")
     private let shortcutLabel = NSTextField(labelWithString: "")
+    private let badgeContainerView = NSView()
+    private let badgeLabel = NSTextField(labelWithString: "")
     private let iconContainerView = NSView()
     private let iconView = NSImageView()
     private var shortcutWidthConstraint: NSLayoutConstraint?
+    private var titleTrailingToShortcutConstraint: NSLayoutConstraint?
+    private var titleTrailingToBadgeConstraint: NSLayoutConstraint?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1023,9 +1033,7 @@ private final class CommandPaletteCellView: NSTableCellView {
         iconContainerView.translatesAutoresizingMaskIntoConstraints = false
         iconContainerView.wantsLayer = true
         iconContainerView.layer?.cornerRadius = 8
-        iconContainerView.layer?.backgroundColor = CommandPaletteColors.iconBackground.cgColor
         iconContainerView.layer?.borderWidth = 1
-        iconContainerView.layer?.borderColor = CommandPaletteColors.iconBorder.cgColor
         addSubview(iconContainerView)
 
         iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
@@ -1052,7 +1060,24 @@ private final class CommandPaletteCellView: NSTableCellView {
         shortcutLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shortcutLabel)
 
+        badgeContainerView.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainerView.wantsLayer = true
+        badgeContainerView.layer?.cornerRadius = 10
+        badgeContainerView.layer?.borderWidth = 1
+        badgeContainerView.isHidden = true
+        addSubview(badgeContainerView)
+
+        badgeLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        badgeLabel.alignment = .center
+        badgeLabel.lineBreakMode = .byClipping
+        badgeLabel.backgroundColor = .clear
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badgeContainerView.addSubview(badgeLabel)
+
         configureConstraints()
+        applyLayerColors()
     }
 
     @available(*, unavailable)
@@ -1060,26 +1085,64 @@ private final class CommandPaletteCellView: NSTableCellView {
         nil
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyLayerColors()
+    }
+
+    private func applyLayerColors() {
+        let isSkillBadge = command?.badge?.style == .skill
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            iconContainerView.layer?.backgroundColor = (
+                isSkillBadge ? CommandPaletteColors.skillIconBackground : CommandPaletteColors.iconBackground
+            ).cgColor
+            iconContainerView.layer?.borderColor = (
+                isSkillBadge ? CommandPaletteColors.skillIconBorder : CommandPaletteColors.iconBorder
+            ).cgColor
+            badgeContainerView.layer?.backgroundColor = CommandPaletteColors.skillBadgeBackground.cgColor
+            badgeContainerView.layer?.borderColor = CommandPaletteColors.skillBadgeBorder.cgColor
+        }
+    }
+
     private func updateContent() {
         titleLabel.stringValue = command?.title ?? ""
         categoryLabel.stringValue = command?.subtitle ?? command.map(Self.categoryTitle(for:)) ?? ""
-        if let shortcut = command?.shortcut {
-            shortcutLabel.stringValue = shortcut
-        } else if command?.opensSubpage != nil {
-            shortcutLabel.stringValue = "Open ›"
+
+        if let badge = command?.badge {
+            shortcutLabel.isHidden = true
+            badgeContainerView.isHidden = false
+            badgeLabel.stringValue = badge.text
+            badgeLabel.textColor = CommandPaletteColors.skillBadgeText
+            titleTrailingToShortcutConstraint?.isActive = false
+            titleTrailingToBadgeConstraint?.isActive = true
         } else {
-            shortcutLabel.stringValue =
-                (command?.isCurrent == true ? "Current · " : "") + Self.kindTitle(for: command)
+            badgeContainerView.isHidden = true
+            shortcutLabel.isHidden = false
+            if let shortcut = command?.shortcut {
+                shortcutLabel.stringValue = shortcut
+            } else if command?.opensSubpage != nil {
+                shortcutLabel.stringValue = "Open ›"
+            } else {
+                shortcutLabel.stringValue =
+                    (command?.isCurrent == true ? "Current · " : "") + Self.kindTitle(for: command)
+            }
+            shortcutWidthConstraint?.constant = command?.shortcut == nil ? 138 : 176
+            titleTrailingToBadgeConstraint?.isActive = false
+            titleTrailingToShortcutConstraint?.isActive = true
         }
+
         iconView.image =
             command.map(Self.icon(for:))
             ?? NSImage(systemSymbolName: "command", accessibilityDescription: nil)
-        iconView.contentTintColor = iconView.image?.isTemplate == true ? CommandPaletteColors.primaryText : nil
-        shortcutWidthConstraint?.constant = command?.shortcut == nil ? 138 : 176
+        let iconTint = command?.badge?.style == .skill
+            ? CommandPaletteColors.skillIconTint
+            : CommandPaletteColors.primaryText
+        iconView.contentTintColor = iconView.image?.isTemplate == true ? iconTint : nil
         alphaValue = command?.isEnabled == false ? 0.45 : 1
         titleLabel.textColor = CommandPaletteColors.primaryText
         categoryLabel.textColor = CommandPaletteColors.secondaryText
         shortcutLabel.textColor = CommandPaletteColors.secondaryText
+        applyLayerColors()
     }
 
     private static func categoryTitle(for command: AppCommand) -> String {
@@ -1127,6 +1190,18 @@ private final class CommandPaletteCellView: NSTableCellView {
         let shortcutWidthConstraint = shortcutLabel.widthAnchor.constraint(equalToConstant: 138)
         self.shortcutWidthConstraint = shortcutWidthConstraint
 
+        let titleTrailingToShortcut = titleLabel.trailingAnchor.constraint(
+            equalTo: shortcutLabel.leadingAnchor,
+            constant: -16
+        )
+        let titleTrailingToBadge = titleLabel.trailingAnchor.constraint(
+            equalTo: badgeContainerView.leadingAnchor,
+            constant: -16
+        )
+        titleTrailingToBadge.isActive = false
+        self.titleTrailingToShortcutConstraint = titleTrailingToShortcut
+        self.titleTrailingToBadgeConstraint = titleTrailingToBadge
+
         NSLayoutConstraint.activate([
             iconContainerView.leadingAnchor.constraint(equalTo: leadingAnchor),
             iconContainerView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1143,14 +1218,19 @@ private final class CommandPaletteCellView: NSTableCellView {
             shortcutLabel.heightAnchor.constraint(equalToConstant: 24),
             shortcutWidthConstraint,
 
+            badgeContainerView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
+            badgeContainerView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeContainerView.heightAnchor.constraint(equalToConstant: 20),
+
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainerView.leadingAnchor, constant: 8),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainerView.trailingAnchor, constant: -8),
+            badgeLabel.centerYAnchor.constraint(equalTo: badgeContainerView.centerYAnchor),
+
             titleLabel.leadingAnchor.constraint(
                 equalTo: iconContainerView.trailingAnchor,
                 constant: 12
             ),
-            titleLabel.trailingAnchor.constraint(
-                equalTo: shortcutLabel.leadingAnchor,
-                constant: -16
-            ),
+            titleTrailingToShortcut,
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             titleLabel.heightAnchor.constraint(equalToConstant: 18),
 

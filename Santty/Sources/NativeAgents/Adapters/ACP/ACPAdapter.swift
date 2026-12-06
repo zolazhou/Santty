@@ -13,6 +13,7 @@ actor ACPAdapter: AgentProviderAdapter {
 
     private var rpcClient: JSONRPCClient?
     private var sessionID: String?
+    private var knownSkillNames: Set<String> = []
     private var capabilities = NativeAgentCapabilities()
     private var knownModels: [NativeAgentModelInfo] = []
     private var permissionMode: NativeAgentPermissionMode = .ask
@@ -66,6 +67,10 @@ actor ACPAdapter: AgentProviderAdapter {
             throw AgentTransportError("ACP adapter has been stopped", kind: .closed)
         }
         self.permissionMode = request.permissionMode
+        let workingDirectory = request.workingDirectory
+        self.knownSkillNames = await Task.detached(priority: .utility) {
+            LocalSkillNameIndex.discoverSkillNames(workingDirectory: workingDirectory)
+        }.value
 
         let transport = try await transportFactory(request.workingDirectory)
         let client = JSONRPCClient(transport: transport)
@@ -204,17 +209,35 @@ actor ACPAdapter: AgentProviderAdapter {
         continuation.yield(.turnStarted(turnID: request.turnID))
 
         do {
+            var promptBlocks: [AgentJSONValue] = [
+                .object([
+                    "type": .string("text"),
+                    "text": .string(request.text),
+                ]),
+            ]
+            if capabilities.supportsImageInput {
+                let maxImageBytes = 10 * 1024 * 1024
+                for attachment in request.attachments where attachment.isImage {
+                    if let attrs = try? FileManager.default.attributesOfItem(atPath: attachment.url.path),
+                       let fileSize = attrs[.size] as? Int,
+                       fileSize > 0,
+                       fileSize <= maxImageBytes,
+                       let data = try? Data(contentsOf: attachment.url) {
+                        promptBlocks.append(.object([
+                            "type": .string("image"),
+                            "data": .string(data.base64EncodedString()),
+                            "mimeType": .string(attachment.mimeType ?? "image/png"),
+                        ]))
+                    }
+                }
+            }
+
             // Prompt turns can execute arbitrarily long tool loops; do not impose a short RPC timeout.
             let raw = try await client.call(
                 method: "session/prompt",
                 params: .object([
                     "sessionId": .string(sessionID),
-                    "prompt": .array([
-                        .object([
-                            "type": .string("text"),
-                            "text": .string(request.text),
-                        ]),
-                    ]),
+                    "prompt": .array(promptBlocks),
                 ]),
                 timeout: nil
             )
@@ -290,7 +313,11 @@ actor ACPAdapter: AgentProviderAdapter {
     private func handleNotification(_ notification: JSONRPCNotification) {
         switch notification.method {
         case "session/update":
-            if let event = ACPProtocol.parseSessionUpdate(notification.params, activeTurnID: activeTurnID) {
+            if let event = ACPProtocol.parseSessionUpdate(
+                notification.params,
+                activeTurnID: activeTurnID,
+                knownSkillNames: knownSkillNames
+            ) {
                 if isSuppressingReplay {
                     // Preserve command discovery during replay suppression, skip historical message/tool replay.
                     if case .commandsUpdated = event {

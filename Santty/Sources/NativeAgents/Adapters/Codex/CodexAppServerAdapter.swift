@@ -14,6 +14,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
     private var rpcClient: JSONRPCClient?
     private var threadID: String?
     private var workingDirectory: String = ""
+    private var knownSkills: [CodexAppServerProtocol.SkillEntry] = []
     private var selectedModelID: String?
     private var selectedReasoningEffort: String?
     private var permissionMode: NativeAgentPermissionMode = .ask
@@ -154,6 +155,20 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
             let resolvedThreadID = try CodexAppServerProtocol.parseThreadID(threadRaw)
             self.threadID = resolvedThreadID
 
+            let skillCommands: [AgentSlashCommand]
+            if let skillsRaw = try? await client.call(
+                method: "skills/list",
+                params: .object(["cwds": .array([.string(request.workingDirectory)])]),
+                timeout: .seconds(15)
+            ) {
+                let parsedSkills = CodexAppServerProtocol.parseSkills(skillsRaw)
+                self.knownSkills = parsedSkills
+                skillCommands = CodexAppServerProtocol.slashCommands(from: parsedSkills)
+            } else {
+                self.knownSkills = []
+                skillCommands = []
+            }
+
             let capabilities = NativeAgentCapabilities(
                 supportsResume: true,
                 supportsSessionList: true,
@@ -161,7 +176,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
                 supportsModelSelection: !models.isEmpty,
                 supportsPermissionModes: true,
                 supportsSteering: true,
-                supportsSlashCommands: false
+                supportsSlashCommands: !skillCommands.isEmpty
             )
 
             let result = AgentSessionStartResult(
@@ -183,6 +198,9 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
                 selectedModelID: result.selectedModelID,
                 selectedReasoningEffort: result.selectedReasoningEffort
             ))
+            if !skillCommands.isEmpty {
+                continuation.yield(.commandsUpdated(skillCommands))
+            }
             return result
         } catch {
             await client.close()
@@ -206,17 +224,35 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         continuation.yield(.turnStarted(turnID: request.turnID))
 
         let policy = CodexAppServerProtocol.policyFields(for: permissionMode)
+        let matchedSkill = CodexAppServerProtocol.extractLeadingSkillInvocation(
+            from: request.text,
+            skills: knownSkills
+        )
+        var inputItems: [AgentJSONValue] = [
+            .object([
+                "type": .string("text"),
+                "text": .string(matchedSkill?.rewrittenText ?? request.text),
+            ]),
+        ]
+        if let skill = matchedSkill?.skill {
+            inputItems.append(.object([
+                "type": .string("skill"),
+                "name": .string(skill.name),
+                "path": .string(skill.path),
+            ]))
+        }
+        for attachment in request.attachments where attachment.isImage {
+            inputItems.append(.object([
+                "type": .string("localImage"),
+                "path": .string(attachment.url.path),
+            ]))
+        }
         var params: [String: AgentJSONValue] = [
             "threadId": .string(threadID),
             "cwd": .string(workingDirectory),
             "approvalPolicy": .string(policy.approvalPolicy),
             "approvalsReviewer": .string("user"),
-            "input": .array([
-                .object([
-                    "type": .string("text"),
-                    "text": .string(request.text),
-                ]),
-            ]),
+            "input": .array(inputItems),
         ]
         if let selectedModelID, !selectedModelID.isEmpty {
             params["model"] = .string(selectedModelID)

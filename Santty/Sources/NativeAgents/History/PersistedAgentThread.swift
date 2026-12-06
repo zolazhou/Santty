@@ -249,6 +249,7 @@ struct PersistedAgentTurn: Codable, Sendable, Equatable {
     let providerID: NativeAgentProviderID?
     let modelID: String?
     let userText: String
+    let userImages: [String]?
     let status: PersistedTurnStatus
     let items: [PersistedTimelineItem]
     let usage: PersistedTokenUsage?
@@ -260,6 +261,7 @@ struct PersistedAgentTurn: Codable, Sendable, Equatable {
         self.providerID = turn.providerID
         self.modelID = turn.modelID
         self.userText = turn.userText
+        self.userImages = turn.userImages.isEmpty ? nil : Array(turn.userImages.prefix(16))
         self.status = PersistedTurnStatus(from: turn.status)
         self.items = turn.items.compactMap { PersistedTimelineItem(from: $0) }
         self.usage = turn.usage.map { PersistedTokenUsage(from: $0) }
@@ -273,6 +275,7 @@ struct PersistedAgentTurn: Codable, Sendable, Equatable {
             providerID: providerID ?? defaultProviderID,
             modelID: modelID,
             userText: userText,
+            userImages: userImages ?? [],
             status: status.toDomain(),
             items: items.map { $0.toDomain() },
             usage: usage?.toDomain(),

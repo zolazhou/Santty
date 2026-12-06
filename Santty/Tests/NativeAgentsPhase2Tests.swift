@@ -118,6 +118,175 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         XCTAssertEqual(diff.string, "@@ -1,1 +1,1 @@\n-old\n+new")
     }
 
+    func testStreamingBlockSplitterSeparatesGFMTablesAndDoesNotConfuseSetextHeadings() {
+        let md = """
+        Intro line:
+        | 字段 | 类型 | 说明 |
+        | :--- | :---: | ---: |
+        | `id` | **String** | 主键 |
+        | `count` | Int | 100 |
+
+        Trailing paragraph.
+        """
+        let finalBlocks = StreamingBlockSplitter.split(md, isStreaming: false)
+        XCTAssertEqual(finalBlocks.count, 3)
+        XCTAssertEqual(finalBlocks[0], .prose(index: 0, source: "Intro line:", isFinal: true))
+        if case let .table(index, source, isFinal) = finalBlocks[1] {
+            XCTAssertEqual(index, 1)
+            XCTAssertTrue(isFinal)
+            XCTAssertTrue(source.contains("| 字段 | 类型 | 说明 |"))
+            XCTAssertTrue(source.contains("| `count` | Int | 100 |"))
+        } else {
+            XCTFail("Expected table block at index 1, got \(finalBlocks[1])")
+        }
+        XCTAssertEqual(finalBlocks[2], .prose(index: 2, source: "Trailing paragraph.", isFinal: true))
+
+        let streamingTable = """
+        | Name | Value |
+        | ---- | ----- |
+        | Foo  | 1     |
+        """
+        let streamingBlocks = StreamingBlockSplitter.split(streamingTable, isStreaming: true)
+        XCTAssertEqual(streamingBlocks.count, 1)
+        if case let .table(_, _, isFinal) = streamingBlocks[0] {
+            XCTAssertFalse(isFinal, "Trailing table while streaming must remain non-final")
+        } else {
+            XCTFail("Expected streaming table block")
+        }
+
+        // Setext heading underline (--- without pipes) must remain prose, never a table.
+        let setext = """
+        Heading Title
+        ---
+        Body text.
+        """
+        let setextBlocks = StreamingBlockSplitter.split(setext, isStreaming: false)
+        XCTAssertTrue(setextBlocks.allSatisfy {
+            if case .table = $0 { return false }
+            return true
+        })
+    }
+
+    @MainActor
+    func testMarkdownTableRendererUsesNSTextTableWithFormattingAlignmentsAndHorizontalScroll() {
+        let renderer = MarkdownAttributedRenderer.shared
+        renderer.invalidateCache()
+
+        let md = """
+        | 项目 | 状态 | 耗时 |
+        | :--- | :---: | ---: |
+        | **核心解析** | `swift-markdown` | 12ms |
+        | [文档](https://example.com) | 完成 | 4ms |
+        """
+
+        let rendered = renderer.renderTable(md, baseFontSize: 13, availableWidth: 620, cacheable: true)
+        XCTAssertTrue(rendered.isTable)
+        XCTAssertEqual(rendered.rowCount, 3)
+        XCTAssertEqual(rendered.columnCount, 3)
+        XCTAssertGreaterThan(rendered.contentHeight, 60)
+        XCTAssertEqual(rendered.contentWidth, 620, accuracy: 2)
+
+        // Inline code must be rendered without raw backticks and keep styled code foreground/background.
+        XCTAssertFalse(rendered.attributedString.string.contains("`swift-markdown`"))
+        XCTAssertTrue(rendered.attributedString.string.contains("swift-markdown"))
+
+        // Verify NSTextTableBlock metadata, alignments, and inline link attributes exist.
+        var foundBlocks: [NSTextTableBlock] = []
+        var alignmentsByCol: [Int: NSTextAlignment] = [:]
+        var foundLink: URL?
+        let full = NSRange(location: 0, length: rendered.attributedString.length)
+        rendered.attributedString.enumerateAttribute(.paragraphStyle, in: full, options: []) { value, _, _ in
+            guard let style = value as? NSParagraphStyle,
+                  let block = style.textBlocks.first as? NSTextTableBlock else { return }
+            if !foundBlocks.contains(where: { $0 === block }) {
+                foundBlocks.append(block)
+            }
+            alignmentsByCol[block.startingColumn] = style.alignment
+        }
+        rendered.attributedString.enumerateAttribute(.link, in: full, options: []) { value, _, _ in
+            if let url = value as? URL { foundLink = url }
+        }
+        XCTAssertEqual(foundBlocks.count, 9, "3 rows x 3 columns should emit 9 NSTextTableBlocks")
+        XCTAssertEqual(alignmentsByCol[0], .left)
+        XCTAssertEqual(alignmentsByCol[1], .center)
+        XCTAssertEqual(alignmentsByCol[2], .right)
+        XCTAssertEqual(foundLink, URL(string: "https://example.com"))
+
+        // Wide multi-column table on a narrow pane should expand beyond availableWidth for horizontal scroll.
+        let wideMD = """
+        | Col 1 | Col 2 | Col 3 | Col 4 | Col 5 | Col 6 |
+        | ----- | ----- | ----- | ----- | ----- | ----- |
+        | Alpha value | Beta value | Gamma value | Delta value | Epsilon value | Zeta value |
+        """
+        let wideRendered = renderer.renderTable(wideMD, baseFontSize: 13, availableWidth: 320, cacheable: true)
+        XCTAssertTrue(wideRendered.isTable)
+        XCTAssertGreaterThan(wideRendered.contentWidth, 320)
+
+        // Table cell height scales with typography zoom and lays out cleanly.
+        let defaultHeight = AgentMarkdownTableCellView.requiredHeight(source: md, isFinal: true, width: 640, typography: .default)
+        let zoomedHeight = AgentMarkdownTableCellView.requiredHeight(
+            source: md,
+            isFinal: true,
+            width: 640,
+            typography: AgentPaneTypography(baseFontSize: 18)
+        )
+        XCTAssertGreaterThan(zoomedHeight, defaultHeight)
+
+        let cell = AgentMarkdownTableCellView(frame: NSRect(x: 0, y: 0, width: 640, height: defaultHeight))
+        cell.configure(source: md, isFinal: true, typography: .default)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cell.bounds.height, defaultHeight)
+    }
+
+    @MainActor
+    func testMarkdownColorSchemeControlsLinksIndependentlyOfAccentColorAndSwitchesCleanly() {
+        let originalSchemeID = MarkdownColorScheme.currentID
+        let originalAccent = AppAppearanceSettings.accentColor
+        defer {
+            MarkdownColorScheme.currentID = originalSchemeID
+            AppAppearanceSettings.accentColor = originalAccent
+            MarkdownAttributedRenderer.shared.invalidateCache()
+        }
+
+        AppAppearanceSettings.accentColor = .systemPink
+        MarkdownColorScheme.currentID = .santtyDark
+        MarkdownAttributedRenderer.shared.invalidateCache()
+
+        let linkMD = "Visit [Santty](https://example.com) and `code`"
+        let santtyRendered = MarkdownAttributedRenderer.shared.renderProse(linkMD, cacheable: true)
+        let ns = santtyRendered.string as NSString
+        let linkRange = ns.range(of: "Santty")
+        let santtyLinkColor = santtyRendered.attribute(.foregroundColor, at: linkRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(santtyLinkColor, MarkdownColorScheme.santtyDark.link)
+        XCTAssertNotEqual(santtyLinkColor, AppAppearanceSettings.accentColor)
+
+        let textView = SelectableDisplayTextView()
+        let tvLinkColor = textView.linkTextAttributes?[.foregroundColor] as? NSColor
+        XCTAssertEqual(tvLinkColor, MarkdownColorScheme.santtyDark.link)
+
+        var notified = false
+        let token = NotificationCenter.default.addObserver(
+            forName: MarkdownColorScheme.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notified = true
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        MarkdownColorScheme.currentID = .gruvboxDark
+        XCTAssertTrue(notified)
+
+        let gruvboxRendered = MarkdownAttributedRenderer.shared.renderProse(linkMD, cacheable: true)
+        let gruvboxLinkColor = gruvboxRendered.attribute(.foregroundColor, at: linkRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(gruvboxLinkColor, MarkdownColorScheme.gruvboxDark.link)
+        XCTAssertNotEqual(gruvboxLinkColor, santtyLinkColor)
+
+        let swiftCode = LightweightCodeHighlighter.highlight("let x = 1", language: "swift", scheme: .gruvboxDark)
+        let kwColor = swiftCode.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(kwColor, MarkdownColorScheme.gruvboxDark.codeKeyword)
+    }
+
     // MARK: - SavedWorkspace Validation & Herdr Projection
 
     func testSavedWorkspaceAllowsAgentSessionInLocalHerdrAndRejectsRemoteHerdr() throws {
@@ -355,5 +524,102 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         panel.update(pendingApprovals: [])
         XCTAssertFalse(panel.hasPendingApproval)
         XCTAssertEqual(panel.preferredHeight(forWidth: 960), 0)
+    }
+
+    @MainActor
+    func testDockedApprovalPanelSubtitleInlineActionsAndShellHighlighting() {
+        let command = "PATH=\"/Users/zola/.local/share/mise/installs/node/24.21.0/bin:$PATH\" pnpm typecheck && PATH=\"/Users/zola/.local/share/mise/installs/node/24.21.0/bin:$PATH\" pnpm test"
+        let requestWithSubtitle = AgentApprovalRequest(
+            id: "req-align",
+            toolCallID: "tc-align",
+            title: "run TypeScript typecheck and unit tests",
+            subtitle: "the auto-run safety check did not reach a decision",
+            detail: command,
+            kind: .execute,
+            options: [
+                .init(id: "allow-once", label: "Yes, allow this time", kind: .allowOnce),
+                .init(id: "allow-session", label: "Yes, and always allow 'pnpm typecheck' in this conversation", kind: .allowAlways),
+                .init(id: "allow-always", label: "Yes, and always allow 'pnpm typecheck'", kind: .allowAlways),
+                .init(id: "deny", label: "No (tell the agent what to do instead)", kind: .rejectOnce),
+            ]
+        )
+        let requestWithoutSubtitle = AgentApprovalRequest(
+            id: "req-no-sub",
+            toolCallID: "tc-align",
+            title: "run TypeScript typecheck and unit tests",
+            detail: command,
+            kind: .execute,
+            options: requestWithSubtitle.options
+        )
+
+        let panel = AgentApprovalPanelView(frame: NSRect(x: 0, y: 0, width: 820, height: 320))
+        panel.update(pendingApprovals: [requestWithoutSubtitle])
+        let heightWithoutSubtitle = panel.preferredHeight(forWidth: 820)
+
+        panel.update(pendingApprovals: [requestWithSubtitle])
+        let heightWithSubtitle = panel.preferredHeight(forWidth: 820)
+        XCTAssertGreaterThan(heightWithSubtitle, heightWithoutSubtitle)
+
+        // Wide pane places Skip + Submit inline on the last option row.
+        panel.frame = NSRect(x: 0, y: 0, width: 820, height: heightWithSubtitle)
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertTrue(panel.usesInlineActionsLayout)
+
+        // Narrow pane wraps Skip + Submit cleanly into a standalone footer row.
+        let narrowHeight = panel.preferredHeight(forWidth: 320)
+        panel.frame = NSRect(x: 0, y: 0, width: 320, height: narrowHeight)
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertFalse(panel.usesInlineActionsLayout)
+
+        // Shell command syntax highlighting distinguishes command/quoted literals from env names & args.
+        let attributed = AgentApprovalPanelView.attributedDetail(command, kind: .execute)
+        let ns = command as NSString
+        let pathRange = ns.range(of: "PATH=")
+        let quotedRange = ns.range(of: "\"/Users/zola/.local/share/mise/installs/node/24.21.0/bin:$PATH\"")
+        let pnpmRange = ns.range(of: "pnpm")
+        let argRange = ns.range(of: "typecheck")
+        let pathColor = attributed.attribute(.foregroundColor, at: pathRange.location, effectiveRange: nil) as? NSColor
+        let quotedColor = attributed.attribute(.foregroundColor, at: quotedRange.location, effectiveRange: nil) as? NSColor
+        let pnpmColor = attributed.attribute(.foregroundColor, at: pnpmRange.location, effectiveRange: nil) as? NSColor
+        let argColor = attributed.attribute(.foregroundColor, at: argRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertNotNil(pathColor)
+        XCTAssertEqual(quotedColor, pnpmColor)
+        XCTAssertEqual(pathColor, argColor)
+        XCTAssertNotEqual(pathColor, pnpmColor)
+    }
+
+    func testApprovalParsingSeparatesSubtitleFromCommandDetail() {
+        let acpParams: AgentJSONValue = .object([
+            "reason": .string("the auto-run safety check did not reach a decision"),
+            "toolCall": .object([
+                "toolCallId": .string("tc-9"),
+                "title": .string("run TypeScript typecheck and unit tests"),
+                "kind": .string("execute"),
+                "rawInput": .object([
+                    "CommandLine": .string("pnpm typecheck && pnpm test"),
+                ]),
+            ]),
+            "options": .array([
+                .object(["optionId": .string("allow"), "name": .string("Yes, allow this time"), "kind": .string("allow_once")]),
+                .object(["optionId": .string("deny"), "name": .string("No (tell the agent what to do instead)"), "kind": .string("reject_once")]),
+            ]),
+        ])
+        let acpRequest = ACPProtocol.parsePermissionRequest(requestID: "acp-9", params: acpParams)
+        XCTAssertEqual(acpRequest?.title, "run TypeScript typecheck and unit tests")
+        XCTAssertEqual(acpRequest?.subtitle, "the auto-run safety check did not reach a decision")
+        XCTAssertEqual(acpRequest?.detail, "pnpm typecheck && pnpm test")
+
+        let codexParams: AgentJSONValue = .object([
+            "itemId": .string("cmd-1"),
+            "command": .string("swift test"),
+            "reason": .string("Command requires approval outside sandbox"),
+        ])
+        let codexRequest = CodexAppServerProtocol.parseApprovalRequest(
+            requestID: "codex-1",
+            method: "item/commandExecution/requestApproval",
+            params: codexParams
+        )
+        XCTAssertEqual(codexRequest.subtitle, "Command requires approval outside sandbox")
+        XCTAssertEqual(codexRequest.detail, "swift test")
     }
 }

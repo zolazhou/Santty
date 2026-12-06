@@ -1,29 +1,39 @@
 import AppKit
 
 /// Docked interactive approval card positioned directly above the Composer
-/// (aligned to `AgentColumnMetrics.maxWidth`), featuring command preview,
-/// numbered keyboard-selectable options (`1..N`), `Skip`, and `Submit ↵`.
+/// (aligned to `AgentColumnMetrics.maxWidth`), featuring an attention-badged header,
+/// optional safety/reason subtitle, syntax-highlighted command preview,
+/// numbered keyboard- and hover-selectable options (`1..N`), and inline `Skip` + `Submit ↵`.
 @MainActor
 final class AgentApprovalPanelView: NSView {
     private let cardView = FlippedContainerView()
+    private let glassBackgroundView = NSVisualEffectView()
+    private let glassTintView = NSView()
+    private let iconContainerView = FlippedContainerView()
     private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let attentionDotView = NSView()
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let queueBadgeLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let detailBox = FlippedContainerView()
+    private let detailScrollView = NSScrollView()
     private let detailTextView = SelectableDisplayTextView()
     private var optionRows: [AgentApprovalOptionRowView] = []
-    private let skipButton = NSButton(title: "Skip", target: nil, action: nil)
-    private let submitButton = NSButton(title: "Submit ↵", target: nil, action: nil)
+    private let skipButton = AgentApprovalSkipButton()
+    private let submitButton = AgentApprovalSubmitButton()
 
     private(set) var currentRequest: AgentApprovalRequest?
     private(set) var selectedIndex: Int = 0
     private var queueCount: Int = 0
+    private(set) var typography: AgentPaneTypography = .default
+    private(set) var usesInlineActionsLayout: Bool = false
 
     var onDecision: ((String, AgentApprovalDecision) -> Void)?
     var onFocusRequest: (() -> Void)?
+    var onReturnFocusToComposer: (() -> Void)?
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -37,48 +47,75 @@ final class AgentApprovalPanelView: NSView {
 
     private func configureSubviews() {
         cardView.wantsLayer = true
-        cardView.layer?.cornerRadius = 14
+        cardView.layer?.cornerRadius = 16
         cardView.layer?.masksToBounds = true
         addSubview(cardView)
 
+        glassBackgroundView.blendingMode = .withinWindow
+        glassBackgroundView.material = .hudWindow
+        glassBackgroundView.state = .active
+        cardView.addSubview(glassBackgroundView)
+
+        glassTintView.wantsLayer = true
+        cardView.addSubview(glassTintView)
+
+        iconContainerView.wantsLayer = true
+        cardView.addSubview(iconContainerView)
+
         iconView.imageScaling = .scaleProportionallyDown
         iconView.contentTintColor = ListPaneStyle.primaryTextColor
-        cardView.addSubview(iconView)
+        iconContainerView.addSubview(iconView)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        attentionDotView.wantsLayer = true
+        attentionDotView.layer?.cornerRadius = 3
+        iconContainerView.addSubview(attentionDotView)
+
+        titleLabel.font = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
         titleLabel.textColor = ListPaneStyle.primaryTextColor
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
+        titleLabel.maximumNumberOfLines = 2
         cardView.addSubview(titleLabel)
 
-        queueBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        queueBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
         queueBadgeLabel.textColor = ListPaneStyle.tertiaryTextColor
         queueBadgeLabel.alignment = .right
         cardView.addSubview(queueBadgeLabel)
 
+        subtitleLabel.font = NSFont.systemFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
+        subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.isHidden = true
+        cardView.addSubview(subtitleLabel)
+
         detailBox.wantsLayer = true
-        detailBox.layer?.cornerRadius = 8
+        detailBox.layer?.cornerRadius = 10
+        detailBox.layer?.masksToBounds = true
         detailBox.isHidden = true
         cardView.addSubview(detailBox)
-        detailTextView.onFocusClick = { [weak self] in self?.onFocusRequest?() }
-        detailBox.addSubview(detailTextView)
 
-        skipButton.isBordered = false
-        skipButton.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        skipButton.contentTintColor = ListPaneStyle.secondaryTextColor
+        detailTextView.isVerticallyResizable = true
+        detailTextView.isHorizontallyResizable = false
+        detailTextView.textContainer?.widthTracksTextView = true
+        detailTextView.onFocusClick = { [weak self] in self?.onFocusRequest?() }
+        detailTextView.onReturnFocusToComposer = { [weak self] in self?.onReturnFocusToComposer?() }
+
+        detailScrollView.drawsBackground = false
+        detailScrollView.contentView.drawsBackground = false
+        detailScrollView.borderType = .noBorder
+        detailScrollView.hasVerticalScroller = true
+        detailScrollView.hasHorizontalScroller = false
+        detailScrollView.autohidesScrollers = true
+        detailScrollView.scrollerStyle = .overlay
+        detailScrollView.documentView = detailTextView
+        detailBox.addSubview(detailScrollView)
+
         skipButton.toolTip = "Skip / Cancel (Esc)"
-        skipButton.target = self
-        skipButton.action = #selector(skipTapped)
+        skipButton.onPress = { [weak self] in self?.skipTapped() }
         cardView.addSubview(skipButton)
 
-        submitButton.isBordered = false
-        submitButton.wantsLayer = true
-        submitButton.layer?.cornerRadius = 14
-        submitButton.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        submitButton.contentTintColor = .white
         submitButton.toolTip = "Submit selection (Return)"
-        submitButton.target = self
-        submitButton.action = #selector(submitTapped)
+        submitButton.onPress = { [weak self] in self?.submitTapped() }
         cardView.addSubview(submitButton)
     }
 
@@ -86,14 +123,44 @@ final class AgentApprovalPanelView: NSView {
         currentRequest != nil
     }
 
+    func applyTypography(_ typography: AgentPaneTypography) {
+        guard self.typography != typography else { return }
+        self.typography = typography
+        titleLabel.font = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
+        subtitleLabel.font = NSFont.systemFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
+        queueBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
+        skipButton.applyTypography(typography)
+        submitButton.applyTypography(typography)
+        if let request = currentRequest {
+            configureIcon(for: request.kind)
+            if let detail = trimmedNonEmpty(request.detail) {
+                detailTextView.textStorage?.setAttributedString(
+                    Self.attributedDetail(detail, kind: request.kind, typography: typography)
+                )
+            }
+        }
+        for row in optionRows {
+            row.applyTypography(typography)
+        }
+        needsLayout = true
+    }
+
     func update(pendingApprovals: [AgentApprovalRequest]) {
         queueCount = pendingApprovals.count
         let next = pendingApprovals.first
+        let hadFocusedDescendant: Bool = {
+            guard next == nil, let view = window?.firstResponder as? NSView else { return false }
+            return view.isDescendant(of: self)
+        }()
         isHidden = (next == nil)
 
         guard let next else {
             currentRequest = nil
+            usesInlineActionsLayout = false
             clearOptionRows()
+            if hadFocusedDescendant {
+                onReturnFocusToComposer?()
+            }
             return
         }
 
@@ -105,19 +172,35 @@ final class AgentApprovalPanelView: NSView {
             selectedIndex = min(selectedIndex, next.options.count - 1)
         }
 
-        iconView.image = NSImage(systemSymbolName: Self.symbolName(for: next.kind), accessibilityDescription: nil)
+        configureIcon(for: next.kind)
         titleLabel.stringValue = Self.formattedTitle(next.title)
         queueBadgeLabel.stringValue = queueCount > 1 ? "1 / \(queueCount)" : ""
         queueBadgeLabel.isHidden = queueCount <= 1
 
-        if let detail = next.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+        if let subtitle = trimmedNonEmpty(next.subtitle) {
+            subtitleLabel.stringValue = subtitle
+            subtitleLabel.isHidden = false
+        } else {
+            subtitleLabel.stringValue = ""
+            subtitleLabel.isHidden = true
+        }
+
+        if let detail = trimmedNonEmpty(next.detail) {
             detailBox.isHidden = false
-            detailTextView.textStorage?.setAttributedString(Self.attributedDetail(detail))
+            detailTextView.textStorage?.setAttributedString(
+                Self.attributedDetail(detail, kind: next.kind, typography: typography)
+            )
+            detailScrollView.contentView.scroll(to: .zero)
+            detailScrollView.reflectScrolledClipView(detailScrollView.contentView)
         } else {
             detailBox.isHidden = true
         }
 
-        if isNewRequest || optionRows.count != next.options.count {
+        submitButton.isEnabled = !next.options.isEmpty
+
+        let labelsChanged = optionRows.count != next.options.count
+            || zip(optionRows, next.options).contains { $0.rawLabel != $1.label }
+        if isNewRequest || labelsChanged {
             rebuildOptionRows(options: next.options)
         }
         refreshRowHighlights()
@@ -157,60 +240,65 @@ final class AgentApprovalPanelView: NSView {
 
     func preferredHeight(forWidth width: CGFloat) -> CGFloat {
         guard let request = currentRequest else { return 0 }
-        let col = AgentColumnMetrics.columnFrame(in: width)
-        let innerW = max(120, col.width - 28)
-
-        var height: CGFloat = 14 + 20 + 10 // top padding + header + gap
-        if let detail = request.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-            let textH = SelectableDisplayTextView.measureHeight(for: Self.attributedDetail(detail), width: max(40, innerW - 24))
-            height += min(96, max(24, textH)) + 16 + 10
-        }
-        for option in request.options {
-            height += AgentApprovalOptionRowView.requiredHeight(label: option.label, width: innerW) + 4
-        }
-        height += 38 + 10 // footer row + bottom margin
-        return height
+        let plan = computeLayout(for: request, containerWidth: width, maxCardHeight: nil)
+        return plan.cardHeight + 8
     }
 
     override func layout() {
         super.layout()
         guard let request = currentRequest else { return }
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
-        let cardH = max(80, bounds.height - 8)
-        cardView.frame = NSRect(x: col.x, y: 2, width: col.width, height: cardH)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let availableCardH = max(80, bounds.height - 8)
+        let plan = computeLayout(for: request, containerWidth: bounds.width, maxCardHeight: availableCardH)
+        usesInlineActionsLayout = plan.usesInlineActions
 
-        let pad: CGFloat = 14
-        let innerW = max(80, col.width - pad * 2)
-        var y: CGFloat = 14
+        let cardH = min(availableCardH, max(80, plan.cardHeight))
+        cardView.frame = NSRect(x: col.x, y: 4, width: col.width, height: cardH)
+        glassBackgroundView.frame = cardView.bounds
+        glassTintView.frame = cardView.bounds
 
-        iconView.frame = NSRect(x: pad, y: y + 1, width: 16, height: 16)
-        let badgeW: CGFloat = queueBadgeLabel.isHidden ? 0 : 48
+        // Header icon + blue attention dot
+        iconContainerView.frame = plan.iconFrame
+        iconView.frame = iconContainerView.bounds
+        let dotSize = max(5, ceil(5.5 * typography.chromeScale))
+        attentionDotView.layer?.cornerRadius = dotSize / 2
+        attentionDotView.frame = NSRect(
+            x: iconContainerView.bounds.width - dotSize + 1,
+            y: -0.5,
+            width: dotSize,
+            height: dotSize
+        )
+
+        titleLabel.frame = plan.titleFrame
         if !queueBadgeLabel.isHidden {
-            queueBadgeLabel.frame = NSRect(x: col.width - pad - badgeW, y: y + 2, width: badgeW, height: 16)
+            queueBadgeLabel.frame = plan.badgeFrame
         }
-        titleLabel.frame = NSRect(x: pad + 22, y: y, width: max(40, innerW - 22 - badgeW), height: 20)
-        y += 30
-
-        if !detailBox.isHidden, let detail = request.detail?.trimmingCharacters(in: .whitespacesAndNewlines) {
-            let textW = max(40, innerW - 24)
-            let textH = min(96, max(22, SelectableDisplayTextView.measureHeight(for: Self.attributedDetail(detail), width: textW)))
-            let boxH = textH + 16
-            detailBox.frame = NSRect(x: pad, y: y, width: innerW, height: boxH)
-            detailTextView.frame = NSRect(x: 12, y: 8, width: textW, height: textH)
-            detailTextView.textContainer?.containerSize = NSSize(width: textW, height: .greatestFiniteMagnitude)
-            y += boxH + 10
+        if !subtitleLabel.isHidden {
+            subtitleLabel.frame = plan.subtitleFrame
         }
 
-        for (idx, row) in optionRows.enumerated() where request.options.indices.contains(idx) {
-            let rowH = AgentApprovalOptionRowView.requiredHeight(label: request.options[idx].label, width: innerW)
-            row.frame = NSRect(x: pad, y: y, width: innerW, height: rowH)
-            y += rowH + 4
+        if let detailBoxFrame = plan.detailBoxFrame {
+            detailBox.frame = detailBoxFrame
+            let scrollInsetX: CGFloat = 12
+            let scrollInsetY: CGFloat = 10
+            let scrollFrame = NSRect(
+                x: scrollInsetX,
+                y: scrollInsetY,
+                width: max(20, detailBoxFrame.width - scrollInsetX * 2),
+                height: max(16, detailBoxFrame.height - scrollInsetY * 2)
+            )
+            detailScrollView.frame = scrollFrame
+            let contentH = max(scrollFrame.height, plan.detailTextContentHeight)
+            detailTextView.frame = NSRect(x: 0, y: 0, width: scrollFrame.width, height: contentH)
+            detailTextView.textContainer?.containerSize = NSSize(width: scrollFrame.width, height: .greatestFiniteMagnitude)
         }
 
-        let footerY = max(y + 4, cardH - 38)
-        let submitW: CGFloat = 86
-        submitButton.frame = NSRect(x: col.width - pad - submitW, y: footerY, width: submitW, height: 28)
-        skipButton.frame = NSRect(x: submitButton.frame.minX - 56, y: footerY + 3, width: 46, height: 22)
+        for (idx, row) in optionRows.enumerated() where plan.optionFrames.indices.contains(idx) {
+            row.frame = plan.optionFrames[idx]
+        }
+
+        skipButton.frame = plan.skipFrame
+        submitButton.frame = plan.submitFrame
     }
 
     override func keyDown(with event: NSEvent) {
@@ -243,19 +331,40 @@ final class AgentApprovalPanelView: NSView {
         updateAppearance()
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard hasPendingApproval else { return nil }
+        let localPoint = convert(point, from: superview)
+        guard cardView.frame.contains(localPoint) else { return nil }
+        return super.hitTest(point)
+    }
+
     func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            cardView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+            cardView.layer?.backgroundColor = NSColor.clear.cgColor
             cardView.layer?.borderWidth = 1
-            cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
+            glassTintView.layer?.backgroundColor = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 0.42).cgColor
 
-            detailBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+            attentionDotView.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
+            attentionDotView.layer?.borderWidth = 1
+            attentionDotView.layer?.borderColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0).cgColor
+
+            detailBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
             detailBox.layer?.borderWidth = 1
             detailBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
-
-            submitButton.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
         }
+        skipButton.updateAppearance()
+        submitButton.updateAppearance()
         refreshRowHighlights()
+    }
+
+    private func configureIcon(for kind: AgentToolCallKind) {
+        let symbolConfig = NSImage.SymbolConfiguration(
+            pointSize: max(12, ceil(14.5 * typography.chromeScale)),
+            weight: .medium
+        )
+        iconView.image = NSImage(systemSymbolName: Self.symbolName(for: kind), accessibilityDescription: nil)?
+            .withSymbolConfiguration(symbolConfig)
     }
 
     private func clearOptionRows() {
@@ -266,7 +375,7 @@ final class AgentApprovalPanelView: NSView {
     private func rebuildOptionRows(options: [AgentApprovalOption]) {
         clearOptionRows()
         for (idx, option) in options.enumerated() {
-            let row = AgentApprovalOptionRowView(number: idx + 1, label: option.label)
+            let row = AgentApprovalOptionRowView(number: idx + 1, label: option.label, typography: typography)
             row.onClick = { [weak self] in
                 guard let self else { return }
                 self.onFocusRequest?()
@@ -276,10 +385,14 @@ final class AgentApprovalPanelView: NSView {
                     self.selectedIndex = idx
                     self.refreshRowHighlights()
                 }
+                self.onReturnFocusToComposer?()
             }
             cardView.addSubview(row)
             optionRows.append(row)
         }
+        // Keep action buttons above rows in z-order.
+        cardView.addSubview(skipButton)
+        cardView.addSubview(submitButton)
     }
 
     private func refreshRowHighlights() {
@@ -288,15 +401,237 @@ final class AgentApprovalPanelView: NSView {
         }
     }
 
-    @objc private func skipTapped() {
+    private func skipTapped() {
         onFocusRequest?()
         skip()
+        onReturnFocusToComposer?()
     }
 
-    @objc private func submitTapped() {
+    private func submitTapped() {
         onFocusRequest?()
         submitSelected()
+        onReturnFocusToComposer?()
     }
+
+    private func trimmedNonEmpty(_ string: String?) -> String? {
+        guard let trimmed = string?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    // MARK: - Unified Layout Engine
+
+    private struct LayoutPlan {
+        let cardHeight: CGFloat
+        let iconFrame: NSRect
+        let titleFrame: NSRect
+        let badgeFrame: NSRect
+        let subtitleFrame: NSRect
+        let detailBoxFrame: NSRect?
+        let detailTextContentHeight: CGFloat
+        let optionFrames: [NSRect]
+        let skipFrame: NSRect
+        let submitFrame: NSRect
+        let usesInlineActions: Bool
+    }
+
+    private func computeLayout(
+        for request: AgentApprovalRequest,
+        containerWidth: CGFloat,
+        maxCardHeight: CGFloat?
+    ) -> LayoutPlan {
+        let col = AgentColumnMetrics.columnFrame(in: containerWidth, typography: typography)
+        let padX: CGFloat = 16
+        let padTop: CGFloat = 15
+        let padBottom: CGFloat = 14
+        let innerW = max(120, col.width - padX * 2)
+
+        // 1. Header row
+        let iconSize = ceil(17 * typography.chromeScale)
+        let iconGap: CGFloat = 8
+        let hasBadge = queueCount > 1
+        let badgeH = max(16, ceil(typography.approvalBadgeFontSize + 5))
+        let badgeW: CGFloat = hasBadge ? ceil(46 * typography.chromeScale) : 0
+        let titleX = padX + iconSize + iconGap
+        let titleW = max(40, col.width - padX - badgeW - (hasBadge ? 6 : 0) - titleX)
+        let formattedTitle = Self.formattedTitle(request.title)
+        let titleFont = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
+        let singleLineTitleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 3)
+        let measuredTitleH = SelectableDisplayTextView.measureHeight(
+            for: NSAttributedString(string: formattedTitle, attributes: [.font: titleFont]),
+            width: titleW
+        )
+        let titleH = min(ceil(singleLineTitleH * 2), max(singleLineTitleH, measuredTitleH))
+        let headerRowH = max(iconSize, titleH)
+        let iconFrame = NSRect(
+            x: padX,
+            y: padTop + floor((singleLineTitleH - iconSize) / 2),
+            width: iconSize,
+            height: iconSize
+        )
+        let titleFrame = NSRect(x: titleX, y: padTop, width: titleW, height: titleH)
+        let badgeFrame = NSRect(
+            x: col.width - padX - badgeW,
+            y: padTop + floor((singleLineTitleH - badgeH) / 2),
+            width: badgeW,
+            height: badgeH
+        )
+
+        var y = padTop + headerRowH
+
+        // 2. Optional subtitle row
+        var subtitleFrame = NSRect.zero
+        if let subtitle = trimmedNonEmpty(request.subtitle) {
+            y += 7
+            let subFont = NSFont.systemFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
+            let singleLineSubH = ceil(subFont.ascender - subFont.descender + subFont.leading + 2)
+            let measuredSubH = SelectableDisplayTextView.measureHeight(
+                for: NSAttributedString(string: subtitle, attributes: [.font: subFont]),
+                width: innerW
+            )
+            let subH = min(ceil(singleLineSubH * 2), max(singleLineSubH, measuredSubH))
+            subtitleFrame = NSRect(x: padX, y: y, width: innerW, height: subH)
+            y += subH
+        }
+
+        // 3. Action button sizes (needed before deciding inline placement on the last option row)
+        let submitSize = submitButton.preferredSize(typography: typography)
+        let skipSize = skipButton.preferredSize(typography: typography)
+        let actionsGap: CGFloat = 10
+        let actionsTotalW = skipSize.width + actionsGap + submitSize.width
+        let inlineSpacing: CGFloat = 12
+
+        // 4. Pre-measure options + inline actions decision
+        let optionRowGap: CGFloat = 4
+        let singleLineOptionH = AgentApprovalOptionRowView.singleLineHeight(typography: typography)
+        let inlineLastRowWidth = innerW - actionsTotalW - inlineSpacing
+        let canPlaceInline: Bool = {
+            guard let lastOption = request.options.last, inlineLastRowWidth >= 140 else {
+                return false
+            }
+            let lastH = AgentApprovalOptionRowView.requiredHeight(
+                label: lastOption.label,
+                width: inlineLastRowWidth,
+                typography: typography
+            )
+            return lastH <= singleLineOptionH + 2
+        }()
+
+        var optionHeights: [CGFloat] = []
+        for (idx, option) in request.options.enumerated() {
+            let isLastInline = canPlaceInline && idx == request.options.count - 1
+            let rowW = isLastInline ? inlineLastRowWidth : innerW
+            let rowH = AgentApprovalOptionRowView.requiredHeight(
+                label: option.label,
+                width: rowW,
+                typography: typography
+            )
+            optionHeights.append(rowH)
+        }
+
+        let totalOptionsH: CGFloat = {
+            guard !optionHeights.isEmpty else { return 0 }
+            return optionHeights.reduce(0, +) + CGFloat(optionHeights.count - 1) * optionRowGap
+        }()
+        let standaloneFooterH: CGFloat = canPlaceInline ? 0 : (10 + max(submitSize.height, skipSize.height))
+
+        // 5. Optional detail / command preview box (gracefully shrinks if maxCardHeight clamps)
+        var detailBoxFrame: NSRect?
+        var detailTextContentHeight: CGFloat = 0
+        if let detail = trimmedNonEmpty(request.detail) {
+            y += 12
+            let textW = max(40, innerW - 24)
+            let attrDetail = Self.attributedDetail(detail, kind: request.kind, typography: typography)
+            let measuredTextH = SelectableDisplayTextView.measureHeight(for: attrDetail, width: textW)
+            detailTextContentHeight = measuredTextH
+            let maxDetailTextH = ceil(104 * max(1, typography.scale))
+            let minDetailTextH = max(20, ceil(typography.approvalDetailFontSize * 1.45))
+            var clampedTextH = min(maxDetailTextH, max(minDetailTextH, measuredTextH))
+
+            if let maxCardHeight {
+                let spaceAfterDetail = (request.options.isEmpty ? 0 : 12) + totalOptionsH + standaloneFooterH + padBottom
+                let remainingForDetailBox = maxCardHeight - y - spaceAfterDetail
+                let availableTextH = remainingForDetailBox - 20
+                if availableTextH < clampedTextH {
+                    clampedTextH = max(minDetailTextH, availableTextH)
+                }
+            }
+
+            let boxH = clampedTextH + 20
+            detailBoxFrame = NSRect(x: padX, y: y, width: innerW, height: boxH)
+            y += boxH
+        }
+
+        // 6. Position option rows
+        var optionFrames: [NSRect] = []
+        if !request.options.isEmpty {
+            y += 12
+            for (idx, rowH) in optionHeights.enumerated() {
+                let isLastInline = canPlaceInline && idx == optionHeights.count - 1
+                let rowW = isLastInline ? inlineLastRowWidth : innerW
+                optionFrames.append(NSRect(x: padX, y: y, width: rowW, height: rowH))
+                y += rowH
+                if idx < optionHeights.count - 1 {
+                    y += optionRowGap
+                }
+            }
+        }
+
+        // 7. Position Skip + Submit ↵ buttons
+        let submitFrame: NSRect
+        let skipFrame: NSRect
+        if canPlaceInline, let lastFrame = optionFrames.last {
+            let submitY = lastFrame.minY + floor((lastFrame.height - submitSize.height) / 2)
+            let skipY = lastFrame.minY + floor((lastFrame.height - skipSize.height) / 2)
+            submitFrame = NSRect(
+                x: col.width - padX - submitSize.width,
+                y: submitY,
+                width: submitSize.width,
+                height: submitSize.height
+            )
+            skipFrame = NSRect(
+                x: submitFrame.minX - actionsGap - skipSize.width,
+                y: skipY,
+                width: skipSize.width,
+                height: skipSize.height
+            )
+            y = max(y, submitFrame.maxY)
+        } else {
+            y += 10
+            let footerH = max(submitSize.height, skipSize.height)
+            submitFrame = NSRect(
+                x: col.width - padX - submitSize.width,
+                y: y + floor((footerH - submitSize.height) / 2),
+                width: submitSize.width,
+                height: submitSize.height
+            )
+            skipFrame = NSRect(
+                x: submitFrame.minX - actionsGap - skipSize.width,
+                y: y + floor((footerH - skipSize.height) / 2),
+                width: skipSize.width,
+                height: skipSize.height
+            )
+            y += footerH
+        }
+
+        let cardHeight = y + padBottom
+        return LayoutPlan(
+            cardHeight: cardHeight,
+            iconFrame: iconFrame,
+            titleFrame: titleFrame,
+            badgeFrame: badgeFrame,
+            subtitleFrame: subtitleFrame,
+            detailBoxFrame: detailBoxFrame,
+            detailTextContentHeight: detailTextContentHeight,
+            optionFrames: optionFrames,
+            skipFrame: skipFrame,
+            submitFrame: submitFrame,
+            usesInlineActions: canPlaceInline
+        )
+    }
+
+    // MARK: - Formatting & Shell Highlighting
 
     private static func symbolName(for kind: AgentToolCallKind) -> String {
         switch kind {
@@ -307,7 +642,7 @@ final class AgentApprovalPanelView: NSView {
         }
     }
 
-    private static func formattedTitle(_ title: String) -> String {
+    static func formattedTitle(_ title: String) -> String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.lowercased().hasPrefix("allow ") || trimmed.hasSuffix("?") {
             return trimmed
@@ -315,41 +650,196 @@ final class AgentApprovalPanelView: NSView {
         return "Allow \(trimmed)?"
     }
 
-    private static func attributedDetail(_ detail: String) -> NSAttributedString {
+    static func attributedDetail(
+        _ detail: String,
+        kind: AgentToolCallKind = .execute,
+        typography: AgentPaneTypography = .default
+    ) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
-        return NSAttributedString(string: detail, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor(srgbRed: 0.90, green: 0.85, blue: 0.48, alpha: 1.0),
+        style.lineSpacing = max(2.5, (3.5 * typography.scale).rounded())
+        let font = NSFont.monospacedSystemFont(ofSize: typography.approvalDetailFontSize, weight: .regular)
+        let baseColor = NSColor.white.withAlphaComponent(0.90)
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: baseColor,
             .paragraphStyle: style,
-        ])
+        ]
+
+        guard kind == .execute else {
+            return NSAttributedString(string: detail, attributes: baseAttrs)
+        }
+        return highlightShellCommand(detail, baseAttributes: baseAttrs)
+    }
+
+    /// Lightweight shell syntax highlighter matching the approval command preview:
+    /// - Quoted string literals and command verbs render in warm olive-yellow
+    /// - Environment variable names (`KEY=`), flags, arguments, and operators render in crisp off-white
+    private static func highlightShellCommand(
+        _ command: String,
+        baseAttributes: [NSAttributedString.Key: Any]
+    ) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: command, attributes: baseAttributes)
+        let accentColor = NSColor(srgbRed: 0.84, green: 0.86, blue: 0.45, alpha: 1.0)
+        let ns = command as NSString
+        let length = ns.length
+        var i = 0
+        var expectingCommand = true
+
+        func isWhitespace(_ u: unichar) -> Bool {
+            u == 32 || u == 9 || u == 13
+        }
+
+        func isOperatorStart(_ u: unichar) -> Bool {
+            u == 38 || u == 124 || u == 59 || u == 40 || u == 41 || u == 10 // & | ; ( ) \n
+        }
+
+        func isIdentStart(_ u: unichar) -> Bool {
+            (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 95
+        }
+
+        func isIdentChar(_ u: unichar) -> Bool {
+            isIdentStart(u) || (u >= 48 && u <= 57)
+        }
+
+        func scanQuoted(from start: Int, quote: unichar) -> Int {
+            var idx = start + 1
+            while idx < length {
+                let c = ns.character(at: idx)
+                if c == 92, quote == 34, idx + 1 < length { // backslash escape inside double quotes
+                    idx += 2
+                    continue
+                }
+                if c == quote {
+                    return idx + 1
+                }
+                idx += 1
+            }
+            return length
+        }
+
+        while i < length {
+            let ch = ns.character(at: i)
+            if isWhitespace(ch) {
+                i += 1
+                continue
+            }
+
+            if isOperatorStart(ch) {
+                if ch == 10 || ch == 59 || ch == 40 {
+                    expectingCommand = true
+                    i += 1
+                } else if ch == 41 {
+                    i += 1
+                } else if ch == 38 || ch == 124 {
+                    expectingCommand = true
+                    if i + 1 < length, ns.character(at: i + 1) == ch {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                continue
+            }
+
+            // Standalone quoted token
+            if ch == 34 || ch == 39 {
+                let end = scanQuoted(from: i, quote: ch)
+                result.addAttribute(.foregroundColor, value: accentColor, range: NSRange(location: i, length: end - i))
+                expectingCommand = false
+                i = end
+                continue
+            }
+
+            // Scan an unquoted token (stopping at whitespace or shell operators)
+            let tokenStart = i
+            var equalsPos: Int?
+            var hasQuoteInside = false
+            var quoteRanges: [NSRange] = []
+
+            while i < length {
+                let c = ns.character(at: i)
+                if isWhitespace(c) || isOperatorStart(c) {
+                    break
+                }
+                if c == 34 || c == 39 {
+                    hasQuoteInside = true
+                    let qEnd = scanQuoted(from: i, quote: c)
+                    quoteRanges.append(NSRange(location: i, length: qEnd - i))
+                    i = qEnd
+                    continue
+                }
+                if c == 61, equalsPos == nil { // '='
+                    equalsPos = i
+                }
+                i += 1
+            }
+
+            let tokenRange = NSRange(location: tokenStart, length: i - tokenStart)
+
+            // Check for leading env assignment (`KEY=VALUE`)
+            let isEnvAssignment: Bool = {
+                guard expectingCommand, let eq = equalsPos, eq > tokenStart else { return false }
+                guard isIdentStart(ns.character(at: tokenStart)) else { return false }
+                for pos in (tokenStart + 1)..<eq {
+                    if !isIdentChar(ns.character(at: pos)) { return false }
+                }
+                return true
+            }()
+
+            if isEnvAssignment {
+                // Keep `KEY=` off-white; highlight any quoted value segments in olive-yellow.
+                for qRange in quoteRanges {
+                    result.addAttribute(.foregroundColor, value: accentColor, range: qRange)
+                }
+                // Still expecting the actual command verb after env assignment(s).
+            } else if expectingCommand {
+                result.addAttribute(.foregroundColor, value: accentColor, range: tokenRange)
+                expectingCommand = false
+            } else if hasQuoteInside {
+                for qRange in quoteRanges {
+                    result.addAttribute(.foregroundColor, value: accentColor, range: qRange)
+                }
+            }
+        }
+
+        return result
     }
 }
 
+// MARK: - Interactive Option Row
+
 @MainActor
 private final class AgentApprovalOptionRowView: NSView {
+    private let keycapBox = FlippedContainerView()
     private let keycapLabel = NSTextField(labelWithString: "")
     private let textLabel = NSTextField(wrappingLabelWithString: "")
+    let rawLabel: String
+    private var typography: AgentPaneTypography
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
 
     var onClick: (() -> Void)?
     var isSelectedOption = false { didSet { updateAppearance() } }
 
     override var isFlipped: Bool { true }
 
-    init(number: Int, label: String) {
+    init(number: Int, label: String, typography: AgentPaneTypography = .default) {
+        self.rawLabel = label
+        self.typography = typography
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 10
+
+        keycapBox.wantsLayer = true
+        keycapBox.layer?.cornerRadius = 6
+        addSubview(keycapBox)
 
         keycapLabel.stringValue = "\(number)"
-        keycapLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
         keycapLabel.alignment = .center
-        keycapLabel.wantsLayer = true
-        keycapLabel.layer?.cornerRadius = 5
-        addSubview(keycapLabel)
+        keycapLabel.lineBreakMode = .byClipping
+        keycapLabel.maximumNumberOfLines = 1
+        keycapBox.addSubview(keycapLabel)
 
-        textLabel.stringValue = label
-        textLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         textLabel.maximumNumberOfLines = 3
         textLabel.lineBreakMode = .byTruncatingTail
         addSubview(textLabel)
@@ -360,11 +850,61 @@ private final class AgentApprovalOptionRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    func applyTypography(_ typography: AgentPaneTypography) {
+        self.typography = typography
+        updateAppearance()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        keycapLabel.frame = NSRect(x: 10, y: 8, width: 20, height: 20)
-        let textW = max(40, bounds.width - 46)
-        textLabel.frame = NSRect(x: 38, y: 8, width: textW, height: max(18, bounds.height - 16))
+        let keycapSize = Self.keycapSize(for: typography)
+        let textX = 10 + keycapSize + 10
+        let textW = max(40, bounds.width - textX - 10)
+        let measuredTextH = SelectableDisplayTextView.measureHeight(for: textLabel.attributedStringValue, width: textW)
+        let singleLineH = Self.singleLineTextHeight(for: typography)
+        let isSingleLine = measuredTextH <= singleLineH + 2
+
+        let keycapY: CGFloat = isSingleLine
+            ? floor((bounds.height - keycapSize) / 2)
+            : 7
+        keycapBox.frame = NSRect(x: 10, y: keycapY, width: keycapSize, height: keycapSize)
+        let digitH = max(13, ceil(keycapLabel.attributedStringValue.size().height))
+        keycapLabel.frame = NSRect(
+            x: 0,
+            y: floor((keycapSize - digitH) / 2),
+            width: keycapSize,
+            height: digitH
+        )
+
+        let textH = min(max(singleLineH, measuredTextH), max(singleLineH, bounds.height - 14))
+        let textY: CGFloat = isSingleLine
+            ? floor((bounds.height - textH) / 2)
+            : 7
+        textLabel.frame = NSRect(x: textX, y: textY, width: textW, height: textH)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -377,24 +917,360 @@ private final class AgentApprovalOptionRowView: NSView {
     }
 
     private func updateAppearance() {
-        textLabel.font = NSFont.systemFont(ofSize: 13, weight: isSelectedOption ? .medium : .regular)
-        textLabel.textColor = isSelectedOption ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
-        keycapLabel.textColor = isSelectedOption ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
+        let keycapFont = NSFont.monospacedSystemFont(ofSize: typography.approvalKeycapFontSize, weight: .medium)
+        keycapLabel.font = keycapFont
+        keycapLabel.textColor = isSelectedOption
+            ? ListPaneStyle.primaryTextColor
+            : (isHovered ? NSColor.white.withAlphaComponent(0.82) : ListPaneStyle.secondaryTextColor)
+
+        textLabel.attributedStringValue = Self.attributedOptionLabel(
+            rawLabel,
+            isSelected: isSelectedOption,
+            isHovered: isHovered,
+            typography: typography
+        )
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (isSelectedOption
-                ? NSColor.white.withAlphaComponent(0.08)
-                : NSColor.clear).cgColor
-            layer?.borderWidth = isSelectedOption ? 1 : 0
-            layer?.borderColor = isSelectedOption ? NSColor.white.withAlphaComponent(0.14).cgColor : nil
-            keycapLabel.layer?.backgroundColor = NSColor.white.withAlphaComponent(isSelectedOption ? 0.14 : 0.08).cgColor
+            if isSelectedOption {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.075).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+                keycapBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            } else if isHovered {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+                keycapBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.095).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+                keycapBox.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.075).cgColor
+            }
         }
     }
 
-    static func requiredHeight(label: String, width: CGFloat) -> CGFloat {
-        let textW = max(40, width - 46)
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]
-        let measured = SelectableDisplayTextView.measureHeight(for: NSAttributedString(string: label, attributes: attrs), width: textW)
-        return max(36, min(68, measured) + 16)
+    static func keycapSize(for typography: AgentPaneTypography) -> CGFloat {
+        max(22, ceil(22 * typography.chromeScale))
+    }
+
+    static func singleLineTextHeight(for typography: AgentPaneTypography) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: typography.approvalOptionFontSize, weight: .medium)
+        return ceil(font.ascender - font.descender + font.leading + 2)
+    }
+
+    static func singleLineHeight(typography: AgentPaneTypography = .default) -> CGFloat {
+        max(keycapSize(for: typography) + 14, singleLineTextHeight(for: typography) + 14)
+    }
+
+    static func requiredHeight(
+        label: String,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let keycap = keycapSize(for: typography)
+        let textW = max(40, width - (10 + keycap + 20))
+        let attributed = attributedOptionLabel(label, isSelected: true, isHovered: false, typography: typography)
+        let measured = SelectableDisplayTextView.measureHeight(for: attributed, width: textW)
+        let maxTextH = ceil(68 * max(1, typography.scale))
+        return max(singleLineHeight(typography: typography), min(maxTextH, measured) + 14)
+    }
+
+    /// Formats an option label, dimming any trailing parenthetical explanation
+    /// (e.g., `No (tell the agent what to do instead)`) to tertiary text color.
+    static func attributedOptionLabel(
+        _ label: String,
+        isSelected: Bool,
+        isHovered: Bool,
+        typography: AgentPaneTypography
+    ) -> NSAttributedString {
+        let mainFont = NSFont.systemFont(
+            ofSize: typography.approvalOptionFontSize,
+            weight: isSelected ? .medium : .regular
+        )
+        let mainColor: NSColor = isSelected
+            ? ListPaneStyle.primaryTextColor
+            : (isHovered ? NSColor.white.withAlphaComponent(0.78) : ListPaneStyle.secondaryTextColor)
+
+        if label.hasSuffix(")"), let parenRange = label.range(of: " (", options: .backwards), parenRange.lowerBound > label.startIndex {
+            let prefix = String(label[..<parenRange.lowerBound])
+            let suffix = String(label[parenRange.lowerBound...])
+            let result = NSMutableAttributedString(string: prefix, attributes: [
+                .font: mainFont,
+                .foregroundColor: mainColor,
+            ])
+            let hintFont = NSFont.systemFont(ofSize: typography.approvalOptionFontSize, weight: .regular)
+            let hintColor: NSColor = isSelected
+                ? NSColor.white.withAlphaComponent(0.56)
+                : ListPaneStyle.tertiaryTextColor
+            result.append(NSAttributedString(string: suffix, attributes: [
+                .font: hintFont,
+                .foregroundColor: hintColor,
+            ]))
+            return result
+        }
+
+        return NSAttributedString(string: label, attributes: [
+            .font: mainFont,
+            .foregroundColor: mainColor,
+        ])
+    }
+}
+
+// MARK: - Action Buttons
+
+@MainActor
+private final class AgentApprovalSkipButton: NSControl {
+    private let label = NSTextField(labelWithString: "Skip")
+    private var typography: AgentPaneTypography = .default
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isPressed = false
+    var onPress: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        label.alignment = .center
+        label.lineBreakMode = .byClipping
+        label.maximumNumberOfLines = 1
+        addSubview(label)
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func applyTypography(_ typography: AgentPaneTypography) {
+        self.typography = typography
+        updateAppearance()
+        needsLayout = true
+    }
+
+    func preferredSize(typography: AgentPaneTypography) -> NSSize {
+        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
+        let textW = ceil(NSAttributedString(string: "Skip", attributes: [.font: font]).size().width)
+        let h = max(30, ceil(30 * typography.chromeScale))
+        return NSSize(width: max(50, textW + 20), height: h)
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+        let textH = max(16, ceil(label.attributedStringValue.size().height))
+        label.frame = NSRect(x: 0, y: floor((bounds.height - textH) / 2), width: bounds.width, height: textH)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        updateAppearance()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        updateAppearance()
+        if inside {
+            onPress?()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
+        let color = isHovered ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
+        label.attributedStringValue = NSAttributedString(string: "Skip", attributes: [
+            .font: font,
+            .foregroundColor: color,
+        ])
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isPressed {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            } else if isHovered {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
+        }
+    }
+}
+
+@MainActor
+private final class AgentApprovalSubmitButton: NSControl {
+    private let titleLabel = NSTextField(labelWithString: "Submit")
+    private let returnIconView = NSImageView()
+    private var typography: AgentPaneTypography = .default
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isPressed = false
+    var onPress: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+    override var isEnabled: Bool {
+        didSet { updateAppearance() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+
+        titleLabel.lineBreakMode = .byClipping
+        titleLabel.maximumNumberOfLines = 1
+        addSubview(titleLabel)
+
+        returnIconView.imageScaling = .scaleProportionallyDown
+        returnIconView.contentTintColor = NSColor.white.withAlphaComponent(0.92)
+        addSubview(returnIconView)
+
+        configureReturnIcon()
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func applyTypography(_ typography: AgentPaneTypography) {
+        self.typography = typography
+        configureReturnIcon()
+        updateAppearance()
+        needsLayout = true
+    }
+
+    func preferredSize(typography: AgentPaneTypography) -> NSSize {
+        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
+        let textW = ceil(NSAttributedString(string: "Submit", attributes: [.font: font]).size().width)
+        let iconW = ceil(12 * typography.chromeScale)
+        let h = max(32, ceil(32 * typography.chromeScale))
+        let w = max(92, 15 + textW + 6 + iconW + 14)
+        return NSSize(width: w, height: h)
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+        let textSize = titleLabel.attributedStringValue.size()
+        let textW = ceil(textSize.width)
+        let textH = max(16, ceil(textSize.height))
+        let iconSize = ceil(11.5 * typography.chromeScale)
+        let gap: CGFloat = 6
+        let groupW = textW + gap + iconSize
+        let startX = floor((bounds.width - groupW) / 2)
+        titleLabel.frame = NSRect(x: startX, y: floor((bounds.height - textH) / 2), width: textW, height: textH)
+        returnIconView.frame = NSRect(
+            x: startX + textW + gap,
+            y: floor((bounds.height - iconSize) / 2) + 0.5,
+            width: iconSize,
+            height: iconSize
+        )
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        updateAppearance()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        updateAppearance()
+        if inside {
+            onPress?()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func configureReturnIcon() {
+        let cfg = NSImage.SymbolConfiguration(
+            pointSize: max(10, ceil(11 * typography.chromeScale)),
+            weight: .semibold
+        )
+        returnIconView.image = NSImage(systemSymbolName: "return", accessibilityDescription: "Return")?
+            .withSymbolConfiguration(cfg)
+    }
+
+    func updateAppearance() {
+        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
+        titleLabel.attributedStringValue = NSAttributedString(string: "Submit", attributes: [
+            .font: font,
+            .foregroundColor: NSColor.white.withAlphaComponent(isEnabled ? 1.0 : 0.6),
+        ])
+        returnIconView.contentTintColor = NSColor.white.withAlphaComponent(isEnabled ? 0.92 : 0.55)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let base = AppAppearanceSettings.accentColor
+            let srgbBase = base.usingColorSpace(.sRGB) ?? base
+            let fill: NSColor
+            if !isEnabled {
+                fill = srgbBase.withAlphaComponent(0.35)
+            } else if isPressed {
+                fill = srgbBase.blended(withFraction: 0.14, of: .black) ?? srgbBase
+            } else if isHovered {
+                fill = srgbBase.blended(withFraction: 0.12, of: .white) ?? srgbBase
+            } else {
+                fill = srgbBase
+            }
+            layer?.backgroundColor = fill.cgColor
+        }
     }
 }

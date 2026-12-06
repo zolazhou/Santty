@@ -217,16 +217,18 @@ enum AgentComposerCommandsPalettePage {
         }
 
         for cmd in availableCommands {
-            let displayName = cmd.name.hasPrefix("/") ? String(cmd.name.dropFirst()) : cmd.name
-            let slashText = "/\(displayName) "
+            let displayName = cmd.displayName
+            let slashText = cmd.resolvedInsertionText
+            let itemID = cmd.isSkill ? "composer.skill.\(displayName)" : "composer.slash.\(displayName)"
             allItems.append(AppCommand(
-                id: "composer.slash.\(displayName)",
+                id: itemID,
                 title: displayName,
                 shortcut: nil,
                 isEnabled: true,
                 kind: .command,
                 subtitle: cmd.description,
-                symbol: "command",
+                symbol: cmd.isSkill ? "sparkles" : "command",
+                badge: cmd.isSkill ? .skill : nil,
                 perform: { onInsertSlashCommand(slashText) }
             ))
         }
@@ -243,6 +245,52 @@ enum AgentComposerCommandsPalettePage {
             },
             loadItems: { query, _ in
                 CommandPaletteFilter.results(allItems, query: query, kind: nil)
+            }
+        )
+    }
+}
+
+/// Builds the Composer `$` Skills page for Santty's unified Command Palette,
+/// listing only skills exposed by the active agent.
+@MainActor
+enum AgentComposerSkillsPalettePage {
+    static let pageID = "agent.composer.skills"
+
+    static func makePage(
+        providerName: String,
+        availableCommands: [AgentSlashCommand],
+        onInsertSlashCommand: @escaping @MainActor (String) -> Void
+    ) -> CommandPalettePage {
+        let skillItems: [AppCommand] = availableCommands
+            .filter(\.isSkill)
+            .map { cmd in
+                let displayName = cmd.displayName
+                let slashText = cmd.resolvedInsertionText
+                return AppCommand(
+                    id: "composer.skill.\(displayName)",
+                    title: displayName,
+                    shortcut: nil,
+                    isEnabled: true,
+                    kind: .command,
+                    subtitle: cmd.description,
+                    symbol: "sparkles",
+                    badge: .skill,
+                    perform: { onInsertSlashCommand(slashText) }
+                )
+            }
+
+        return CommandPalettePage(
+            id: pageID,
+            title: "\(providerName) Skills",
+            searchPlaceholder: "Search skills…",
+            filterControl: .none,
+            footerHints: "⏎ Insert · ↑↓ Navigate · Esc Close",
+            emptyMessage: { query, _ in
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "No skills available" : "No skills matching \"\(trimmed)\""
+            },
+            loadItems: { query, _ in
+                CommandPaletteFilter.results(skillItems, query: query, kind: nil)
             }
         )
     }

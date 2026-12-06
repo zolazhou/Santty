@@ -76,6 +76,77 @@ enum CodexAppServerProtocol {
         return (models, defaultModelID, defaultReasoning)
     }
 
+    struct SkillEntry: Sendable, Equatable {
+        let name: String
+        let description: String?
+        let path: String
+    }
+
+    static func parseSkills(_ value: AgentJSONValue) -> [SkillEntry] {
+        let groups = value["data"]?.arrayValue ?? []
+        var entries: [SkillEntry] = []
+        var seen = Set<String>()
+
+        func appendSkills(from rawSkills: [AgentJSONValue]) {
+            for item in rawSkills {
+                if item["enabled"]?.boolValue == false { continue }
+                guard let name = item["name"]?.stringValue, !name.isEmpty,
+                      let path = item["path"]?.stringValue, !path.isEmpty
+                else { continue }
+                let normalized = name.lowercased()
+                guard seen.insert(normalized).inserted else { continue }
+                let description = item["shortDescription"]?.stringValue
+                    ?? item["description"]?.stringValue
+                entries.append(SkillEntry(name: name, description: description, path: path))
+            }
+        }
+
+        if !groups.isEmpty {
+            for group in groups {
+                appendSkills(from: group["skills"]?.arrayValue ?? [])
+            }
+        } else if let direct = value["skills"]?.arrayValue {
+            appendSkills(from: direct)
+        }
+        return entries
+    }
+
+    static func slashCommands(from skills: [SkillEntry]) -> [AgentSlashCommand] {
+        skills.map { skill in
+            AgentSlashCommand(
+                name: skill.name,
+                description: skill.description,
+                inputHint: nil,
+                kind: .skill,
+                insertionText: "/\(skill.name) "
+            )
+        }
+    }
+
+    /// Detects a leading `/<skill>` or `$<skill>` invocation matching an installed Codex skill
+    /// so `turn/start` can attach the structured `{"type": "skill", "name": ..., "path": ...}` input.
+    static func extractLeadingSkillInvocation(
+        from text: String,
+        skills: [SkillEntry]
+    ) -> (skill: SkillEntry, rewrittenText: String)? {
+        guard !skills.isEmpty else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first, first == "/" || first == "$" else { return nil }
+
+        let afterPrefix = trimmed.dropFirst()
+        let tokenEnd = afterPrefix.firstIndex(where: \.isWhitespace) ?? afterPrefix.endIndex
+        let token = String(afterPrefix[..<tokenEnd])
+        guard !token.isEmpty else { return nil }
+
+        guard let matched = skills.first(where: { $0.name.caseInsensitiveCompare(token) == .orderedSame }) else {
+            return nil
+        }
+
+        let remainder = String(afterPrefix[tokenEnd...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rewritten = remainder.isEmpty ? "$\(matched.name)" : "$\(matched.name) \(remainder)"
+        return (matched, rewritten)
+    }
+
     static func parseToolCall(from item: AgentJSONValue, fallbackStatus: AgentToolCallStatus) -> AgentToolCallSnapshot? {
         guard let id = item["id"]?.stringValue, !id.isEmpty,
               let type = item["type"]?.stringValue
@@ -182,7 +253,8 @@ enum CodexAppServerProtocol {
         params: AgentJSONValue?
     ) -> AgentApprovalRequest {
         let toolCallID = params?["itemId"]?.stringValue ?? params?["callId"]?.stringValue
-        let reason = params?["reason"]?.stringValue
+        let trimmedReason = params?["reason"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle = (trimmedReason?.isEmpty == false) ? trimmedReason : nil
 
         let kind: AgentToolCallKind
         let title: String
@@ -193,18 +265,19 @@ enum CodexAppServerProtocol {
             kind = .execute
             let command = params?["command"]?.stringValue ?? "Execute command"
             title = "Run command"
-            detail = [command, reason].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            detail = command
 
         case "item/fileChange/requestApproval", "applyPatchApproval":
             kind = .edit
             let root = params?["grantRoot"]?.stringValue
             title = "Apply file changes"
-            detail = [root, reason].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            detail = root
 
         default:
             kind = .other
             title = "Permission request (\(method))"
-            detail = reason ?? params?.prettyPrintedString()
+            let fallback = params?.prettyPrintedString()
+            detail = (fallback?.isEmpty == false && fallback != subtitle) ? fallback : nil
         }
 
         let options = [
@@ -217,6 +290,7 @@ enum CodexAppServerProtocol {
             id: requestID,
             toolCallID: toolCallID,
             title: title,
+            subtitle: subtitle,
             detail: detail?.isEmpty == true ? nil : detail,
             kind: kind,
             options: options

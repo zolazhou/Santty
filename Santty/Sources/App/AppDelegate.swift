@@ -266,6 +266,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
 
+            if self.workspaceViewController?.handleAgentPaneFocusFallbackKeyEvent(event) == true {
+                return nil
+            }
+
             guard AppMenuKeyEquivalents.perform(event, in: NSApp.mainMenu) else {
                 return event
             }
@@ -328,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         commandPaletteWindowController.onCommand = { [weak self] command in
             command.perform()
-            if command.kind == .command || command.id.hasPrefix(AgentSessionsPalettePage.commandIDPrefix) {
+            if command.id != "window.minimize", command.id != "window.close" {
                 self?.workspaceViewController?.restoreFocusAfterCommandPalette()
             }
         }

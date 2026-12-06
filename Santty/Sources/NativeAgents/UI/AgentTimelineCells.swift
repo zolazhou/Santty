@@ -1,14 +1,94 @@
 import AppKit
 
+/// Per-pane typography scale for Native Agent panes, matching terminal zoom
+/// bounds (`8...32`, default `13`, ±1pt steps, `⌘0` reset).
+struct AgentPaneTypography: Equatable, Sendable {
+    static let defaultBaseFontSize: CGFloat = 13
+    static let fontSizeRange: ClosedRange<CGFloat> = 8...32
+    static let `default` = AgentPaneTypography(baseFontSize: defaultBaseFontSize)
+
+    let baseFontSize: CGFloat
+
+    init(baseFontSize: CGFloat = defaultBaseFontSize) {
+        self.baseFontSize = Self.clamp(baseFontSize)
+    }
+
+    static func clamp(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return defaultBaseFontSize }
+        return min(fontSizeRange.upperBound, max(fontSizeRange.lowerBound, value))
+    }
+
+    func zoomed(by delta: CGFloat?) -> AgentPaneTypography {
+        guard let delta else { return .default }
+        return AgentPaneTypography(baseFontSize: baseFontSize + delta)
+    }
+
+    /// Proportional scale factor relative to the 13pt default.
+    var scale: CGFloat {
+        baseFontSize / Self.defaultBaseFontSize
+    }
+
+    /// Bounded scale for compact chrome bars (composer strip/footer, buttons)
+    /// so large zoom levels keep the conversation timeline spacious.
+    var chromeScale: CGFloat {
+        min(1.45, max(0.85, scale))
+    }
+
+    func scaled(_ defaultPoints: CGFloat, minimum: CGFloat = 7) -> CGFloat {
+        max(minimum, ((defaultPoints * scale) * 2).rounded() / 2)
+    }
+
+    func chromeScaled(_ defaultPoints: CGFloat, minimum: CGFloat = 9) -> CGFloat {
+        max(minimum, ((defaultPoints * chromeScale) * 2).rounded() / 2)
+    }
+
+    var userMessageFontSize: CGFloat { scaled(13.5) }
+    var composerInputFontSize: CGFloat { scaled(13.5) }
+    var markdownBaseFontSize: CGFloat { baseFontSize }
+    var codeFontSize: CGFloat { scaled(12) }
+    var codeHeaderFontSize: CGFloat { chromeScaled(11) }
+    var thinkingFontSize: CGFloat { scaled(12.5) }
+    var toolHeaderFontSize: CGFloat { scaled(12.5) }
+    var toolHeaderSuffixFontSize: CGFloat { scaled(12) }
+    var toolDetailLabelFontSize: CGFloat { scaled(11) }
+    var toolDetailMonoFontSize: CGFloat { scaled(11.5) }
+    var approvalAuditFontSize: CGFloat { scaled(12) }
+    var planFontSize: CGFloat { scaled(12) }
+    var noticeFontSize: CGFloat { scaled(12.5) }
+    var handoffFontSize: CGFloat { scaled(11) }
+    var emptyTitleFontSize: CGFloat { scaled(15) }
+    var emptySubtitleFontSize: CGFloat { scaled(12) }
+    var jumpButtonFontSize: CGFloat { chromeScaled(11.5) }
+
+    var approvalTitleFontSize: CGFloat { scaled(14) }
+    var approvalSubtitleFontSize: CGFloat { scaled(12.5) }
+    var approvalBadgeFontSize: CGFloat { chromeScaled(11) }
+    var approvalDetailFontSize: CGFloat { scaled(12.5) }
+    var approvalOptionFontSize: CGFloat { scaled(13.5) }
+    var approvalKeycapFontSize: CGFloat { chromeScaled(11.5) }
+    var approvalButtonFontSize: CGFloat { chromeScaled(13) }
+
+    var composerCwdFontSize: CGFloat { chromeScaled(12) }
+    var composerAgentBadgeFontSize: CGFloat { chromeScaled(11.5) }
+    var composerModelPillFontSize: CGFloat { chromeScaled(12.5) }
+    var composerPermissionPillFontSize: CGFloat { chromeScaled(12) }
+
+    var completionFontSize: CGFloat { chromeScaled(13) }
+}
+
 /// Shared horizontal layout metrics so Timeline, Docked Approval Card, and Composer
 /// share one calm, aligned reading column on wide panes.
 enum AgentColumnMetrics {
     static let maxWidth: CGFloat = 780
     static let sidePadding: CGFloat = 16
 
-    static func columnFrame(in containerWidth: CGFloat) -> (x: CGFloat, width: CGFloat) {
+    static func columnFrame(
+        in containerWidth: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> (x: CGFloat, width: CGFloat) {
         let available = max(140, containerWidth - sidePadding * 2)
-        let width = min(maxWidth, available)
+        let scaledMaxWidth = min(1200, max(maxWidth, ceil(maxWidth * typography.scale)))
+        let width = min(scaledMaxWidth, available)
         let x = floor((containerWidth - width) / 2)
         return (x, width)
     }
@@ -19,6 +99,7 @@ enum AgentColumnMetrics {
 @MainActor
 final class SelectableDisplayTextView: NSTextView {
     var onFocusClick: (() -> Void)?
+    var onReturnFocusToComposer: (() -> Void)?
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
         super.init(frame: frameRect, textContainer: container)
@@ -48,8 +129,12 @@ final class SelectableDisplayTextView: NSTextView {
         textContainerInset = .zero
         isVerticallyResizable = false
         isHorizontallyResizable = false
+        applyMarkdownColorScheme(.current)
+    }
+
+    func applyMarkdownColorScheme(_ scheme: MarkdownColorScheme) {
         linkTextAttributes = [
-            .foregroundColor: AppAppearanceSettings.accentColor,
+            .foregroundColor: scheme.link,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
@@ -58,6 +143,27 @@ final class SelectableDisplayTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         onFocusClick?()
         super.mouseDown(with: event)
+        if selectedRange().length == 0 {
+            onReturnFocusToComposer?()
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        super.copy(sender)
+        setSelectedRange(NSRange(location: 0, length: 0))
+        onReturnFocusToComposer?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+        if mods.isEmpty, event.charactersIgnoringModifiers == "i" {
+            setSelectedRange(NSRange(location: 0, length: 0))
+            onReturnFocusToComposer?()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     static func measureSize(for attributed: NSAttributedString, maxWidth: CGFloat) -> NSSize {
@@ -78,16 +184,139 @@ final class SelectableDisplayTextView: NSTextView {
     }
 }
 
-// MARK: - User Message Cell (Right-Aligned Dark Pill)
+// MARK: - User Message Image Thumbnail Tile
+
+@MainActor
+private final class AgentUserImageThumbnailTile: NSView {
+    private let imageLayerView = NSView()
+    private let fallbackIconView = NSImageView()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var hasThumbnail = false
+
+    var onTap: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.masksToBounds = true
+
+        imageLayerView.wantsLayer = true
+        imageLayerView.layer?.contentsGravity = .resizeAspectFill
+        imageLayerView.layer?.masksToBounds = true
+        addSubview(imageLayerView)
+
+        fallbackIconView.unregisterDraggedTypes()
+        fallbackIconView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Attached image")?
+            .withSymbolConfiguration(.init(pointSize: 20, weight: .regular))
+        fallbackIconView.contentTintColor = NSColor.white.withAlphaComponent(0.42)
+        fallbackIconView.imageScaling = .scaleProportionallyDown
+        fallbackIconView.isHidden = true
+        addSubview(fallbackIconView)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func configure(imagePath: String) {
+        let filename = (imagePath as NSString).lastPathComponent
+        toolTip = filename.isEmpty ? imagePath : filename
+
+        if let cgImage = AgentImageThumbnailCache.shared.thumbnail(for: imagePath, maxPixelSize: 320) {
+            hasThumbnail = true
+            imageLayerView.isHidden = false
+            imageLayerView.layer?.contents = cgImage
+            fallbackIconView.isHidden = true
+        } else {
+            hasThumbnail = false
+            imageLayerView.isHidden = true
+            imageLayerView.layer?.contents = nil
+            fallbackIconView.isHidden = false
+        }
+        updateAppearance()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        imageLayerView.frame = bounds
+        let iconSize: CGFloat = min(28, floor(min(bounds.width, bounds.height) * 0.42))
+        fallbackIconView.frame = NSRect(
+            x: floor((bounds.width - iconSize) / 2),
+            y: floor((bounds.height - iconSize) / 2),
+            width: iconSize,
+            height: iconSize
+        )
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onTap?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(hasThumbnail ? 0.04 : 0.07).cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.white.withAlphaComponent(isHovered ? 0.34 : 0.14).cgColor
+        }
+    }
+}
+
+// MARK: - User Message Cell (Optional Image Thumbnails Above Right-Aligned Dark Pill)
 
 @MainActor
 final class AgentUserMessageCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentUserMessageCell")
 
+    private var thumbnailTiles: [AgentUserImageThumbnailTile] = []
     private let bubbleView = FlippedContainerView()
     private let textView = SelectableDisplayTextView()
     private var currentText = ""
+    private var currentImagePaths: [String] = []
+    private var typography: AgentPaneTypography = .default
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
+    var onPreviewImage: (([String], Int) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -103,30 +332,94 @@ final class AgentUserMessageCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(text: String) {
+    func configure(
+        text: String,
+        imagePaths: [String] = [],
+        typography: AgentPaneTypography = .default
+    ) {
         currentText = text
-        textView.textStorage?.setAttributedString(Self.attributedText(text))
+        currentImagePaths = imagePaths
+        self.typography = typography
+
+        syncThumbnailTiles()
+
+        let hasText = !text.isEmpty
+        bubbleView.isHidden = !hasText
+        if hasText {
+            textView.textStorage?.setAttributedString(Self.attributedText(text, typography: typography))
+        }
         updateColors()
         needsLayout = true
     }
 
+    private func syncThumbnailTiles() {
+        while thumbnailTiles.count < currentImagePaths.count {
+            let tile = AgentUserImageThumbnailTile()
+            addSubview(tile)
+            thumbnailTiles.append(tile)
+        }
+        while thumbnailTiles.count > currentImagePaths.count {
+            let removed = thumbnailTiles.removeLast()
+            removed.removeFromSuperview()
+        }
+
+        let paths = currentImagePaths
+        for (idx, path) in paths.enumerated() {
+            thumbnailTiles[idx].configure(imagePath: path)
+            thumbnailTiles[idx].onTap = { [weak self] in
+                self?.onFocusClick?()
+                self?.onPreviewImage?(paths, idx)
+            }
+        }
+    }
+
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
         let maxBubbleW = max(80, floor(col.width * 0.78))
-        let hPad: CGFloat = 15
-        let vPad: CGFloat = 9
-        let measured = SelectableDisplayTextView.measureSize(
-            for: Self.attributedText(currentText),
-            maxWidth: max(40, maxBubbleW - hPad * 2)
-        )
-        let bubbleW = min(maxBubbleW, max(44, measured.width + hPad * 2))
-        let bubbleH = max(34, bounds.height - 14)
-        let bubbleX = col.x + col.width - bubbleW
+        let rightEdge = col.x + col.width
+        var cursorY: CGFloat = Self.topPadding
 
-        bubbleView.frame = NSRect(x: bubbleX, y: 8, width: bubbleW, height: bubbleH)
-        textView.frame = NSRect(x: hPad, y: vPad, width: max(12, bubbleW - hPad * 2), height: max(14, bubbleH - vPad * 2))
-        textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
+        if !currentImagePaths.isEmpty {
+            let thumbSize = Self.thumbnailSize(for: typography)
+            let gap = Self.thumbnailGap
+            let perRow = max(1, Int(floor((maxBubbleW + gap) / (thumbSize + gap))))
+            let totalCount = currentImagePaths.count
+            var index = 0
+            while index < totalCount {
+                let rowCount = min(perRow, totalCount - index)
+                let rowWidth = CGFloat(rowCount) * thumbSize + CGFloat(rowCount - 1) * gap
+                var x = rightEdge - rowWidth
+                for offset in 0..<rowCount {
+                    thumbnailTiles[index + offset].frame = NSRect(x: x, y: cursorY, width: thumbSize, height: thumbSize)
+                    x += thumbSize + gap
+                }
+                index += rowCount
+                cursorY += thumbSize
+                if index < totalCount {
+                    cursorY += gap
+                }
+            }
+            if !currentText.isEmpty {
+                cursorY += Self.thumbnailsToBubbleSpacing
+            }
+        }
+
+        if !currentText.isEmpty {
+            let hPad: CGFloat = 15
+            let vPad: CGFloat = 9
+            let measured = SelectableDisplayTextView.measureSize(
+                for: Self.attributedText(currentText, typography: typography),
+                maxWidth: max(40, maxBubbleW - hPad * 2)
+            )
+            let bubbleW = min(maxBubbleW, max(44, measured.width + hPad * 2))
+            let bubbleH = max(ceil(typography.userMessageFontSize + 18), measured.height + vPad * 2)
+            let bubbleX = rightEdge - bubbleW
+
+            bubbleView.frame = NSRect(x: bubbleX, y: cursorY, width: bubbleW, height: bubbleH)
+            textView.frame = NSRect(x: hPad, y: vPad, width: max(12, bubbleW - hPad * 2), height: max(12, bubbleH - vPad * 2))
+            textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -142,21 +435,56 @@ final class AgentUserMessageCellView: NSTableCellView {
         }
     }
 
-    static func attributedText(_ text: String) -> NSAttributedString {
+    private static let topPadding: CGFloat = 8
+    private static let bottomPadding: CGFloat = 6
+    private static let thumbnailGap: CGFloat = 8
+    private static let thumbnailsToBubbleSpacing: CGFloat = 8
+
+    static func thumbnailSize(for typography: AgentPaneTypography) -> CGFloat {
+        ceil(76 * max(0.85, min(1.35, typography.scale)))
+    }
+
+    static func attributedText(_ text: String, typography: AgentPaneTypography = .default) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
+        style.lineSpacing = max(2, (3 * typography.scale).rounded())
         return NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
+            .font: NSFont.systemFont(ofSize: typography.userMessageFontSize, weight: .regular),
             .foregroundColor: NSColor.white.withAlphaComponent(0.94),
             .paragraphStyle: style,
         ])
     }
 
-    static func requiredHeight(text: String, width: CGFloat) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width)
+    static func requiredHeight(
+        text: String,
+        imagePaths: [String] = [],
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
         let maxBubbleW = max(80, floor(col.width * 0.78))
-        let textHeight = SelectableDisplayTextView.measureHeight(for: attributedText(text), width: max(40, maxBubbleW - 30))
-        return max(48, textHeight + 18 + 14)
+
+        var total: CGFloat = topPadding + bottomPadding
+
+        if !imagePaths.isEmpty {
+            let thumbSize = thumbnailSize(for: typography)
+            let perRow = max(1, Int(floor((maxBubbleW + thumbnailGap) / (thumbSize + thumbnailGap))))
+            let rowCount = (imagePaths.count + perRow - 1) / perRow
+            total += CGFloat(rowCount) * thumbSize + CGFloat(max(0, rowCount - 1)) * thumbnailGap
+            if !text.isEmpty {
+                total += thumbnailsToBubbleSpacing
+            }
+        }
+
+        if !text.isEmpty {
+            let textHeight = SelectableDisplayTextView.measureHeight(
+                for: attributedText(text, typography: typography),
+                width: max(40, maxBubbleW - 30)
+            )
+            let bubbleH = max(ceil(typography.userMessageFontSize + 18), textHeight + 18)
+            total += bubbleH
+        }
+
+        return max(ceil(typography.userMessageFontSize + 24), total)
     }
 }
 
@@ -167,7 +495,9 @@ final class AgentMarkdownCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentMarkdownCell")
 
     private let textView = SelectableDisplayTextView()
+    private var typography: AgentPaneTypography = .default
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
     override var isFlipped: Bool { true }
 
@@ -179,24 +509,292 @@ final class AgentMarkdownCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(source: String, isFinal: Bool) {
-        let attributed = MarkdownAttributedRenderer.shared.renderProse(source, cacheable: isFinal)
+    func configure(source: String, isFinal: Bool, typography: AgentPaneTypography = .default) {
+        self.typography = typography
+        let scheme = MarkdownColorScheme.current
+        textView.applyMarkdownColorScheme(scheme)
+        let attributed = MarkdownAttributedRenderer.shared.renderProse(
+            source,
+            baseFontSize: typography.markdownBaseFontSize,
+            scheme: scheme,
+            cacheable: isFinal
+        )
         textView.textStorage?.setAttributedString(attributed)
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
         textView.frame = NSRect(x: col.x, y: 4, width: col.width, height: max(12, bounds.height - 8))
         textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
     }
 
-    static func requiredHeight(source: String, isFinal: Bool, width: CGFloat) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width)
-        let attributed = MarkdownAttributedRenderer.shared.renderProse(source, cacheable: isFinal)
+    static func requiredHeight(
+        source: String,
+        isFinal: Bool,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let attributed = MarkdownAttributedRenderer.shared.renderProse(
+            source,
+            baseFontSize: typography.markdownBaseFontSize,
+            cacheable: isFinal
+        )
         let textHeight = SelectableDisplayTextView.measureHeight(for: attributed, width: col.width)
-        return max(24, textHeight + 10)
+        return max(20, textHeight + 10)
+    }
+}
+
+// MARK: - Horizontal Scroll View with Vertical Passthrough
+
+@MainActor
+private final class HorizontalPassthroughScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        let documentWidth = documentView?.frame.width ?? 0
+        let visibleWidth = contentView.bounds.width
+        let canScrollHorizontally = documentWidth > visibleWidth + 0.5
+        if !canScrollHorizontally || abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+            nextResponder?.scrollWheel(with: event)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
+// MARK: - Markdown Table Cell (NSTextTable Card + Horizontal Scroll)
+
+@MainActor
+final class AgentMarkdownTableCellView: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("AgentMarkdownTableCell")
+
+    private struct RenderSignature: Equatable {
+        let source: String
+        let baseFontSize: CGFloat
+        let widthBucket: Int
+        let schemeID: MarkdownColorSchemeID
+    }
+
+    private let cardView = FlippedContainerView()
+    private let tableScrollView = HorizontalPassthroughScrollView()
+    private let tableTextView = SelectableDisplayTextView()
+    private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
+
+    private var rawSource = ""
+    private var isFinal = false
+    private var typography: AgentPaneTypography = .default
+    private var lastSignature: RenderSignature?
+    private var lastRendered: RenderedMarkdownTable?
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isShowingCopiedFeedback = false
+    private var copiedResetWorkItem: DispatchWorkItem?
+
+    var onFocusClick: (() -> Void)? { didSet { tableTextView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { tableTextView.onReturnFocusToComposer = onReturnFocusToComposer } }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        cardView.wantsLayer = true
+        cardView.layer?.cornerRadius = 10
+        cardView.layer?.masksToBounds = true
+        addSubview(cardView)
+
+        tableScrollView.drawsBackground = false
+        tableScrollView.contentView.drawsBackground = false
+        tableScrollView.borderType = .noBorder
+        tableScrollView.hasHorizontalScroller = true
+        tableScrollView.hasVerticalScroller = false
+        tableScrollView.autohidesScrollers = true
+        tableTextView.isHorizontallyResizable = false
+        tableTextView.isVerticallyResizable = false
+        tableTextView.textContainer?.widthTracksTextView = false
+        tableTextView.textContainer?.lineFragmentPadding = 0
+        tableScrollView.documentView = tableTextView
+        cardView.addSubview(tableScrollView)
+
+        copyButton.isBordered = false
+        copyButton.refusesFirstResponder = true
+        copyButton.wantsLayer = true
+        copyButton.layer?.cornerRadius = 6
+        copyButton.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        copyButton.contentTintColor = ListPaneStyle.primaryTextColor
+        copyButton.target = self
+        copyButton.action = #selector(copyTable)
+        copyButton.isHidden = true
+        cardView.addSubview(copyButton)
+
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+        copiedResetWorkItem?.cancel()
+        copiedResetWorkItem = nil
+        isShowingCopiedFeedback = false
+        copyButton.title = "Copy"
+        updateCopyButtonVisibility()
+        tableScrollView.contentView.scroll(to: .zero)
+        tableScrollView.reflectScrolledClipView(tableScrollView.contentView)
+    }
+
+    func configure(source: String, isFinal: Bool, typography: AgentPaneTypography = .default) {
+        let sourceChanged = rawSource != source
+        rawSource = source
+        self.isFinal = isFinal
+        self.typography = typography
+        tableTextView.applyMarkdownColorScheme(.current)
+        copyButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
+        if sourceChanged {
+            copiedResetWorkItem?.cancel()
+            copiedResetWorkItem = nil
+            isShowingCopiedFeedback = false
+            copyButton.title = "Copy"
+            updateCopyButtonVisibility()
+        }
+        updateColors()
+        needsLayout = true
+    }
+
+    @objc func copyTable() {
+        onFocusClick?()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(rawSource, forType: .string)
+        isShowingCopiedFeedback = true
+        copyButton.title = "Copied"
+        updateCopyButtonVisibility()
+        needsLayout = true
+        onReturnFocusToComposer?()
+
+        copiedResetWorkItem?.cancel()
+        let reset = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.isShowingCopiedFeedback = false
+            self.copyButton.title = "Copy"
+            self.updateCopyButtonVisibility()
+            self.needsLayout = true
+        }
+        copiedResetWorkItem = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: reset)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateCopyButtonVisibility()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateCopyButtonVisibility()
+    }
+
+    private func updateCopyButtonVisibility() {
+        copyButton.isHidden = !(isHovered || isShowingCopiedFeedback)
+    }
+
+    override func layout() {
+        super.layout()
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let cardHeight = max(24, bounds.height - 10)
+        cardView.frame = NSRect(x: col.x, y: 5, width: col.width, height: cardHeight)
+
+        let availableWidth = max(120, col.width - 2)
+        let scrollFrame = NSRect(x: 1, y: 1, width: max(20, col.width - 2), height: max(20, cardHeight - 2))
+        tableScrollView.frame = scrollFrame
+
+        let scheme = MarkdownColorScheme.current
+        let signature = RenderSignature(
+            source: rawSource,
+            baseFontSize: typography.markdownBaseFontSize,
+            widthBucket: Int(availableWidth.rounded()),
+            schemeID: scheme.id
+        )
+        let rendered: RenderedMarkdownTable
+        if lastSignature == signature, let cached = lastRendered {
+            rendered = cached
+        } else {
+            rendered = MarkdownAttributedRenderer.shared.renderTable(
+                rawSource,
+                baseFontSize: typography.markdownBaseFontSize,
+                availableWidth: availableWidth,
+                scheme: scheme,
+                cacheable: isFinal
+            )
+            tableTextView.textStorage?.setAttributedString(rendered.attributedString)
+            lastSignature = signature
+            lastRendered = rendered
+        }
+
+        let docWidth = max(scrollFrame.width, ceil(rendered.contentWidth))
+        let docHeight = max(scrollFrame.height, ceil(rendered.contentHeight))
+        tableTextView.frame = NSRect(x: 0, y: 0, width: docWidth, height: docHeight)
+        tableTextView.textContainer?.containerSize = NSSize(width: docWidth, height: .greatestFiniteMagnitude)
+
+        let buttonTextWidth = ceil(copyButton.attributedTitle.size().width)
+        let copyW = max(ceil(48 * typography.chromeScale), buttonTextWidth + 16)
+        let copyH = max(20, ceil(22 * typography.chromeScale))
+        copyButton.frame = NSRect(
+            x: max(6, col.width - copyW - 6),
+            y: 6,
+            width: copyW,
+            height: copyH
+        )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        let scheme = MarkdownColorScheme.current
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            cardView.layer?.backgroundColor = scheme.tableCardBackground.cgColor
+            cardView.layer?.borderWidth = 1
+            cardView.layer?.borderColor = scheme.tableCardBorder.cgColor
+            copyButton.layer?.backgroundColor = scheme.tableCopyButtonBackground.cgColor
+            copyButton.layer?.borderWidth = 1
+            copyButton.layer?.borderColor = scheme.tableCopyButtonBorder.cgColor
+        }
+    }
+
+    static func requiredHeight(
+        source: String,
+        isFinal: Bool,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let availableWidth = max(120, col.width - 2)
+        let rendered = MarkdownAttributedRenderer.shared.renderTable(
+            source,
+            baseFontSize: typography.markdownBaseFontSize,
+            availableWidth: availableWidth,
+            cacheable: isFinal
+        )
+        return max(34, ceil(rendered.contentHeight) + 2 + 10)
     }
 }
 
@@ -213,8 +811,10 @@ final class AgentCodeBlockCellView: NSTableCellView {
     private let codeScrollView = NSScrollView()
     private let codeTextView = SelectableDisplayTextView()
     private var rawCode = ""
+    private var typography: AgentPaneTypography = .default
 
     var onFocusClick: (() -> Void)? { didSet { codeTextView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { codeTextView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
     override var isFlipped: Bool { true }
 
@@ -233,6 +833,7 @@ final class AgentCodeBlockCellView: NSTableCellView {
         headerBar.addSubview(languageLabel)
 
         copyButton.isBordered = false
+        copyButton.refusesFirstResponder = true
         copyButton.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         copyButton.contentTintColor = ListPaneStyle.secondaryTextColor
         copyButton.target = self
@@ -258,19 +859,32 @@ final class AgentCodeBlockCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(language: String?, code: String) {
+    func configure(language: String?, code: String, typography: AgentPaneTypography = .default) {
         rawCode = code
+        self.typography = typography
+        let scheme = MarkdownColorScheme.current
+        codeTextView.applyMarkdownColorScheme(scheme)
+        languageLabel.font = NSFont.monospacedSystemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         languageLabel.stringValue = (language?.isEmpty == false ? language! : "code").lowercased()
+        copyButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         copyButton.title = "Copy"
-        let highlighted = LightweightCodeHighlighter.highlight(code, language: language, fontSize: 12)
+        let highlighted = LightweightCodeHighlighter.highlight(
+            code,
+            language: language,
+            fontSize: typography.codeFontSize,
+            scheme: scheme
+        )
         codeTextView.textStorage?.setAttributedString(highlighted)
+        updateColors()
         needsLayout = true
     }
 
     @objc private func copyCode() {
+        onFocusClick?()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(rawCode, forType: .string)
         copyButton.title = "Copied"
+        onReturnFocusToComposer?()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             self?.copyButton.title = "Copy"
         }
@@ -278,14 +892,18 @@ final class AgentCodeBlockCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
-        let cardHeight = max(48, bounds.height - 10)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let headerH = Self.headerHeight(for: typography)
+        let cardHeight = max(headerH + 22, bounds.height - 10)
         cardView.frame = NSRect(x: col.x, y: 5, width: col.width, height: cardHeight)
-        headerBar.frame = NSRect(x: 0, y: 0, width: col.width, height: 26)
-        languageLabel.frame = NSRect(x: 12, y: 5, width: max(20, col.width - 80), height: 16)
-        copyButton.frame = NSRect(x: col.width - 62, y: 3, width: 54, height: 20)
+        headerBar.frame = NSRect(x: 0, y: 0, width: col.width, height: headerH)
+        let labelH = max(16, ceil(typography.codeHeaderFontSize + 5))
+        let copyW = ceil(54 * typography.chromeScale)
+        let copyH = max(20, ceil(headerH - 6))
+        languageLabel.frame = NSRect(x: 12, y: floor((headerH - labelH) / 2), width: max(20, col.width - copyW - 26), height: labelH)
+        copyButton.frame = NSRect(x: col.width - copyW - 8, y: floor((headerH - copyH) / 2), width: copyW, height: copyH)
 
-        let scrollFrame = NSRect(x: 12, y: 32, width: max(20, col.width - 24), height: max(12, cardHeight - 40))
+        let scrollFrame = NSRect(x: 12, y: headerH + 6, width: max(20, col.width - 24), height: max(12, cardHeight - headerH - 14))
         codeScrollView.frame = scrollFrame
         if let layoutManager = codeTextView.layoutManager, let container = codeTextView.textContainer {
             layoutManager.ensureLayout(for: container)
@@ -305,18 +923,28 @@ final class AgentCodeBlockCellView: NSTableCellView {
     }
 
     private func updateColors() {
+        let scheme = MarkdownColorScheme.current
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            cardView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.38).cgColor
+            cardView.layer?.backgroundColor = scheme.codeCardBackground.cgColor
             cardView.layer?.borderWidth = 1
-            cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
-            headerBar.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
+            cardView.layer?.borderColor = scheme.codeCardBorder.cgColor
+            headerBar.layer?.backgroundColor = scheme.codeCardHeaderBackground.cgColor
         }
     }
 
-    static func requiredHeight(code: String) -> CGFloat {
+    private static func headerHeight(for typography: AgentPaneTypography) -> CGFloat {
+        ceil(26 * typography.chromeScale)
+    }
+
+    static func requiredHeight(code: String, typography: AgentPaneTypography = .default) -> CGFloat {
         let lineCount = max(1, code.split(separator: "\n", omittingEmptySubsequences: false).count)
-        let codeHeight = CGFloat(lineCount) * 18.0
-        return min(520, codeHeight + 26 + 18 + 10)
+        let font = NSFont.monospacedSystemFont(ofSize: typography.codeFontSize, weight: .regular)
+        let lineSpacing = max(2, (3 * (typography.codeFontSize / 12.0)).rounded())
+        let lineHeight = max(12, ceil(font.ascender - font.descender + font.leading + lineSpacing))
+        let codeHeight = CGFloat(lineCount) * lineHeight
+        let headerH = headerHeight(for: typography)
+        let maxHeight = ceil(520 * max(1, typography.scale))
+        return min(maxHeight, codeHeight + headerH + 18 + 10)
     }
 }
 
@@ -327,15 +955,21 @@ final class AgentThinkingCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentThinkingCell")
 
     private let headerButton = NSButton(title: "", target: nil, action: nil)
+    private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
     private let textView = SelectableDisplayTextView()
+    private var typography: AgentPaneTypography = .default
+    var isShimmerActive: Bool { headerShimmer.isActive }
+    var isShimmerAnimating: Bool { headerShimmer.isAnimating }
     var onToggle: (() -> Void)?
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         headerButton.isBordered = false
+        headerButton.refusesFirstResponder = true
         headerButton.alignment = .left
         headerButton.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
         headerButton.contentTintColor = ListPaneStyle.secondaryTextColor
@@ -348,47 +982,79 @@ final class AgentThinkingCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(text: String, isStreaming: Bool, isExpanded: Bool) {
+    func configure(
+        text: String,
+        isStreaming: Bool,
+        isExpanded: Bool,
+        typography: AgentPaneTypography = .default
+    ) {
+        self.typography = typography
         let chevron = isExpanded ? "⌄" : "›"
         let title = isStreaming ? "Thinking…" : "Thought"
+        headerButton.font = NSFont.systemFont(ofSize: typography.thinkingFontSize, weight: .regular)
+        headerButton.contentTintColor = isStreaming
+            ? NSColor.white.withAlphaComponent(0.92)
+            : ListPaneStyle.secondaryTextColor
         headerButton.title = "\(title)  \(chevron)"
+        headerShimmer.setActive(isStreaming, textWidth: ceil(headerButton.attributedTitle.size().width))
         textView.isHidden = !isExpanded
         if isExpanded {
-            textView.textStorage?.setAttributedString(Self.attributedThinking(text))
+            textView.textStorage?.setAttributedString(Self.attributedThinking(text, typography: typography))
         }
         needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        headerShimmer.updateWindowAttachment(isAttached: window != nil)
     }
 
     @objc private func toggleExpanded() {
         onFocusClick?()
         onToggle?()
+        onReturnFocusToComposer?()
     }
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
-        headerButton.frame = NSRect(x: col.x, y: 2, width: col.width, height: 22)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let headerH = Self.headerHeight(for: typography)
+        headerButton.frame = NSRect(x: col.x, y: 2, width: col.width, height: headerH)
+        headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
         if !textView.isHidden {
-            textView.frame = NSRect(x: col.x + 14, y: 26, width: max(20, col.width - 14), height: max(12, bounds.height - 30))
+            textView.frame = NSRect(x: col.x + 14, y: headerH + 4, width: max(20, col.width - 14), height: max(12, bounds.height - headerH - 8))
             textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
         }
     }
 
-    private static func attributedThinking(_ text: String) -> NSAttributedString {
+    private static func headerHeight(for typography: AgentPaneTypography) -> CGFloat {
+        max(18, ceil(typography.thinkingFontSize + 9.5))
+    }
+
+    private static func attributedThinking(_ text: String, typography: AgentPaneTypography) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
+        style.lineSpacing = max(2, (3 * typography.scale).rounded())
         return NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
+            .font: NSFont.systemFont(ofSize: typography.thinkingFontSize, weight: .regular),
             .foregroundColor: ListPaneStyle.secondaryTextColor,
             .paragraphStyle: style,
         ])
     }
 
-    static func requiredHeight(text: String, isExpanded: Bool, width: CGFloat) -> CGFloat {
-        guard isExpanded else { return 26 }
-        let col = AgentColumnMetrics.columnFrame(in: width)
-        let body = SelectableDisplayTextView.measureHeight(for: attributedThinking(text), width: max(40, col.width - 14))
-        return 30 + min(360, body + 6)
+    static func requiredHeight(
+        text: String,
+        isExpanded: Bool,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let headerH = headerHeight(for: typography)
+        guard isExpanded else { return headerH + 4 }
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let body = SelectableDisplayTextView.measureHeight(
+            for: attributedThinking(text, typography: typography),
+            width: max(40, col.width - 14)
+        )
+        return headerH + 8 + min(ceil(360 * max(1, typography.scale)), body + 6)
     }
 }
 
@@ -399,17 +1065,21 @@ final class AgentToolCallCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentToolCallCell")
 
     private let headerButton = NSButton(title: "", target: nil, action: nil)
+    private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
     private let detailCard = FlippedContainerView()
     private let detailView = SelectableDisplayTextView()
+    private var typography: AgentPaneTypography = .default
 
     var onToggle: (() -> Void)?
     var onFocusClick: (() -> Void)? { didSet { detailView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { detailView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         headerButton.isBordered = false
+        headerButton.refusesFirstResponder = true
         headerButton.alignment = .left
         headerButton.lineBreakMode = .byTruncatingTail
         headerButton.target = self
@@ -428,30 +1098,46 @@ final class AgentToolCallCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(call: AgentToolCallSnapshot, isExpanded: Bool) {
-        headerButton.attributedTitle = Self.headerAttributedTitle(for: call, isExpanded: isExpanded)
+    func configure(
+        call: AgentToolCallSnapshot,
+        isExpanded: Bool,
+        typography: AgentPaneTypography = .default
+    ) {
+        self.typography = typography
+        let isRunning = call.status == .inProgress || call.status == .pending
+        let attributed = Self.headerAttributedTitle(for: call, isExpanded: isExpanded, typography: typography)
+        headerButton.attributedTitle = attributed
+        headerShimmer.setActive(isRunning, textWidth: ceil(attributed.size().width))
         detailCard.isHidden = !isExpanded
         if isExpanded {
-            detailView.textStorage?.setAttributedString(Self.detailAttributedString(for: call))
+            detailView.textStorage?.setAttributedString(Self.detailAttributedString(for: call, typography: typography))
         }
         needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        headerShimmer.updateWindowAttachment(isAttached: window != nil)
     }
 
     @objc private func toggleExpanded() {
         onFocusClick?()
         onToggle?()
+        onReturnFocusToComposer?()
     }
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        let headerH = Self.headerHeight(for: typography)
         let indent: CGFloat = 12
-        headerButton.frame = NSRect(x: col.x + indent, y: 2, width: max(40, col.width - indent), height: 22)
+        headerButton.frame = NSRect(x: col.x + indent, y: 2, width: max(40, col.width - indent), height: headerH)
+        headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
         if !detailCard.isHidden {
             let cardX = col.x + indent
             let cardW = max(40, col.width - indent)
-            let cardH = max(24, bounds.height - 32)
-            detailCard.frame = NSRect(x: cardX, y: 28, width: cardW, height: cardH)
+            let cardH = max(24, bounds.height - headerH - 10)
+            detailCard.frame = NSRect(x: cardX, y: headerH + 6, width: cardW, height: cardH)
             detailView.frame = NSRect(x: 10, y: 8, width: max(20, cardW - 20), height: max(12, cardH - 16))
             detailView.textContainer?.containerSize = NSSize(width: detailView.bounds.width, height: .greatestFiniteMagnitude)
         }
@@ -470,23 +1156,31 @@ final class AgentToolCallCellView: NSTableCellView {
         }
     }
 
-    private static func headerAttributedTitle(for call: AgentToolCallSnapshot, isExpanded: Bool) -> NSAttributedString {
+    private static func headerHeight(for typography: AgentPaneTypography) -> CGFloat {
+        max(18, ceil(typography.toolHeaderFontSize + 9.5))
+    }
+
+    private static func headerAttributedTitle(
+        for call: AgentToolCallSnapshot,
+        isExpanded: Bool,
+        typography: AgentPaneTypography
+    ) -> NSAttributedString {
         let isRunning = call.status == .inProgress || call.status == .pending
         let textColor = isRunning ? NSColor.white.withAlphaComponent(0.76) : ListPaneStyle.secondaryTextColor
         let out = NSMutableAttributedString(string: call.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
+            .font: NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular),
             .foregroundColor: textColor,
         ])
 
         switch call.status {
         case .inProgress:
             out.append(NSAttributedString(string: "  …", attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+                .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
                 .foregroundColor: ListPaneStyle.tertiaryTextColor,
             ]))
         case .failed:
             out.append(NSAttributedString(string: "  · Failed", attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+                .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
                 .foregroundColor: NSColor.systemRed.withAlphaComponent(0.85),
             ]))
         case .pending, .completed:
@@ -496,21 +1190,24 @@ final class AgentToolCallCellView: NSTableCellView {
         let hasDetails = call.rawInput != nil || call.outputText?.isEmpty == false || !call.diffs.isEmpty || !call.locations.isEmpty
         if hasDetails {
             out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+                .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
                 .foregroundColor: ListPaneStyle.tertiaryTextColor,
             ]))
         }
         return out
     }
 
-    private static func detailAttributedString(for call: AgentToolCallSnapshot) -> NSAttributedString {
+    static func detailAttributedString(
+        for call: AgentToolCallSnapshot,
+        typography: AgentPaneTypography
+    ) -> NSAttributedString {
         let output = NSMutableAttributedString()
         let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: typography.toolDetailLabelFontSize, weight: .semibold),
             .foregroundColor: ListPaneStyle.secondaryTextColor,
         ]
         let monoAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
+            .font: NSFont.monospacedSystemFont(ofSize: typography.toolDetailMonoFontSize, weight: .regular),
             .foregroundColor: ListPaneStyle.primaryTextColor,
         ]
 
@@ -528,7 +1225,7 @@ final class AgentToolCallCellView: NSTableCellView {
         for diff in call.diffs {
             output.append(NSAttributedString(string: "Diff \(diff.path):\n", attributes: labelAttrs))
             let diffBody = Self.renderUnifiedPreview(oldText: diff.oldText, newText: diff.newText)
-            output.append(LightweightCodeHighlighter.highlight(diffBody, language: "diff", fontSize: 11.5))
+            output.append(LightweightCodeHighlighter.highlight(diffBody, language: "diff", fontSize: typography.toolDetailMonoFontSize))
             output.append(NSAttributedString(string: "\n"))
         }
         if let text = call.outputText, !text.isEmpty {
@@ -554,12 +1251,21 @@ final class AgentToolCallCellView: NSTableCellView {
         return lines.joined(separator: "\n")
     }
 
-    static func requiredHeight(call: AgentToolCallSnapshot, isExpanded: Bool, width: CGFloat) -> CGFloat {
-        guard isExpanded else { return 26 }
-        let col = AgentColumnMetrics.columnFrame(in: width)
+    static func requiredHeight(
+        call: AgentToolCallSnapshot,
+        isExpanded: Bool,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let headerH = headerHeight(for: typography)
+        guard isExpanded else { return headerH + 4 }
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
         let detailWidth = max(40, col.width - 12 - 20)
-        let bodyHeight = SelectableDisplayTextView.measureHeight(for: detailAttributedString(for: call), width: detailWidth)
-        return 34 + min(420, bodyHeight + 18)
+        let bodyHeight = SelectableDisplayTextView.measureHeight(
+            for: detailAttributedString(for: call, typography: typography),
+            width: detailWidth
+        )
+        return headerH + 12 + min(ceil(420 * max(1, typography.scale)), bodyHeight + 18)
     }
 }
 
@@ -570,6 +1276,7 @@ final class AgentApprovalCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentApprovalCell")
 
     private let label = NSTextField(labelWithString: "")
+    private var typography: AgentPaneTypography = .default
     var onDecision: ((String, AgentApprovalDecision) -> Void)?
     var onFocusClick: (() -> Void)?
 
@@ -586,7 +1293,13 @@ final class AgentApprovalCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(request: AgentApprovalRequest, resolution: AgentApprovalDecision?) {
+    func configure(
+        request: AgentApprovalRequest,
+        resolution: AgentApprovalDecision?,
+        typography: AgentPaneTypography = .default
+    ) {
+        self.typography = typography
+        label.font = NSFont.systemFont(ofSize: typography.approvalAuditFontSize, weight: .regular)
         switch resolution {
         case let .selected(optionID):
             let name = request.options.first(where: { $0.id == optionID })?.label ?? optionID
@@ -601,12 +1314,16 @@ final class AgentApprovalCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
-        label.frame = NSRect(x: col.x + 12, y: 3, width: max(20, col.width - 12), height: 18)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        label.frame = NSRect(x: col.x + 12, y: 3, width: max(20, col.width - 12), height: max(14, bounds.height - 6))
     }
 
-    static func requiredHeight(request: AgentApprovalRequest, width: CGFloat) -> CGFloat {
-        24
+    static func requiredHeight(
+        request: AgentApprovalRequest,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        max(18, ceil(typography.approvalAuditFontSize + 12))
     }
 }
 
@@ -618,6 +1335,9 @@ final class AgentPlanCellView: NSTableCellView {
 
     private let cardView = FlippedContainerView()
     private let textView = SelectableDisplayTextView()
+    private var typography: AgentPaneTypography = .default
+    var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
 
     override var isFlipped: Bool { true }
 
@@ -633,14 +1353,15 @@ final class AgentPlanCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(entries: [AgentPlanEntry]) {
-        textView.textStorage?.setAttributedString(Self.attributedPlan(entries))
+    func configure(entries: [AgentPlanEntry], typography: AgentPaneTypography = .default) {
+        self.typography = typography
+        textView.textStorage?.setAttributedString(Self.attributedPlan(entries, typography: typography))
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
         cardView.frame = NSRect(x: col.x, y: 4, width: col.width, height: max(30, bounds.height - 8))
         textView.frame = NSRect(x: 12, y: 8, width: max(20, cardView.bounds.width - 24), height: max(12, cardView.bounds.height - 16))
         textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
@@ -654,13 +1375,13 @@ final class AgentPlanCellView: NSTableCellView {
         }
     }
 
-    private static func attributedPlan(_ entries: [AgentPlanEntry]) -> NSAttributedString {
+    private static func attributedPlan(_ entries: [AgentPlanEntry], typography: AgentPaneTypography) -> NSAttributedString {
         let out = NSMutableAttributedString(string: "Plan\n", attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: typography.planFontSize, weight: .semibold),
             .foregroundColor: ListPaneStyle.secondaryTextColor,
         ])
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
+        style.lineSpacing = max(2, (3 * typography.scale).rounded())
         for entry in entries {
             let bullet: String
             let color: NSColor
@@ -670,12 +1391,12 @@ final class AgentPlanCellView: NSTableCellView {
             case .completed: bullet = "● "; color = NSColor(srgbRed: 0.45, green: 0.85, blue: 0.56, alpha: 1.0)
             }
             out.append(NSAttributedString(string: bullet, attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .font: NSFont.systemFont(ofSize: typography.planFontSize, weight: .medium),
                 .foregroundColor: color,
                 .paragraphStyle: style,
             ]))
             out.append(NSAttributedString(string: "\(entry.content)\n", attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+                .font: NSFont.systemFont(ofSize: typography.planFontSize, weight: .regular),
                 .foregroundColor: ListPaneStyle.primaryTextColor,
                 .paragraphStyle: style,
             ]))
@@ -683,10 +1404,17 @@ final class AgentPlanCellView: NSTableCellView {
         return out
     }
 
-    static func requiredHeight(entries: [AgentPlanEntry], width: CGFloat) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width)
-        let h = SelectableDisplayTextView.measureHeight(for: attributedPlan(entries), width: max(40, col.width - 24))
-        return max(40, h + 24)
+    static func requiredHeight(
+        entries: [AgentPlanEntry],
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let h = SelectableDisplayTextView.measureHeight(
+            for: attributedPlan(entries, typography: typography),
+            width: max(40, col.width - 24)
+        )
+        return max(36, h + 24)
     }
 }
 
@@ -695,6 +1423,11 @@ final class AgentNoticeCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentNoticeCell")
 
     private let label = NSTextField(wrappingLabelWithString: "")
+    private lazy var shimmer = AgentTextShimmer(targetView: label)
+    private var typography: AgentPaneTypography = .default
+
+    var isShimmerActive: Bool { shimmer.isActive }
+    var isShimmerAnimating: Bool { shimmer.isAnimating }
 
     override var isFlipped: Bool { true }
 
@@ -707,23 +1440,48 @@ final class AgentNoticeCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(text: String, isError: Bool) {
+    func configure(
+        text: String,
+        isError: Bool,
+        isShimmering: Bool = false,
+        typography: AgentPaneTypography = .default
+    ) {
+        self.typography = typography
+        label.font = NSFont.systemFont(ofSize: typography.noticeFontSize, weight: .regular)
         label.stringValue = text
-        label.textColor = isError ? NSColor.systemRed : ListPaneStyle.secondaryTextColor
+        if isError {
+            label.textColor = NSColor.systemRed
+        } else if isShimmering {
+            label.textColor = NSColor.white.withAlphaComponent(0.92)
+        } else {
+            label.textColor = ListPaneStyle.secondaryTextColor
+        }
+        let textW = ceil(label.attributedStringValue.size().width)
+        shimmer.setActive(isShimmering && !isError && !text.isEmpty, textWidth: textW)
         needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        shimmer.updateWindowAttachment(isAttached: window != nil)
     }
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
-        label.frame = NSRect(x: col.x + 12, y: 4, width: max(20, col.width - 12), height: max(16, bounds.height - 8))
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+        label.frame = NSRect(x: col.x + 12, y: 4, width: max(20, col.width - 12), height: max(14, bounds.height - 8))
+        shimmer.updateLayout(textWidth: ceil(label.attributedStringValue.size().width))
     }
 
-    static func requiredHeight(text: String, width: CGFloat) -> CGFloat {
-        let col = AgentColumnMetrics.columnFrame(in: width)
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5, weight: .regular)]
+    static func requiredHeight(
+        text: String,
+        width: CGFloat,
+        typography: AgentPaneTypography = .default
+    ) -> CGFloat {
+        let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: typography.noticeFontSize, weight: .regular)]
         let h = SelectableDisplayTextView.measureHeight(for: NSAttributedString(string: text, attributes: attrs), width: max(40, col.width - 12))
-        return max(26, h + 8)
+        return max(ceil(typography.noticeFontSize + 13.5), h + 8)
     }
 }
 
@@ -737,6 +1495,7 @@ final class AgentHandoffCellView: NSTableCellView {
     private let rightLine = NSView()
     private let pillView = FlippedContainerView()
     private let label = NSTextField(labelWithString: "")
+    private var typography: AgentPaneTypography = .default
 
     override var isFlipped: Bool { true }
 
@@ -764,7 +1523,13 @@ final class AgentHandoffCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(fromProvider: NativeAgentProviderID, toProvider: NativeAgentProviderID) {
+    func configure(
+        fromProvider: NativeAgentProviderID,
+        toProvider: NativeAgentProviderID,
+        typography: AgentPaneTypography = .default
+    ) {
+        self.typography = typography
+        label.font = NSFont.systemFont(ofSize: typography.handoffFontSize, weight: .medium)
         let fromName = NativeAgentSettingsStore.shared.descriptor(for: fromProvider)?.displayName ?? fromProvider.rawValue
         let toName = NativeAgentSettingsStore.shared.descriptor(for: toProvider)?.displayName ?? toProvider.rawValue
         label.stringValue = "Switched from \(fromName) to \(toName) · Context carried over"
@@ -773,15 +1538,18 @@ final class AgentHandoffCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width)
+        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
         let midY = floor(bounds.height / 2)
-        let textW = ceil(label.attributedStringValue.size().width)
+        let textSize = label.attributedStringValue.size()
+        let textW = ceil(textSize.width)
+        let labelH = max(15, ceil(textSize.height) + 2)
         let pillW = min(col.width, max(120, textW + 22))
-        let pillH: CGFloat = 20
+        let pillH = Self.pillHeight(for: typography)
         let pillX = col.x + floor((col.width - pillW) / 2)
 
+        pillView.layer?.cornerRadius = pillH / 2
         pillView.frame = NSRect(x: pillX, y: floor((bounds.height - pillH) / 2), width: pillW, height: pillH)
-        label.frame = NSRect(x: 10, y: 2, width: max(20, pillW - 20), height: 15)
+        label.frame = NSRect(x: 10, y: floor((pillH - labelH) / 2), width: max(20, pillW - 20), height: labelH)
 
         let lineGap: CGFloat = 10
         let leftW = max(0, pillX - lineGap - col.x)
@@ -808,7 +1576,11 @@ final class AgentHandoffCellView: NSTableCellView {
         }
     }
 
-    static func requiredHeight() -> CGFloat {
-        36
+    private static func pillHeight(for typography: AgentPaneTypography) -> CGFloat {
+        max(18, ceil(typography.handoffFontSize + 9))
+    }
+
+    static func requiredHeight(typography: AgentPaneTypography = .default) -> CGFloat {
+        pillHeight(for: typography) + 16
     }
 }

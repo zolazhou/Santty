@@ -3,7 +3,7 @@ import AppKit
 /// Host container matching Santty's pane chrome (`ListPaneHostView` / `TerminalPaneHostView`):
 /// vibrancy, corner radius, focus border, `PaneNameBadgeView`, and global dark appearance inheritance.
 @MainActor
-final class AgentSessionHostView: NSView {
+final class AgentSessionHostView: NSView, NSMenuItemValidation {
     private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(
         tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
     )
@@ -13,12 +13,26 @@ final class AgentSessionHostView: NSView {
     let composerView = AgentComposerView()
     let completionPanelView = AgentComposerCompletionPanelView()
 
+    private(set) var typography: AgentPaneTypography = .default
     var onFocus: (() -> Void)?
+    var onFocusComposerFallback: (() -> Void)?
     var isFocused = false
     var isFloating = false
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+
+    var canPerformZoom: Bool {
+        guard !isHiddenOrHasHiddenAncestor, let window, window.attachedSheet == nil else {
+            return false
+        }
+        guard let firstResponder = window.firstResponder else { return false }
+        if firstResponder === self { return true }
+        if let view = firstResponder as? NSView {
+            return view.isDescendant(of: self)
+        }
+        return false
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -30,6 +44,9 @@ final class AgentSessionHostView: NSView {
         addSubview(composerView)
         addSubview(completionPanelView)
         addSubview(nameBadge)
+        composerView.textView.onPerformFontKeyEquivalent = { [weak self] event in
+            self?.performFontKeyEquivalent(event) ?? false
+        }
         updateAppearance()
     }
 
@@ -38,9 +55,80 @@ final class AgentSessionHostView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    @objc func increaseFontSize(_ sender: Any?) { _ = zoom(by: 1) }
+    @objc func decreaseFontSize(_ sender: Any?) { _ = zoom(by: -1) }
+    @objc func resetFontSize(_ sender: Any?) { _ = zoom(by: nil) }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(increaseFontSize(_:)),
+             #selector(decreaseFontSize(_:)),
+             #selector(resetFontSize(_:)):
+            return canPerformZoom
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func zoom(by delta: CGFloat?) -> Bool {
+        guard canPerformZoom else { return false }
+        applyTypography(typography.zoomed(by: delta))
+        return true
+    }
+
+    func applyTypography(_ next: AgentPaneTypography) {
+        guard typography != next else { return }
+        typography = next
+        timelineView.applyTypography(next)
+        approvalPanelView.applyTypography(next)
+        composerView.applyTypography(next)
+        completionPanelView.applyTypography(next)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if performFontKeyEquivalent(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func performFontKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.window == nil || event.window === window else {
+            return false
+        }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+        guard modifiers == .command || modifiers == [.command, .shift] else { return false }
+        let delta: CGFloat?
+        switch event.charactersIgnoringModifiers {
+        case "=", "+":
+            delta = 1
+        case "-" where modifiers == .command:
+            delta = -1
+        case "0" where modifiers == .command:
+            delta = nil
+        default:
+            return false
+        }
+        return zoom(by: delta)
+    }
+
     override func mouseDown(with event: NSEvent) {
         onFocus?()
         super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+        if mods.isEmpty, event.charactersIgnoringModifiers == "i" {
+            onFocusComposerFallback?()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -52,9 +140,10 @@ final class AgentSessionHostView: NSView {
         super.layout()
         vibrancyView.frame = bounds
         let contentBounds = bounds.insetBy(dx: 2, dy: 2)
+        let minComposerH = min(114, ceil(114 * typography.chromeScale))
         let composerH = min(
-            max(114, composerView.preferredHeight(forWidth: contentBounds.width)),
-            max(114, floor(contentBounds.height * 0.42))
+            max(minComposerH, composerView.preferredHeight(forWidth: contentBounds.width)),
+            max(minComposerH, floor(contentBounds.height * 0.50))
         )
         let approvalH: CGFloat = approvalPanelView.hasPendingApproval
             ? min(
@@ -62,12 +151,24 @@ final class AgentSessionHostView: NSView {
                 max(120, floor((contentBounds.height - composerH) * 0.62))
             )
             : 0
-        let timelineH = max(0, contentBounds.height - composerH - approvalH)
-        timelineView.frame = NSRect(x: contentBounds.minX, y: contentBounds.minY, width: contentBounds.width, height: timelineH)
-        approvalPanelView.frame = NSRect(x: contentBounds.minX, y: timelineView.frame.maxY, width: contentBounds.width, height: approvalH)
-        composerView.frame = NSRect(x: contentBounds.minX, y: approvalPanelView.frame.maxY, width: contentBounds.width, height: composerH)
+        // Extend the timeline to the bottom edge of the pane so scrolled content passes
+        // behind the frosted-glass Composer/Approval overlay; reserve clearance via contentInsets.
+        timelineView.frame = contentBounds
+        composerView.frame = NSRect(
+            x: contentBounds.minX,
+            y: contentBounds.maxY - composerH,
+            width: contentBounds.width,
+            height: composerH
+        )
+        approvalPanelView.frame = NSRect(
+            x: contentBounds.minX,
+            y: composerView.frame.minY - approvalH,
+            width: contentBounds.width,
+            height: approvalH
+        )
+        timelineView.setBottomContentInset(composerH + approvalH)
         if completionPanelView.isShown {
-            let col = AgentColumnMetrics.columnFrame(in: contentBounds.width)
+            let col = AgentColumnMetrics.columnFrame(in: contentBounds.width, typography: typography)
             let anchorTopY = (approvalPanelView.hasPendingApproval ? approvalPanelView.frame.minY : composerView.frame.minY) - 6
             let availableAbove = max(44, anchorTopY - (contentBounds.minY + 8))
             let panelH = min(completionPanelView.preferredHeight, availableAbove)
@@ -139,6 +240,7 @@ final class AgentSessionPaneController: PaneControlling {
     private var needsInitialThreadLoad: Bool
     private var startedOnce = false
     private var isClosed = false
+    private var isFocusingComposer = false
 
     private(set) lazy var closeHandle: PaneCloseHandle = PaneCloseHandle(
         id: id,
@@ -160,6 +262,7 @@ final class AgentSessionPaneController: PaneControlling {
 
     var hostView: NSView { container }
     var focusTargetView: NSView { container.composerView.textView }
+    var fontSize: CGFloat { container.typography.baseFontSize }
     var providerID: NativeAgentProviderID { state.providerID }
     var isLive: Bool {
         if case .ready = state.connectionState { return true }
@@ -176,9 +279,11 @@ final class AgentSessionPaneController: PaneControlling {
     var onFocusRequest: ((PaneID) -> Void)?
     var onTitleChange: ((PaneID) -> Void)?
     var onStatePersistChange: ((PaneID) -> Void)?
+    var onProviderUsed: ((NativeAgentProviderID) -> Void)?
     var onNotableTransition: ((PaneID, AgentNotableTransition) -> Void)?
     var onOpenSessionsPalette: ((PaneID, CommandPalettePresentation) -> Void)?
     var onOpenComposerCommandsPalette: ((PaneID, String) -> Void)?
+    var onOpenComposerSkillsPalette: ((PaneID, String) -> Void)?
 
     var hasPresentedFloatingPicker: Bool {
         modelPickerPopover?.isShown == true
@@ -250,6 +355,28 @@ final class AgentSessionPaneController: PaneControlling {
         container.layoutSubtreeIfNeeded()
     }
 
+    func focusComposerInput(forceReactivate: Bool = false) {
+        guard !isClosed, !hasPresentedFloatingPicker, !isFocusingComposer else { return }
+        let textView = container.composerView.textView
+        guard let window = textView.window, window.attachedSheet == nil else { return }
+        isFocusingComposer = true
+        defer { isFocusingComposer = false }
+        if forceReactivate, window.firstResponder === textView {
+            window.makeFirstResponder(nil)
+        }
+        if window.firstResponder !== textView {
+            window.makeFirstResponder(textView)
+        } else if textView.inputContext !== NSTextInputContext.current {
+            window.makeFirstResponder(nil)
+            window.makeFirstResponder(textView)
+        }
+    }
+
+    @discardableResult
+    func zoom(by delta: CGFloat?) -> Bool {
+        container.zoom(by: delta)
+    }
+
     func setNameVisible(_ visible: Bool) {
         container.nameBadge.isRevealed = visible
     }
@@ -265,18 +392,25 @@ final class AgentSessionPaneController: PaneControlling {
         container.updateAppearance()
     }
 
-    func sendUserMessage(_ text: String) {
+    func sendUserMessage(_ text: String, attachments: [AgentPromptAttachment] = []) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isClosed else { return }
+        guard (!trimmed.isEmpty || !attachments.isEmpty), !isClosed else { return }
 
-        if handleDirectSlashCommand(trimmed) {
+        if attachments.isEmpty, handleDirectSlashCommand(trimmed) {
             return
         }
         guard !state.isBusy else { return }
 
+        onProviderUsed?(state.providerID)
+
+        let submission = Self.prepareUserSubmission(
+            trimmedText: trimmed,
+            attachments: attachments,
+            workingDirectory: state.workingDirectory
+        )
         let priorTurns = state.turns
         let turnID = UUID().uuidString
-        state.beginUserTurn(turnID: turnID, text: trimmed)
+        state.beginUserTurn(turnID: turnID, text: submission.displayText, imagePaths: submission.imagePaths)
         container.timelineView.scrollToBottom(animated: false)
 
         promptTask?.cancel()
@@ -301,20 +435,90 @@ final class AgentSessionPaneController: PaneControlling {
                     priorTurns: priorTurns,
                     fromProvider: fromProvider,
                     toProvider: self.state.providerID,
-                    newUserMessage: trimmed
+                    newUserMessage: submission.wireText
                 )
             } else {
-                wireText = trimmed
+                wireText = submission.wireText
             }
 
             do {
-                try await activeAdapter.sendPrompt(.init(turnID: turnID, text: wireText))
+                try await activeAdapter.sendPrompt(.init(
+                    turnID: turnID,
+                    text: wireText,
+                    attachments: submission.resolvedAttachments
+                ))
             } catch is CancellationError {
                 // Handled by cancelTurn
             } catch {
                 // Adapter already emits structured `.error` or `.disconnected` into `events`.
             }
         }
+    }
+
+    static func composeUserPromptText(
+        trimmedText: String,
+        attachments: [AgentPromptAttachment],
+        workingDirectory: String
+    ) -> String {
+        guard !attachments.isEmpty else { return trimmedText }
+        let mentions = attachments.map { attachment -> String in
+            let path = attachment.displayPath(relativeTo: workingDirectory)
+            return path.contains(where: \.isWhitespace) ? "@\"\(path)\"" : "@\(path)"
+        }.joined(separator: " ")
+        if trimmedText.isEmpty {
+            return mentions
+        }
+        return "\(mentions)\n\(trimmedText)"
+    }
+
+    static func prepareUserSubmission(
+        trimmedText: String,
+        attachments: [AgentPromptAttachment],
+        workingDirectory: String
+    ) -> (displayText: String, imagePaths: [String], wireText: String, resolvedAttachments: [AgentPromptAttachment]) {
+        let extractedInline = AgentUserImageExtractor.extract(
+            from: trimmedText,
+            workingDirectory: workingDirectory
+        )
+
+        var imagePaths: [String] = []
+        var seenImagePaths = Set<String>()
+        var nonImageAttachments: [AgentPromptAttachment] = []
+        var resolvedAttachments = attachments
+        var existingAttachmentURLs = Set(attachments.map { $0.url.standardizedFileURL })
+
+        for attachment in attachments {
+            if attachment.isImage {
+                let path = attachment.url.standardizedFileURL.path
+                if seenImagePaths.insert(path).inserted {
+                    imagePaths.append(path)
+                }
+            } else {
+                nonImageAttachments.append(attachment)
+            }
+        }
+
+        for inlinePath in extractedInline.imagePaths {
+            if seenImagePaths.insert(inlinePath).inserted {
+                imagePaths.append(inlinePath)
+            }
+            let url = URL(fileURLWithPath: inlinePath).standardizedFileURL
+            if existingAttachmentURLs.insert(url).inserted {
+                resolvedAttachments.append(AgentPromptAttachment(url: url, isImage: true))
+            }
+        }
+
+        let displayText = composeUserPromptText(
+            trimmedText: extractedInline.cleanedText,
+            attachments: nonImageAttachments,
+            workingDirectory: workingDirectory
+        )
+        let wireText = composeUserPromptText(
+            trimmedText: trimmedText,
+            attachments: attachments,
+            workingDirectory: workingDirectory
+        )
+        return (displayText, imagePaths, wireText, resolvedAttachments)
     }
 
     private func handleDirectSlashCommand(_ trimmed: String) -> Bool {
@@ -426,6 +630,7 @@ final class AgentSessionPaneController: PaneControlling {
             title: "Switch Agent",
             activeProviderID: state.providerID,
             previousFirstResponder: container.composerView.textView,
+            restoreFocusOnSelect: true,
             onSelect: { [weak self] providerID in
                 self?.switchProvider(to: providerID)
             },
@@ -494,10 +699,12 @@ final class AgentSessionPaneController: PaneControlling {
 
         needsInitialThreadLoad = false
         state.prepareProviderSwitch(to: nextProvider)
+        onProviderUsed?(nextProvider)
         pendingResumeSessionID = state.resumableNativeSessionID(for: nextProvider)
         pendingModelID = nil
         pendingReasoningEffort = nil
         syncViews(immediate: true)
+        if container.isFocused { focusComposerInput() }
         await persistCurrentThreadNow()
         onTitleChange?(id)
         onStatePersistChange?(id)
@@ -534,6 +741,7 @@ final class AgentSessionPaneController: PaneControlling {
         pendingReasoningEffort = state.selectedReasoningEffort
         syncViews(immediate: true)
         container.timelineView.scrollToBottom(animated: false)
+        if container.isFocused { focusComposerInput() }
         onTitleChange?(id)
         onStatePersistChange?(id)
         connect()
@@ -561,6 +769,7 @@ final class AgentSessionPaneController: PaneControlling {
         guard !isClosed else { return }
         state.resetForNewThread()
         syncViews(immediate: true)
+        if container.isFocused { focusComposerInput() }
         onTitleChange?(id)
         onStatePersistChange?(id)
         connect()
@@ -726,11 +935,20 @@ final class AgentSessionPaneController: PaneControlling {
         container.onFocus = { [weak self] in
             guard let self else { return }
             self.onFocusRequest?(self.id)
+            self.focusComposerInput()
+        }
+        container.onFocusComposerFallback = { [weak self] in
+            guard let self else { return }
+            self.onFocusRequest?(self.id)
+            self.focusComposerInput(forceReactivate: true)
         }
 
         container.timelineView.onFocusRequest = { [weak self] in
             guard let self else { return }
             self.onFocusRequest?(self.id)
+        }
+        container.timelineView.onReturnFocusToComposer = { [weak self] in
+            self?.focusComposerInput()
         }
         container.timelineView.onApprovalDecision = { [weak self] requestID, decision in
             self?.respondToApproval(requestID: requestID, decision: decision)
@@ -743,6 +961,9 @@ final class AgentSessionPaneController: PaneControlling {
             guard let self else { return }
             self.onFocusRequest?(self.id)
         }
+        container.approvalPanelView.onReturnFocusToComposer = { [weak self] in
+            self?.focusComposerInput()
+        }
         container.approvalPanelView.onDecision = { [weak self] requestID, decision in
             self?.respondToApproval(requestID: requestID, decision: decision)
         }
@@ -751,8 +972,11 @@ final class AgentSessionPaneController: PaneControlling {
             guard let self else { return }
             self.onFocusRequest?(self.id)
         }
-        container.composerView.onSend = { [weak self] text in
-            self?.sendUserMessage(text)
+        container.composerView.onReturnFocusToComposer = { [weak self] in
+            self?.focusComposerInput()
+        }
+        container.composerView.onSend = { [weak self] text, attachments in
+            self?.sendUserMessage(text, attachments: attachments)
         }
         container.composerView.onStop = { [weak self] in
             self?.cancelActiveTurn()
@@ -877,6 +1101,21 @@ final class AgentSessionPaneController: PaneControlling {
                 let items = buildSlashCompletionItems(query: query)
                 container.completionPanelView.update(items: items)
             }
+        case let .skillCommand(range, query):
+            completionSearchTask?.cancel()
+            if let openSkillsPalette = onOpenComposerSkillsPalette {
+                dismissCompletion()
+                let nsText = textView.string as NSString
+                if range.location != NSNotFound, range.location + range.length <= nsText.length {
+                    textView.replaceCharacters(in: range, with: "")
+                    textView.setSelectedRange(NSRange(location: range.location, length: 0))
+                    textView.onTextHeightChange?()
+                }
+                openSkillsPalette(id, query)
+            } else {
+                let items = buildSkillCompletionItems(query: query)
+                container.completionPanelView.update(items: items)
+            }
         case let .fileMention(_, query):
             completionSearchTask?.cancel()
             let directory = state.workingDirectory
@@ -914,21 +1153,47 @@ final class AgentSessionPaneController: PaneControlling {
             )
         }
         for cmd in state.availableCommands {
-            let displayName = cmd.name.hasPrefix("/") ? String(cmd.name.dropFirst()) : cmd.name
-            let slashName = "/\(displayName)"
+            let displayName = cmd.displayName
+            let itemID = cmd.isSkill ? "agent-skill:\(displayName)" : "agent:/\(displayName)"
             candidates.append(AgentCompletionItem(
-                id: "agent:\(slashName)",
+                id: itemID,
                 title: displayName,
                 subtitle: cmd.description,
-                symbolName: "command",
-                action: .insertText("\(slashName) ")
+                symbolName: cmd.isSkill ? "sparkles" : "command",
+                badge: cmd.isSkill ? "Skill" : nil,
+                isSkill: cmd.isSkill,
+                action: .insertText(cmd.resolvedInsertionText)
             ))
         }
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return candidates }
         return candidates.filter { item in
-            let haystack = "\(item.title) \(item.subtitle ?? "")".lowercased()
+            let haystack = "\(item.title) \(item.subtitle ?? "") \(item.badge ?? "")".lowercased()
+            return CommandPaletteFilter.matches(query: trimmed, title: haystack)
+        }
+    }
+
+    private func buildSkillCompletionItems(query: String) -> [AgentCompletionItem] {
+        let candidates: [AgentCompletionItem] = state.availableCommands
+            .filter(\.isSkill)
+            .map { cmd in
+                let displayName = cmd.displayName
+                return AgentCompletionItem(
+                    id: "agent-skill:\(displayName)",
+                    title: displayName,
+                    subtitle: cmd.description,
+                    symbolName: "sparkles",
+                    badge: "Skill",
+                    isSkill: true,
+                    action: .insertText(cmd.resolvedInsertionText)
+                )
+            }
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return candidates }
+        return candidates.filter { item in
+            let haystack = "\(item.title) \(item.subtitle ?? "") \(item.badge ?? "")".lowercased()
             return CommandPaletteFilter.matches(query: trimmed, title: haystack)
         }
     }
@@ -947,6 +1212,7 @@ final class AgentSessionPaneController: PaneControlling {
             let newCaret = range.location + (insertion as NSString).length
             textView.setSelectedRange(NSRange(location: newCaret, length: 0))
             textView.didChangeText()
+            focusComposerInput()
         case .builtInSessionsPicker:
             textView.replaceCharacters(in: range, with: "")
             textView.didChangeText()

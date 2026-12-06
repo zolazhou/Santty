@@ -248,7 +248,19 @@ final class AgentFloatingPanelController: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard notification.object as AnyObject? === panel else { return }
         guard !isOrderingOut, !isPresenting else { return }
+        let targetWindow = parentWindow
+        let targetResponder = previousFirstResponder
         close(restoreFocus: false)
+        // If dismissing the floating panel returned key status to the parent window
+        // without changing its firstResponder, reactivate its text input context cleanly.
+        DispatchQueue.main.async {
+            guard let targetWindow, targetWindow.isKeyWindow, let targetResponder else { return }
+            if targetWindow.firstResponder === targetResponder,
+               let textView = targetResponder as? NSTextView,
+               textView.inputContext !== NSTextInputContext.current {
+                Self.restoreKeyAndResponder(targetResponder, in: targetWindow)
+            }
+        }
     }
 
     /// Returns `true` when the panel's current field editor has active IME composition (CJK marked text).

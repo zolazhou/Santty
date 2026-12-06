@@ -113,9 +113,28 @@ struct AgentApprovalRequest: Sendable, Equatable, Identifiable {
     let id: String
     let toolCallID: String?
     let title: String
+    let subtitle: String?
     let detail: String?
     let kind: AgentToolCallKind
     let options: [AgentApprovalOption]
+
+    init(
+        id: String,
+        toolCallID: String?,
+        title: String,
+        subtitle: String? = nil,
+        detail: String?,
+        kind: AgentToolCallKind,
+        options: [AgentApprovalOption]
+    ) {
+        self.id = id
+        self.toolCallID = toolCallID
+        self.title = title
+        self.subtitle = subtitle
+        self.detail = detail
+        self.kind = kind
+        self.options = options
+    }
 }
 
 enum AgentPlanStatus: String, Codable, Sendable, Equatable {
@@ -139,10 +158,51 @@ struct AgentPlanEntry: Sendable, Equatable {
     let priority: String?
 }
 
+enum AgentSlashCommandKind: String, Sendable, Equatable, Hashable {
+    case command
+    case skill
+}
+
 struct AgentSlashCommand: Sendable, Equatable, Hashable {
     let name: String
     let description: String?
     let inputHint: String?
+    let kind: AgentSlashCommandKind
+    let insertionText: String?
+
+    init(
+        name: String,
+        description: String?,
+        inputHint: String?,
+        kind: AgentSlashCommandKind = .command,
+        insertionText: String? = nil
+    ) {
+        self.name = name
+        self.description = description
+        self.inputHint = inputHint
+        self.kind = kind
+        self.insertionText = insertionText
+    }
+
+    var isSkill: Bool { kind == .skill }
+
+    /// Clean display title without leading `/` or `skill:` namespace prefix.
+    var displayName: String {
+        var stripped = name.hasPrefix("/") ? String(name.dropFirst()) : name
+        if kind == .skill, stripped.lowercased().hasPrefix("skill:") {
+            stripped = String(stripped.dropFirst("skill:".count))
+        }
+        return stripped
+    }
+
+    /// Exact slash token inserted into the Composer when selected.
+    var resolvedInsertionText: String {
+        if let insertionText, !insertionText.isEmpty {
+            return insertionText
+        }
+        let raw = name.hasPrefix("/") ? String(name.dropFirst()) : name
+        return "/\(raw) "
+    }
 }
 
 enum AgentStopReason: String, Codable, Sendable, Equatable {

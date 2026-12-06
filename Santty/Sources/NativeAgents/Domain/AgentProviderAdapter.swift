@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct AgentSessionStartRequest: Sendable, Equatable {
     let workingDirectory: String
@@ -62,14 +63,57 @@ enum AgentPromptDelivery: String, Sendable, Equatable {
     case followUp
 }
 
+struct AgentPromptAttachment: Sendable, Equatable, Identifiable {
+    let id: UUID
+    let url: URL
+    let displayName: String
+    let isImage: Bool
+    let mimeType: String?
+
+    init(
+        id: UUID = UUID(),
+        url: URL,
+        displayName: String? = nil,
+        isImage: Bool? = nil,
+        mimeType: String? = nil
+    ) {
+        let standardized = url.standardizedFileURL
+        self.id = id
+        self.url = standardized
+        self.displayName = displayName ?? standardized.lastPathComponent
+        let detectedType = UTType(filenameExtension: standardized.pathExtension)
+        let resolvedIsImage = isImage ?? (detectedType?.conforms(to: .image) ?? false)
+        self.isImage = resolvedIsImage
+        self.mimeType = mimeType ?? (resolvedIsImage
+            ? (detectedType?.preferredMIMEType ?? "image/png")
+            : detectedType?.preferredMIMEType)
+    }
+
+    func displayPath(relativeTo workingDirectory: String) -> String {
+        let filePath = url.path
+        let normalizedRoot = URL(fileURLWithPath: workingDirectory).standardizedFileURL.path
+        if normalizedRoot != "/", filePath.hasPrefix(normalizedRoot + "/") {
+            return String(filePath.dropFirst(normalizedRoot.count + 1))
+        }
+        return filePath
+    }
+}
+
 struct AgentPromptRequest: Sendable, Equatable {
     let turnID: String
     let text: String
+    let attachments: [AgentPromptAttachment]
     let delivery: AgentPromptDelivery
 
-    init(turnID: String = UUID().uuidString, text: String, delivery: AgentPromptDelivery = .standard) {
+    init(
+        turnID: String = UUID().uuidString,
+        text: String,
+        attachments: [AgentPromptAttachment] = [],
+        delivery: AgentPromptDelivery = .standard
+    ) {
         self.turnID = turnID
         self.text = text
+        self.attachments = attachments
         self.delivery = delivery
     }
 }

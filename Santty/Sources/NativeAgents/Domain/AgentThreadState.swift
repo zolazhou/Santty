@@ -51,6 +51,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
     let providerID: NativeAgentProviderID?
     let modelID: String?
     let userText: String
+    let userImages: [String]
     var status: AgentTurnStatus
     var items: [AgentTimelineItem]
     var usage: AgentTokenUsage?
@@ -62,6 +63,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
         providerID: NativeAgentProviderID? = nil,
         modelID: String? = nil,
         userText: String,
+        userImages: [String] = [],
         status: AgentTurnStatus = .running,
         items: [AgentTimelineItem] = [],
         usage: AgentTokenUsage? = nil,
@@ -72,6 +74,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
         self.providerID = providerID
         self.modelID = modelID
         self.userText = userText
+        self.userImages = userImages
         self.status = status
         self.items = items
         self.usage = usage
@@ -166,16 +169,26 @@ final class AgentThreadState {
         bumpRevision()
     }
 
-    func beginUserTurn(turnID: String = UUID().uuidString, text: String) {
+    func beginUserTurn(
+        turnID: String = UUID().uuidString,
+        text: String,
+        imagePaths: [String] = []
+    ) {
         if turns.isEmpty || title == "New Chat" {
             let derived = Self.deriveTitle(from: text)
-            if !derived.isEmpty { title = derived }
+            if !derived.isEmpty {
+                title = derived
+            } else if let firstImage = imagePaths.first {
+                let name = (firstImage as NSString).lastPathComponent
+                title = name.isEmpty ? "Image" : Self.deriveTitle(from: name)
+            }
         }
         let turn = AgentTurn(
             id: turnID,
             providerID: providerID,
             modelID: selectedModelID,
             userText: text,
+            userImages: imagePaths,
             status: .running
         )
         turns.append(turn)
@@ -267,7 +280,14 @@ final class AgentThreadState {
                         if !cleaned.isEmpty { return String(cleaned.prefix(140)) }
                     }
                 }
-                return String(last.userText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+                let userCleaned = last.userText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !userCleaned.isEmpty {
+                    return String(userCleaned.prefix(140))
+                }
+                if !last.userImages.isEmpty {
+                    return last.userImages.count == 1 ? "[Image]" : "[\(last.userImages.count) images]"
+                }
+                return ""
             }
             return ""
         }()

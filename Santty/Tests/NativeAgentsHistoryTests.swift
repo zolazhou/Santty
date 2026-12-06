@@ -1255,6 +1255,337 @@ final class NativeAgentsHistoryTests: XCTestCase {
         try await closeController(controller)
     }
 
+    func testLocalSkillNameIndexDiscoversFrontmatterSymlinksAndPlugins() throws {
+        let fm = FileManager.default
+        let fakeHome = tempDir.appendingPathComponent("FakeHome", isDirectory: true)
+        let fakeWorkspace = tempDir.appendingPathComponent("FakeWorkspace", isDirectory: true)
+        let externalSkillTarget = tempDir.appendingPathComponent("ExternalSkillTarget", isDirectory: true)
+
+        try fm.createDirectory(at: fakeHome.appendingPathComponent(".agents/skills", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeHome.appendingPathComponent(".gemini/config/plugins/demo-plugin/skills/plugin-tool", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeWorkspace.appendingPathComponent(".agents/skills/ws_skill_dir", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: externalSkillTarget, withIntermediateDirectories: true)
+
+        try """
+        ---
+        name: "workspace-custom-skill"
+        description: Workspace skill
+        ---
+        Body
+        """.write(
+            to: fakeWorkspace.appendingPathComponent(".agents/skills/ws_skill_dir/SKILL.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try """
+        ---
+        name: plugin-tool-name
+        ---
+        Body
+        """.write(
+            to: fakeHome.appendingPathComponent(".gemini/config/plugins/demo-plugin/skills/plugin-tool/SKILL.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try """
+        ---
+        name: symlinked-skill
+        ---
+        Body
+        """.write(
+            to: externalSkillTarget.appendingPathComponent("SKILL.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try fm.createSymbolicLink(
+            at: fakeHome.appendingPathComponent(".agents/skills/linked-alias"),
+            withDestinationURL: externalSkillTarget
+        )
+
+        let discovered = LocalSkillNameIndex.discoverSkillNames(
+            workingDirectory: fakeWorkspace.path,
+            homeDirectory: fakeHome
+        )
+
+        XCTAssertTrue(discovered.contains("workspace-custom-skill"))
+        XCTAssertTrue(discovered.contains("ws_skill_dir"))
+        XCTAssertTrue(discovered.contains("plugin-tool-name"))
+        XCTAssertTrue(discovered.contains("symlinked-skill"))
+        XCTAssertTrue(discovered.contains("linked-alias"))
+        XCTAssertFalse(discovered.contains("compact"))
+    }
+
+    func testACPPiAndCodexSlashCommandSkillClassification() {
+        // 1. ACP available_commands_update classification via wire tags & known local skills.
+        let acpParams: AgentJSONValue = .object([
+            "update": .object([
+                "sessionUpdate": .string("available_commands_update"),
+                "availableCommands": .array([
+                    .object(["name": .string("compact"), "description": .string("Compact conversation")]),
+                    .object(["name": .string("caveman"), "description": .string("Terse replies")]),
+                    .object([
+                        "name": .string("explicit-meta"),
+                        "description": .string("Meta tagged skill"),
+                        "_meta": .object(["isSkill": .bool(true)]),
+                    ]),
+                    .object([
+                        "name": .string("skill:prefixed"),
+                        "description": .string("Prefixed skill"),
+                    ]),
+                ]),
+            ]),
+        ])
+        let acpEvent = ACPProtocol.parseSessionUpdate(
+            acpParams,
+            activeTurnID: nil,
+            knownSkillNames: ["caveman"]
+        )
+        guard case let .commandsUpdated(acpCommands) = acpEvent else {
+            return XCTFail("Expected commandsUpdated event")
+        }
+        XCTAssertEqual(acpCommands.map(\.displayName), ["compact", "caveman", "explicit-meta", "prefixed"])
+        XCTAssertEqual(acpCommands.map(\.kind), [.command, .skill, .skill, .skill])
+        XCTAssertEqual(acpCommands[3].resolvedInsertionText, "/skill:prefixed ")
+
+        // 2. pi RPC get_commands classification.
+        let piCommandsData: AgentJSONValue = .object([
+            "commands": .array([
+                .object(["name": .string("move"), "description": .string("Move session"), "source": .string("extension")]),
+                .object(["name": .string("skill:ego-browser"), "description": .string("Browser automation"), "source": .string("skill")]),
+            ]),
+        ])
+        let piCommands = PiRPCProtocol.parseAvailableCommands(piCommandsData)
+        XCTAssertEqual(piCommands.count, 2)
+        XCTAssertEqual(piCommands[0].displayName, "move")
+        XCTAssertEqual(piCommands[0].kind, .command)
+        XCTAssertEqual(piCommands[0].resolvedInsertionText, "/move ")
+        XCTAssertEqual(piCommands[1].displayName, "ego-browser")
+        XCTAssertEqual(piCommands[1].kind, .skill)
+        XCTAssertEqual(piCommands[1].resolvedInsertionText, "/skill:ego-browser ")
+
+        // 3. Codex skills/list parsing & leading invocation extraction.
+        let codexSkillsRaw: AgentJSONValue = .object([
+            "data": .array([
+                .object([
+                    "cwd": .string("/tmp/demo"),
+                    "skills": .array([
+                        .object([
+                            "name": .string("flowdeck"),
+                            "description": .string("Xcode build tool"),
+                            "path": .string("/skills/flowdeck/SKILL.md"),
+                            "enabled": .bool(true),
+                        ]),
+                        .object([
+                            "name": .string("disabled-skill"),
+                            "description": .string("Should be skipped"),
+                            "path": .string("/skills/disabled/SKILL.md"),
+                            "enabled": .bool(false),
+                        ]),
+                    ]),
+                ]),
+            ]),
+        ])
+        let codexSkills = CodexAppServerProtocol.parseSkills(codexSkillsRaw)
+        XCTAssertEqual(codexSkills.count, 1)
+        let codexCommands = CodexAppServerProtocol.slashCommands(from: codexSkills)
+        XCTAssertEqual(codexCommands.first?.kind, .skill)
+        XCTAssertEqual(codexCommands.first?.displayName, "flowdeck")
+        XCTAssertEqual(codexCommands.first?.resolvedInsertionText, "/flowdeck ")
+
+        let extracted = CodexAppServerProtocol.extractLeadingSkillInvocation(
+            from: "/flowdeck build tests",
+            skills: codexSkills
+        )
+        XCTAssertEqual(extracted?.skill.name, "flowdeck")
+        XCTAssertEqual(extracted?.skill.path, "/skills/flowdeck/SKILL.md")
+        XCTAssertEqual(extracted?.rewrittenText, "$flowdeck build tests")
+    }
+
+    @MainActor
+    func testComposerCommandsPaletteRendersSkillBadgeAndInsertsResolvedToken() async throws {
+        var insertedText: String?
+        let page = AgentComposerCommandsPalettePage.makePage(
+            providerName: "pi",
+            isBusy: false,
+            availableCommands: [
+                AgentSlashCommand(name: "move", description: "Move session", inputHint: nil, kind: .command),
+                AgentSlashCommand(
+                    name: "skill:ego-browser",
+                    description: "Browser automation",
+                    inputHint: nil,
+                    kind: .skill,
+                    insertionText: "/skill:ego-browser "
+                ),
+            ],
+            makeSessionsPage: { AgentSessionsPalettePage.emptyPlaceholder() },
+            onOpenAgentPicker: {},
+            onOpenModelPicker: {},
+            onOpenPermissionPicker: {},
+            onNewSession: {},
+            onStopTurn: {},
+            onInsertSlashCommand: { insertedText = $0 }
+        )
+
+        let allLoaded = await page.loadItems("", 0)
+        let moveItem = try XCTUnwrap(allLoaded.first { $0.id == "composer.slash.move" })
+        XCTAssertEqual(moveItem.symbol, "command")
+        XCTAssertNil(moveItem.badge)
+
+        let skillItem = try XCTUnwrap(allLoaded.first { $0.id == "composer.skill.ego-browser" })
+        XCTAssertEqual(skillItem.title, "ego-browser")
+        XCTAssertEqual(skillItem.symbol, "sparkles")
+        XCTAssertEqual(skillItem.badge, .skill)
+
+        // Searching "skill" matches skill items via badge text.
+        let filteredBySkill = await page.loadItems("skill", 0)
+        XCTAssertTrue(filteredBySkill.contains { $0.id == "composer.skill.ego-browser" })
+        XCTAssertFalse(filteredBySkill.contains { $0.id == "composer.slash.move" })
+
+        skillItem.perform()
+        XCTAssertEqual(insertedText, "/skill:ego-browser ")
+    }
+
+    @MainActor
+    func testComposerSkillsPaletteListsOnlySkillsAndInsertsResolvedToken() async throws {
+        var insertedText: String?
+        let page = AgentComposerSkillsPalettePage.makePage(
+            providerName: "Antigravity",
+            availableCommands: [
+                AgentSlashCommand(name: "compact", description: "Compact conversation", inputHint: nil, kind: .command),
+                AgentSlashCommand(name: "caveman", description: "Terse replies", inputHint: nil, kind: .skill),
+                AgentSlashCommand(
+                    name: "skill:ego-browser",
+                    description: "Browser automation",
+                    inputHint: nil,
+                    kind: .skill,
+                    insertionText: "/skill:ego-browser "
+                ),
+            ],
+            onInsertSlashCommand: { insertedText = $0 }
+        )
+
+        XCTAssertEqual(page.id, AgentComposerSkillsPalettePage.pageID)
+        XCTAssertEqual(page.title, "Antigravity Skills")
+
+        let loaded = await page.loadItems("", 0)
+        XCTAssertEqual(loaded.map(\.id), ["composer.skill.caveman", "composer.skill.ego-browser"])
+        XCTAssertTrue(loaded.allSatisfy { $0.badge == .skill && $0.symbol == "sparkles" })
+
+        let filtered = await page.loadItems("ego", 0)
+        XCTAssertEqual(filtered.map(\.title), ["ego-browser"])
+        filtered.first?.perform()
+        XCTAssertEqual(insertedText, "/skill:ego-browser ")
+    }
+
+    @MainActor
+    func testAgentPaneFocusFallbackShortcutIAndReadOnlyDisplayViews() async throws {
+        let workspace = WorkspaceViewController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = workspace
+        window.makeKeyAndOrderFront(nil)
+        workspace.view.layoutSubtreeIfNeeded()
+
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.debugLoadForTesting()
+        workspace.newAgentSessionPane(nil)
+
+        let pane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let composerTextView = try XCTUnwrap(pane.focusTargetView as? AgentComposerTextView)
+        XCTAssertTrue(window.firstResponder === composerTextView)
+
+        // Plain `i` while already in Composer must NOT be swallowed by the fallback.
+        let iEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 34, characters: "i"))
+        XCTAssertFalse(workspace.handleAgentPaneFocusFallbackKeyEvent(iEvent))
+
+        // When focus drops to the window root, plain `i` restores focus to the Composer input.
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(window.firstResponder === composerTextView)
+        XCTAssertTrue(workspace.handleAgentPaneFocusFallbackKeyEvent(iEvent))
+        XCTAssertTrue(window.firstResponder === composerTextView)
+
+        // Modified `⌘i` or `⇧I` must NOT trigger the fallback when unfocused.
+        window.makeFirstResponder(nil)
+        let cmdI = try XCTUnwrap(Self.makeKeyEvent(keyCode: 34, characters: "i", modifiers: .command))
+        let shiftI = try XCTUnwrap(Self.makeKeyEvent(keyCode: 34, characters: "I", modifiers: .shift))
+        XCTAssertFalse(workspace.handleAgentPaneFocusFallbackKeyEvent(cmdI))
+        XCTAssertFalse(workspace.handleAgentPaneFocusFallbackKeyEvent(shiftI))
+        XCTAssertFalse(window.firstResponder === composerTextView)
+
+        // When focus is inside a read-only SelectableDisplayTextView with a text selection,
+        // plain `i` clears the selection and returns focus to Composer.
+        let displayText = SelectableDisplayTextView()
+        displayText.frame = NSRect(x: 0, y: 0, width: 200, height: 40)
+        displayText.string = "Agent response snippet"
+        window.contentView?.addSubview(displayText)
+        window.makeFirstResponder(displayText)
+        displayText.setSelectedRange(NSRange(location: 0, length: 5))
+        XCTAssertTrue(window.firstResponder === displayText)
+
+        XCTAssertTrue(workspace.handleAgentPaneFocusFallbackKeyEvent(iEvent))
+        XCTAssertEqual(displayText.selectedRange().length, 0)
+        XCTAssertTrue(window.firstResponder === composerTextView)
+
+        // Copying from SelectableDisplayTextView also triggers onReturnFocusToComposer.
+        var copyReturnedFocus = false
+        displayText.onReturnFocusToComposer = { copyReturnedFocus = true }
+        displayText.setSelectedRange(NSRange(location: 0, length: 5))
+        displayText.copy(nil)
+        XCTAssertTrue(copyReturnedFocus)
+        XCTAssertEqual(displayText.selectedRange().length, 0)
+
+        // When focus is inside another editable NSTextView (e.g., rename editor), `i` must NOT steal focus.
+        let otherEditable = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        otherEditable.isEditable = true
+        window.contentView?.addSubview(otherEditable)
+        window.makeFirstResponder(otherEditable)
+        XCTAssertFalse(workspace.handleAgentPaneFocusFallbackKeyEvent(iEvent))
+        XCTAssertTrue(window.firstResponder === otherEditable)
+
+        // AgentApprovalPanelView does not accept first responder and restores focus when hiding.
+        let approvalPanel = AgentApprovalPanelView(frame: NSRect(x: 0, y: 0, width: 400, height: 180))
+        XCTAssertFalse(approvalPanel.acceptsFirstResponder)
+        window.contentView?.addSubview(approvalPanel)
+        var approvalReturnedFocus = false
+        approvalPanel.onReturnFocusToComposer = { approvalReturnedFocus = true }
+        let sampleApproval = AgentApprovalRequest(
+            id: "req-1",
+            toolCallID: "tool-1",
+            title: "Run command",
+            detail: "echo hi",
+            kind: .execute,
+            options: [AgentApprovalOption(id: "allow", label: "Allow", kind: .allowOnce)]
+        )
+        approvalPanel.update(pendingApprovals: [sampleApproval])
+        if let detailView = Self.findDescendant(ofType: SelectableDisplayTextView.self, in: approvalPanel) {
+            window.makeFirstResponder(detailView)
+            approvalPanel.update(pendingApprovals: [])
+            XCTAssertTrue(approvalReturnedFocus)
+        } else {
+            XCTFail("Expected SelectableDisplayTextView inside AgentApprovalPanelView")
+        }
+
+        displayText.removeFromSuperview()
+        otherEditable.removeFromSuperview()
+        approvalPanel.removeFromSuperview()
+        window.orderOut(nil)
+    }
+
+    @MainActor
+    private static func findDescendant<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
+        if let match = root as? T { return match }
+        for subview in root.subviews {
+            if let match = findDescendant(ofType: type, in: subview) {
+                return match
+            }
+        }
+        return nil
+    }
+
     private static func makeKeyEvent(
         keyCode: UInt16,
         characters: String,

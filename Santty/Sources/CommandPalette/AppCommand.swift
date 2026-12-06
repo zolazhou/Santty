@@ -8,6 +8,17 @@ enum PaletteItemKind: String, CaseIterable {
     case command = "Command"
 }
 
+enum AppCommandBadgeStyle: String, Equatable, Sendable {
+    case skill
+}
+
+struct AppCommandBadge: Equatable, Sendable {
+    let text: String
+    let style: AppCommandBadgeStyle
+
+    static let skill = Self(text: "Skill", style: .skill)
+}
+
 struct AppCommand {
     let id: String
     let title: String
@@ -17,6 +28,7 @@ struct AppCommand {
     var subtitle: String? = nil
     var symbol: String? = nil
     var brandIcon: BrandIcon? = nil
+    var badge: AppCommandBadge? = nil
     var isCurrent: Bool = false
     var isInCurrentWorkspace: Bool = false
     /// When set, selecting this command pushes the returned page onto the Command Palette stack
@@ -34,6 +46,7 @@ struct AppCommandSnapshot: Equatable {
     var subtitle: String? = nil
     var symbol: String? = nil
     var brandIcon: BrandIcon? = nil
+    var badge: AppCommandBadge? = nil
     var isCurrent: Bool = false
     var isInCurrentWorkspace: Bool = false
 }
@@ -42,8 +55,8 @@ extension AppCommand {
     var paletteSnapshot: AppCommandSnapshot {
         .init(
             id: id, title: title, shortcut: shortcut, isEnabled: isEnabled, kind: kind,
-            subtitle: subtitle, symbol: symbol, brandIcon: brandIcon, isCurrent: isCurrent,
-            isInCurrentWorkspace: isInCurrentWorkspace)
+            subtitle: subtitle, symbol: symbol, brandIcon: brandIcon, badge: badge,
+            isCurrent: isCurrent, isInCurrentWorkspace: isInCurrentWorkspace)
     }
 }
 
@@ -62,7 +75,7 @@ enum CommandPaletteFilter {
                 else { return nil }
                 return (0, index, item)
             }
-            let fields = [item.title, item.subtitle ?? ""].joined(separator: " ").lowercased()
+            let fields = [item.title, item.subtitle ?? "", item.badge?.text ?? ""].joined(separator: " ").lowercased()
             guard
                 query.lowercased().split(whereSeparator: \.isWhitespace).allSatisfy({
                     matches(query: String($0), title: fields)

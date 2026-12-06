@@ -121,7 +121,11 @@ enum ACPProtocol {
         )
     }
 
-    static func parseSessionUpdate(_ params: AgentJSONValue?, activeTurnID: String?) -> AgentSessionEvent? {
+    static func parseSessionUpdate(
+        _ params: AgentJSONValue?,
+        activeTurnID: String?,
+        knownSkillNames: Set<String> = []
+    ) -> AgentSessionEvent? {
         guard let params else { return nil }
         let update = params["update"] ?? params
         guard let kind = update["sessionUpdate"]?.stringValue ?? update["session_update"]?.stringValue else {
@@ -148,8 +152,8 @@ enum ACPProtocol {
             let title = update["title"]?.stringValue ?? "Tool"
             let toolKind = AgentToolCallKind(rawACPValue: update["kind"]?.stringValue)
             let status = AgentToolCallStatus(rawACPValue: update["status"]?.stringValue)
-            let locations = extractLocations(update["locations"])
             let rawInput = update["rawInput"] ?? update["raw_input"]
+            let locations = extractLocations(update["locations"], rawInput: rawInput)
             let (outputText, diffs) = extractToolContent(update["content"], rawOutput: update["rawOutput"] ?? update["raw_output"])
             let snapshot = AgentToolCallSnapshot(
                 id: callID,
@@ -170,8 +174,14 @@ enum ACPProtocol {
             let title = update["title"]?.stringValue
             let toolKind = update["kind"]?.stringValue.map { AgentToolCallKind(rawACPValue: $0) }
             let status = update["status"]?.stringValue.map { AgentToolCallStatus(rawACPValue: $0) }
-            let locations = update["locations"] != nil ? extractLocations(update["locations"]) : nil
             let rawInput = update["rawInput"] ?? update["raw_input"]
+            let extractedLocations: [String]? = {
+                if update["locations"] != nil {
+                    return extractLocations(update["locations"], rawInput: rawInput)
+                }
+                let inferred = extractLocations(nil, rawInput: rawInput)
+                return inferred.isEmpty ? nil : inferred
+            }()
             let (outputText, diffs) = extractToolContent(update["content"], rawOutput: update["rawOutput"] ?? update["raw_output"])
             return .toolCallUpdated(
                 turnID: activeTurnID,
@@ -179,7 +189,7 @@ enum ACPProtocol {
                 title: title,
                 kind: toolKind,
                 status: status,
-                locations: locations,
+                locations: extractedLocations,
                 rawInput: rawInput,
                 outputText: outputText,
                 diffs: diffs.isEmpty ? nil : diffs
@@ -202,10 +212,12 @@ enum ACPProtocol {
             let commands = rawCommands.compactMap { cmd -> AgentSlashCommand? in
                 guard let name = cmd["name"]?.stringValue, !name.isEmpty else { return nil }
                 let hint = cmd["input"]?["hint"]?.stringValue
+                let kind = classifySlashCommandKind(cmd, name: name, knownSkillNames: knownSkillNames)
                 return AgentSlashCommand(
                     name: name,
                     description: cmd["description"]?.stringValue,
-                    inputHint: hint
+                    inputHint: hint,
+                    kind: kind
                 )
             }
             return .commandsUpdated(commands)
@@ -215,19 +227,69 @@ enum ACPProtocol {
         }
     }
 
+    static func classifySlashCommandKind(
+        _ cmd: AgentJSONValue,
+        name: String,
+        knownSkillNames: Set<String>
+    ) -> AgentSlashCommandKind {
+        let meta = cmd["_meta"] ?? cmd["meta"]
+        if cmd["isSkill"]?.boolValue == true
+            || cmd["is_skill"]?.boolValue == true
+            || meta?["isSkill"]?.boolValue == true
+            || meta?["is_skill"]?.boolValue == true
+        {
+            return .skill
+        }
+
+        let explicitTags = [
+            cmd["kind"]?.stringValue,
+            cmd["type"]?.stringValue,
+            cmd["source"]?.stringValue,
+            cmd["category"]?.stringValue,
+            meta?["kind"]?.stringValue,
+            meta?["type"]?.stringValue,
+            meta?["source"]?.stringValue,
+            meta?["category"]?.stringValue,
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+        if explicitTags.contains("skill") {
+            return .skill
+        }
+
+        let stripped = (name.hasPrefix("/") ? String(name.dropFirst()) : name)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if stripped.hasPrefix("skill:") {
+            return .skill
+        }
+        if knownSkillNames.contains(stripped) {
+            return .skill
+        }
+        return .command
+    }
+
     static func parsePermissionRequest(requestID: String, params: AgentJSONValue?) -> AgentApprovalRequest? {
         guard let params else { return nil }
         let toolCall = params["toolCall"] ?? params["tool_call"]
         let toolCallID = toolCall?["toolCallId"]?.stringValue ?? toolCall?["tool_call_id"]?.stringValue
         let title = toolCall?["title"]?.stringValue ?? "Permission required"
         let kind = AgentToolCallKind(rawACPValue: toolCall?["kind"]?.stringValue)
+        let rawInput = toolCall?["rawInput"] ?? toolCall?["raw_input"]
 
         let detail: String? = {
-            if let rawInput = toolCall?["rawInput"] ?? toolCall?["raw_input"] {
-                if let command = rawInput["command"]?.stringValue {
+            if let rawInput {
+                if let command = rawInput["command"]?.stringValue
+                    ?? rawInput["CommandLine"]?.stringValue
+                    ?? rawInput["commandLine"]?.stringValue
+                    ?? rawInput["cmd"]?.stringValue
+                {
                     return command
                 }
-                if let path = rawInput["path"]?.stringValue ?? rawInput["file_path"]?.stringValue {
+                if let path = rawInput["path"]?.stringValue
+                    ?? rawInput["file_path"]?.stringValue
+                    ?? rawInput["Path"]?.stringValue
+                    ?? rawInput["TargetFile"]?.stringValue
+                {
                     return path
                 }
                 let pretty = rawInput.prettyPrintedString()
@@ -235,6 +297,39 @@ enum ACPProtocol {
             }
             let locations = extractLocations(toolCall?["locations"])
             return locations.isEmpty ? nil : locations.joined(separator: ", ")
+        }()
+
+        let subtitle: String? = {
+            let paramsMeta = params["_meta"] ?? params["meta"]
+            let toolMeta = toolCall?["_meta"] ?? toolCall?["meta"]
+            let contentText = extractToolContent(toolCall?["content"], rawOutput: nil).0
+            let candidates: [String?] = [
+                params["reason"]?.stringValue,
+                params["subtitle"]?.stringValue,
+                params["description"]?.stringValue,
+                params["message"]?.stringValue,
+                toolCall?["reason"]?.stringValue,
+                toolCall?["subtitle"]?.stringValue,
+                toolCall?["description"]?.stringValue,
+                contentText,
+                rawInput?["reason"]?.stringValue,
+                rawInput?["explanation"]?.stringValue,
+                paramsMeta?["reason"]?.stringValue,
+                paramsMeta?["safetyReason"]?.stringValue,
+                toolMeta?["reason"]?.stringValue,
+                toolMeta?["safetyReason"]?.stringValue,
+            ]
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+            for candidate in candidates {
+                guard let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty,
+                      text != trimmedTitle,
+                      text != trimmedDetail
+                else { continue }
+                return text
+            }
+            return nil
         }()
 
         let rawOptions = params["options"]?.arrayValue ?? []
@@ -249,6 +344,7 @@ enum ACPProtocol {
             id: requestID,
             toolCallID: toolCallID,
             title: title,
+            subtitle: subtitle,
             detail: detail,
             kind: kind,
             options: options
@@ -287,17 +383,97 @@ enum ACPProtocol {
         return nil
     }
 
-    private static func extractLocations(_ value: AgentJSONValue?) -> [String] {
-        guard let array = value?.arrayValue else { return [] }
-        return array.compactMap { entry in
-            if let path = entry["path"]?.stringValue {
-                if let line = entry["line"]?.intValue {
-                    return "\(path):\(line)"
+    private static func extractLocations(_ value: AgentJSONValue?, rawInput: AgentJSONValue? = nil) -> [String] {
+        let inputRange = extractLineRange(from: rawInput)
+
+        if let array = value?.arrayValue, !array.isEmpty {
+            let singleEntry = array.count == 1
+            return array.compactMap { entry in
+                if let path = entry["path"]?.stringValue ?? entry["uri"]?.stringValue, !path.isEmpty {
+                    let start = entry["startLine"]?.intValue
+                        ?? entry["start_line"]?.intValue
+                        ?? entry["line"]?.intValue
+                        ?? (singleEntry ? inputRange?.start : nil)
+                    let end = entry["endLine"]?.intValue
+                        ?? entry["end_line"]?.intValue
+                        ?? (singleEntry ? inputRange?.end : nil)
+                    return formatLocation(path: path, startLine: start, endLine: end)
                 }
-                return path
+                return entry.stringValue
             }
-            return entry.stringValue
         }
+
+        if let path = extractFilePath(from: rawInput) {
+            return [formatLocation(path: path, startLine: inputRange?.start, endLine: inputRange?.end)]
+        }
+
+        return []
+    }
+
+    static func extractFilePath(from rawInput: AgentJSONValue?) -> String? {
+        guard let rawInput else { return nil }
+        let candidates = [
+            rawInput["Path"]?.stringValue,
+            rawInput["path"]?.stringValue,
+            rawInput["file_path"]?.stringValue,
+            rawInput["filePath"]?.stringValue,
+            rawInput["TargetFile"]?.stringValue,
+            rawInput["AbsolutePath"]?.stringValue,
+            rawInput["file"]?.stringValue,
+        ]
+        for candidate in candidates {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    static func extractLineRange(from rawInput: AgentJSONValue?) -> (start: Int, end: Int?)? {
+        guard let rawInput else { return nil }
+        let start = rawInput["StartLine"]?.intValue
+            ?? rawInput["startLine"]?.intValue
+            ?? rawInput["start_line"]?.intValue
+            ?? rawInput["from_line"]?.intValue
+            ?? rawInput["line"]?.intValue
+        let end = rawInput["EndLine"]?.intValue
+            ?? rawInput["endLine"]?.intValue
+            ?? rawInput["end_line"]?.intValue
+            ?? rawInput["to_line"]?.intValue
+
+        if let start, start > 0 {
+            if let end, end >= start {
+                return (start, end)
+            }
+            if let limit = rawInput["limit"]?.intValue ?? rawInput["num_lines"]?.intValue ?? rawInput["line_count"]?.intValue,
+               limit > 0 {
+                return (start, start + limit - 1)
+            }
+            return (start, nil)
+        }
+
+        if let offset = rawInput["offset"]?.intValue, offset > 0 {
+            if let limit = rawInput["limit"]?.intValue, limit > 0 {
+                return (offset, offset + limit - 1)
+            }
+            return (offset, nil)
+        }
+
+        if let limit = rawInput["limit"]?.intValue, limit > 0 {
+            return (1, limit)
+        }
+
+        return nil
+    }
+
+    static func formatLocation(path: String, startLine: Int?, endLine: Int?) -> String {
+        if let startLine, startLine > 0 {
+            if let endLine, endLine > startLine {
+                return "\(path):\(startLine)-\(endLine)"
+            }
+            return "\(path):\(startLine)"
+        }
+        return path
     }
 
     private static func extractToolContent(_ content: AgentJSONValue?, rawOutput: AgentJSONValue?) -> (String?, [AgentFileDiff]) {

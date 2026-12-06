@@ -5,11 +5,13 @@ import Foundation
 enum AgentComposerTrigger: Equatable, Sendable {
     case fileMention(tokenRange: NSRange, query: String)
     case slashCommand(tokenRange: NSRange, query: String)
+    case skillCommand(tokenRange: NSRange, query: String)
 
     var tokenRange: NSRange {
         switch self {
         case let .fileMention(range, _): range
         case let .slashCommand(range, _): range
+        case let .skillCommand(range, _): range
         }
     }
 
@@ -23,6 +25,12 @@ enum AgentComposerTrigger: Equatable, Sendable {
         if prefix.hasPrefix("/"), !prefix.contains(where: \.isWhitespace) {
             let query = String(prefix.dropFirst())
             return .slashCommand(tokenRange: NSRange(location: 0, length: clampedCursor), query: query)
+        }
+
+        // `$` Skill prefix: only when at the very start of the prompt without whitespace.
+        if prefix.hasPrefix("$"), !prefix.contains(where: \.isWhitespace) {
+            let query = String(prefix.dropFirst())
+            return .skillCommand(tokenRange: NSRange(location: 0, length: clampedCursor), query: query)
         }
 
         // `@` File mention: `@` at index 0 or immediately after whitespace, with no whitespace after it.
@@ -58,7 +66,27 @@ struct AgentCompletionItem: Equatable, Sendable {
     let title: String
     let subtitle: String?
     let symbolName: String
+    let badge: String?
+    let isSkill: Bool
     let action: Action
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String?,
+        symbolName: String,
+        badge: String? = nil,
+        isSkill: Bool = false,
+        action: Action
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.symbolName = symbolName
+        self.badge = badge
+        self.isSkill = isSkill
+        self.action = action
+    }
 }
 
 /// Fast off-MainActor local directory indexer for `@` file mentions (skips build & VCS directories).
@@ -171,16 +199,22 @@ actor WorkspaceFileIndex {
     }
 }
 
+@MainActor
+private final class NonFocusingCompletionTableView: NSTableView {
+    override var acceptsFirstResponder: Bool { false }
+}
+
 /// Inline Composer-width floating completion card rendered directly above the Composer
 /// (no popover arrow, no header bar, edge-to-edge highlight bar, inline bold name + muted description).
 /// Never steals first responder from the Composer's text view.
 @MainActor
 final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let scrollView = NSScrollView()
-    private let tableView = NSTableView()
+    private let tableView = NonFocusingCompletionTableView()
     private(set) var items: [AgentCompletionItem] = []
     private var selectedIndex = 0
     private var trackingArea: NSTrackingArea?
+    private(set) var typography: AgentPaneTypography = .default
 
     var onSelect: ((AgentCompletionItem) -> Void)?
     var onLayoutNeeded: (() -> Void)?
@@ -197,7 +231,18 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
     var preferredHeight: CGFloat {
         guard !items.isEmpty else { return 0 }
         let visible = min(8, items.count)
-        return CGFloat(visible) * 32 + 12
+        return CGFloat(visible) * tableView.rowHeight + 12
+    }
+
+    func applyTypography(_ typography: AgentPaneTypography) {
+        guard self.typography != typography else { return }
+        self.typography = typography
+        tableView.rowHeight = ceil(32 * typography.chromeScale)
+        if !items.isEmpty {
+            tableView.reloadData()
+            needsLayout = true
+            onLayoutNeeded?()
+        }
     }
 
     override init(frame frameRect: NSRect) {
@@ -331,7 +376,7 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
         let cell = (tableView.makeView(withIdentifier: AgentCompletionRowCell.reuseID, owner: self) as? AgentCompletionRowCell)
             ?? AgentCompletionRowCell()
         cell.identifier = AgentCompletionRowCell.reuseID
-        cell.configure(item: item, isSelected: row == selectedIndex)
+        cell.configure(item: item, isSelected: row == selectedIndex, typography: typography)
         return cell
     }
 }
@@ -343,6 +388,10 @@ private final class AgentCompletionRowCell: NSTableCellView {
     private let bgView = FlippedContainerView()
     private let iconView = NSImageView()
     private let textLabel = NSTextField(labelWithString: "")
+    private let badgeContainerView = FlippedContainerView()
+    private let badgeLabel = NSTextField(labelWithString: "")
+    private var isSelectedRow = false
+    private var isSkillItem = false
 
     override var isFlipped: Bool { true }
 
@@ -357,21 +406,56 @@ private final class AgentCompletionRowCell: NSTableCellView {
         textLabel.lineBreakMode = .byTruncatingTail
         textLabel.maximumNumberOfLines = 1
         bgView.addSubview(textLabel)
+
+        badgeContainerView.wantsLayer = true
+        badgeContainerView.layer?.cornerRadius = 9
+        badgeContainerView.layer?.borderWidth = 1
+        badgeContainerView.isHidden = true
+        bgView.addSubview(badgeContainerView)
+
+        badgeLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        badgeLabel.alignment = .center
+        badgeLabel.lineBreakMode = .byClipping
+        badgeContainerView.addSubview(badgeLabel)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(item: AgentCompletionItem, isSelected: Bool) {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyLayerColors()
+    }
+
+    private func applyLayerColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            bgView.layer?.backgroundColor = (isSelectedRow
+                ? NSColor.white.withAlphaComponent(0.085)
+                : NSColor.clear).cgColor
+            badgeContainerView.layer?.backgroundColor = NSColor(srgbRed: 0.54, green: 0.36, blue: 0.96, alpha: 0.20).cgColor
+            badgeContainerView.layer?.borderColor = NSColor(srgbRed: 0.76, green: 0.60, blue: 1.0, alpha: 0.38).cgColor
+        }
+    }
+
+    func configure(item: AgentCompletionItem, isSelected: Bool, typography: AgentPaneTypography = .default) {
+        isSelectedRow = isSelected
+        isSkillItem = item.isSkill
+
         iconView.image = NSImage(systemSymbolName: item.symbolName, accessibilityDescription: nil)
-        iconView.contentTintColor = isSelected
-            ? NSColor.white.withAlphaComponent(0.92)
-            : NSColor.white.withAlphaComponent(0.68)
+        if item.isSkill {
+            iconView.contentTintColor = isSelected
+                ? NSColor(srgbRed: 0.85, green: 0.72, blue: 1.0, alpha: 0.98)
+                : NSColor(srgbRed: 0.78, green: 0.64, blue: 1.0, alpha: 0.88)
+        } else {
+            iconView.contentTintColor = isSelected
+                ? NSColor.white.withAlphaComponent(0.92)
+                : NSColor.white.withAlphaComponent(0.68)
+        }
 
         let combined = NSMutableAttributedString(
             string: item.title,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .font: NSFont.systemFont(ofSize: typography.completionFontSize, weight: .semibold),
                 .foregroundColor: NSColor.white.withAlphaComponent(0.95),
             ]
         )
@@ -379,18 +463,23 @@ private final class AgentCompletionRowCell: NSTableCellView {
             combined.append(NSAttributedString(
                 string: "   \(subtitle)",
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+                    .font: NSFont.systemFont(ofSize: typography.completionFontSize, weight: .regular),
                     .foregroundColor: NSColor.white.withAlphaComponent(0.55),
                 ]
             ))
         }
         textLabel.attributedStringValue = combined
 
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            bgView.layer?.backgroundColor = (isSelected
-                ? NSColor.white.withAlphaComponent(0.085)
-                : NSColor.clear).cgColor
+        if let badge = item.badge, !badge.isEmpty {
+            badgeContainerView.isHidden = false
+            badgeLabel.stringValue = badge
+            badgeLabel.textColor = NSColor(srgbRed: 0.85, green: 0.74, blue: 1.0, alpha: 0.96)
+        } else {
+            badgeContainerView.isHidden = true
+            badgeLabel.stringValue = ""
         }
+
+        applyLayerColors()
         needsLayout = true
     }
 
@@ -399,11 +488,33 @@ private final class AgentCompletionRowCell: NSTableCellView {
         bgView.frame = bounds
         iconView.frame = NSRect(x: 14, y: floor((bounds.height - 14) / 2), width: 14, height: 14)
         let textX: CGFloat = 38
+        let labelH = max(18, ceil(textLabel.attributedStringValue.size().height) + 2)
+        var rightPadding: CGFloat = 14
+        if !badgeContainerView.isHidden {
+            badgeLabel.sizeToFit()
+            let badgeW = ceil(badgeLabel.frame.width) + 14
+            let badgeH: CGFloat = 18
+            let badgeX = max(textX + 48, bounds.width - badgeW - 14)
+            badgeContainerView.frame = NSRect(
+                x: badgeX,
+                y: floor((bounds.height - badgeH) / 2),
+                width: badgeW,
+                height: badgeH
+            )
+            let innerH = ceil(badgeLabel.frame.height)
+            badgeLabel.frame = NSRect(
+                x: 7,
+                y: floor((badgeH - innerH) / 2),
+                width: badgeW - 14,
+                height: innerH
+            )
+            rightPadding = badgeW + 24
+        }
         textLabel.frame = NSRect(
             x: textX,
-            y: floor((bounds.height - 18) / 2),
-            width: max(40, bounds.width - textX - 14),
-            height: 18
+            y: floor((bounds.height - labelH) / 2),
+            width: max(40, bounds.width - textX - rightPadding),
+            height: labelH
         )
     }
 }
