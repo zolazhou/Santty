@@ -1,32 +1,4 @@
 import AppKit
-import QuartzCore
-
-// MARK: - Passthrough ScrollView (Never Traps Outer Timeline Scroll)
-
-@MainActor
-private final class PassthroughActivityScrollView: NSScrollView {
-    override func scrollWheel(with event: NSEvent) {
-        let docH = documentView?.bounds.height ?? 0
-        let clipBounds = contentView.bounds
-        let maxScrollY = max(0, docH - clipBounds.height)
-
-        if maxScrollY <= 0.5 {
-            nextResponder?.scrollWheel(with: event)
-            return
-        }
-
-        let deltaY = event.scrollingDeltaY
-        let atTop = clipBounds.origin.y <= 0.5
-        let atBottom = clipBounds.origin.y >= maxScrollY - 0.5
-
-        if (deltaY > 0 && atTop) || (deltaY < 0 && atBottom) {
-            nextResponder?.scrollWheel(with: event)
-            return
-        }
-
-        super.scrollWheel(with: event)
-    }
-}
 
 @MainActor
 private final class FlippedActivityView: NSView {
@@ -40,19 +12,34 @@ private final class AgentActivityItemRowView: NSView {
     private let headerButton = NSButton(title: "", target: nil, action: nil)
     private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
     private let detailCard = FlippedActivityView()
+    private let detailScrollView = AgentPassthroughScrollView()
     private let detailView = SelectableDisplayTextView()
+    private let diffViewer = AgentDiffViewerView(presentationStyle: .timelineCard)
 
     private var typography: AgentPaneTypography = .default
     private var currentStepID: String = ""
     private var canExpand = false
     private var isExpanded = false
+    private var showsDiffViewer = false
 
     var isHeaderShimmerActive: Bool { headerShimmer.isActive }
     var isHeaderShimmerAnimating: Bool { headerShimmer.isAnimating }
+    var isDiffViewerVisible: Bool { !diffViewer.isHidden }
 
     var onToggle: ((String) -> Void)?
-    var onFocusClick: (() -> Void)? { didSet { detailView.onFocusClick = onFocusClick } }
-    var onReturnFocusToComposer: (() -> Void)? { didSet { detailView.onReturnFocusToComposer = onReturnFocusToComposer } }
+    var onToggleRawMode: ((Bool) -> Void)?
+    var onFocusClick: (() -> Void)? {
+        didSet {
+            detailView.onFocusClick = onFocusClick
+            diffViewer.onFocusClick = onFocusClick
+        }
+    }
+    var onReturnFocusToComposer: (() -> Void)? {
+        didSet {
+            detailView.onReturnFocusToComposer = onReturnFocusToComposer
+            diffViewer.onReturnFocusToComposer = onReturnFocusToComposer
+        }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -71,7 +58,26 @@ private final class AgentActivityItemRowView: NSView {
         detailCard.layer?.masksToBounds = true
         detailCard.isHidden = true
         addSubview(detailCard)
-        detailCard.addSubview(detailView)
+
+        detailView.isVerticallyResizable = true
+        detailView.isHorizontallyResizable = false
+        detailView.textContainer?.widthTracksTextView = true
+
+        detailScrollView.drawsBackground = false
+        detailScrollView.contentView.drawsBackground = false
+        detailScrollView.borderType = .noBorder
+        detailScrollView.hasVerticalScroller = true
+        detailScrollView.hasHorizontalScroller = false
+        detailScrollView.autohidesScrollers = true
+        detailScrollView.scrollerStyle = .overlay
+        detailScrollView.documentView = detailView
+        detailCard.addSubview(detailScrollView)
+
+        diffViewer.isHidden = true
+        diffViewer.onToggleRawMode = { [weak self] showingRaw in
+            self?.onToggleRawMode?(showingRaw)
+        }
+        addSubview(diffViewer)
 
         updateColors()
     }
@@ -83,6 +89,7 @@ private final class AgentActivityItemRowView: NSView {
         step: AgentActivityStep,
         approvedToolCallIDs: Set<String>,
         isExpanded: Bool,
+        isShowingRaw: Bool = false,
         typography: AgentPaneTypography
     ) {
         self.typography = typography
@@ -104,17 +111,35 @@ private final class AgentActivityItemRowView: NSView {
             headerButton.isEnabled = presentation.hasDetails
             headerShimmer.setActive(presentation.isRunning, textWidth: ceil(attributed.size().width))
 
-            detailCard.isHidden = !self.isExpanded
-            if self.isExpanded {
+            let hasDiffs = !call.diffs.isEmpty
+            self.showsDiffViewer = self.isExpanded && hasDiffs
+            diffViewer.isHidden = !self.showsDiffViewer
+            detailCard.isHidden = !self.isExpanded || self.showsDiffViewer
+
+            if self.showsDiffViewer {
+                let hasRawDetails = AgentToolCallCellView.hasRawDetails(for: call)
+                diffViewer.configure(
+                    diffs: call.diffs,
+                    typography: typography,
+                    isShowingRaw: isShowingRaw,
+                    rawDetailProvider: hasRawDetails ? {
+                        AgentToolCallCellView.rawDetailAttributedString(for: call, typography: typography)
+                    } : nil
+                )
+            } else if self.isExpanded {
                 detailView.textStorage?.setAttributedString(
                     AgentToolCallCellView.detailAttributedString(for: call, typography: typography)
                 )
+                detailScrollView.contentView.scroll(to: .zero)
+                detailScrollView.reflectScrolledClipView(detailScrollView.contentView)
             }
 
         case let .thinking(_, text, isStreaming, durationSeconds):
             let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             self.canExpand = hasContent
             self.isExpanded = isExpanded && hasContent
+            self.showsDiffViewer = false
+            diffViewer.isHidden = true
 
             let attributed = Self.thinkingAttributedTitle(
                 isStreaming: isStreaming,
@@ -133,6 +158,8 @@ private final class AgentActivityItemRowView: NSView {
                 detailView.textStorage?.setAttributedString(
                     Self.thinkingDetailAttributedString(text, typography: typography)
                 )
+                detailScrollView.contentView.scroll(to: .zero)
+                detailScrollView.reflectScrolledClipView(detailScrollView.contentView)
             }
         }
         needsLayout = true
@@ -156,12 +183,22 @@ private final class AgentActivityItemRowView: NSView {
         let headerH = Self.headerHeight(for: typography)
         headerButton.frame = NSRect(x: 0, y: 0, width: bounds.width, height: headerH)
         headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
-        if !detailCard.isHidden {
-            let cardY = headerH + 4
-            let cardH = max(24, bounds.height - cardY - 6)
+        let cardY = headerH + 4
+        let cardH = max(24, bounds.height - cardY - 6)
+        if !diffViewer.isHidden {
+            diffViewer.frame = NSRect(x: 0, y: cardY, width: bounds.width, height: cardH)
+        } else if !detailCard.isHidden {
             detailCard.frame = NSRect(x: 0, y: cardY, width: bounds.width, height: cardH)
-            detailView.frame = NSRect(x: 10, y: 8, width: max(20, bounds.width - 20), height: max(12, cardH - 16))
-            detailView.textContainer?.containerSize = NSSize(width: detailView.bounds.width, height: .greatestFiniteMagnitude)
+            let scrollFrame = NSRect(x: 10, y: 8, width: max(20, bounds.width - 20), height: max(12, cardH - 16))
+            detailScrollView.frame = scrollFrame
+            let measuredH: CGFloat
+            if let storage = detailView.textStorage, storage.length > 0 {
+                measuredH = SelectableDisplayTextView.measureHeight(for: storage, width: scrollFrame.width)
+            } else {
+                measuredH = scrollFrame.height
+            }
+            detailView.frame = NSRect(x: 0, y: 0, width: scrollFrame.width, height: max(scrollFrame.height, measuredH))
+            detailView.textContainer?.containerSize = NSSize(width: scrollFrame.width, height: .greatestFiniteMagnitude)
         }
     }
 
@@ -185,6 +222,7 @@ private final class AgentActivityItemRowView: NSView {
     static func requiredHeight(
         step: AgentActivityStep,
         isExpanded: Bool,
+        isShowingRaw: Bool = false,
         width: CGFloat,
         typography: AgentPaneTypography
     ) -> CGFloat {
@@ -196,6 +234,21 @@ private final class AgentActivityItemRowView: NSView {
                 || !call.diffs.isEmpty
                 || !call.locations.isEmpty
             guard isExpanded && hasDetails else { return headerH + 2 }
+
+            if !call.diffs.isEmpty {
+                let rawAttr = isShowingRaw
+                    ? AgentToolCallCellView.rawDetailAttributedString(for: call, typography: typography)
+                    : nil
+                let cardHeight = AgentDiffViewerView.requiredHeight(
+                    diffs: call.diffs,
+                    style: .timelineCard,
+                    isShowingRaw: isShowingRaw,
+                    rawAttributedText: rawAttr,
+                    width: width,
+                    typography: typography
+                )
+                return headerH + 4 + cardHeight + 6
+            }
 
             let detailWidth = max(40, width - 20)
             let bodyHeight = SelectableDisplayTextView.measureHeight(
@@ -240,7 +293,6 @@ private final class AgentActivityItemRowView: NSView {
         typography: AgentPaneTypography
     ) -> NSAttributedString {
         let font = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
-        let suffixFont = NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular)
         let titleColor = isStreaming
             ? NSColor.white.withAlphaComponent(0.90)
             : NSColor.white.withAlphaComponent(0.56)
@@ -255,11 +307,12 @@ private final class AgentActivityItemRowView: NSView {
             .paragraphStyle: paragraph,
         ])
         if showChevron {
-            out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
-                .font: suffixFont,
-                .foregroundColor: chevronColor,
-                .paragraphStyle: paragraph,
-            ]))
+            out.append(AgentFileIconRenderer.disclosureChevronAttributedString(
+                isExpanded: isExpanded,
+                font: font,
+                color: chevronColor,
+                paragraphStyle: paragraph
+            ))
         }
         return out
     }
@@ -316,12 +369,27 @@ private final class AgentActivityItemRowView: NSView {
                 ]))
             }
 
+            if let diffStats = presentation.diffStats, !diffStats.isEmpty {
+                out.append(NSAttributedString(string: "  ", attributes: [
+                    .font: font,
+                    .paragraphStyle: paragraph,
+                ]))
+                let statsAttr = NSMutableAttributedString(attributedString: AgentDiffViewerView.attributedStats(
+                    diffStats,
+                    fontSize: typography.toolHeaderSuffixFontSize,
+                    scheme: .current
+                ))
+                statsAttr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: statsAttr.length))
+                out.append(statsAttr)
+            }
+
             appendStatusAndDisclosure(
                 to: out,
                 isRunning: presentation.isRunning,
                 isFailed: presentation.isFailed,
                 showChevron: showChevron || isExpanded,
                 isExpanded: isExpanded,
+                headerFont: font,
                 suffixFont: suffixFont,
                 chevronColor: chevronColor,
                 paragraph: paragraph
@@ -355,12 +423,27 @@ private final class AgentActivityItemRowView: NSView {
                 out.append(NSAttributedString(attachment: attachment))
             }
 
+            if let diffStats = presentation.diffStats, !diffStats.isEmpty {
+                out.append(NSAttributedString(string: "  ", attributes: [
+                    .font: font,
+                    .paragraphStyle: paragraph,
+                ]))
+                let statsAttr = NSMutableAttributedString(attributedString: AgentDiffViewerView.attributedStats(
+                    diffStats,
+                    fontSize: typography.toolHeaderSuffixFontSize,
+                    scheme: .current
+                ))
+                statsAttr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: statsAttr.length))
+                out.append(statsAttr)
+            }
+
             appendStatusAndDisclosure(
                 to: out,
                 isRunning: presentation.isRunning,
                 isFailed: presentation.isFailed,
                 showChevron: showChevron,
                 isExpanded: isExpanded,
+                headerFont: font,
                 suffixFont: suffixFont,
                 chevronColor: chevronColor,
                 paragraph: paragraph
@@ -376,6 +459,7 @@ private final class AgentActivityItemRowView: NSView {
         isFailed: Bool,
         showChevron: Bool,
         isExpanded: Bool,
+        headerFont: NSFont,
         suffixFont: NSFont,
         chevronColor: NSColor,
         paragraph: NSParagraphStyle
@@ -395,52 +479,33 @@ private final class AgentActivityItemRowView: NSView {
         }
 
         if showChevron {
-            out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
-                .font: suffixFont,
-                .foregroundColor: chevronColor,
-                .paragraphStyle: paragraph,
-            ]))
+            out.append(AgentFileIconRenderer.disclosureChevronAttributedString(
+                isExpanded: isExpanded,
+                font: headerFont,
+                color: chevronColor,
+                paragraphStyle: paragraph
+            ))
         }
     }
 }
 
-// MARK: - Collapsible Activity Group Cell (Header + Rolling Top-Fade Viewport)
+// MARK: - Virtualized Activity Group Header Cell
 
 @MainActor
-final class AgentActivityGroupCellView: NSTableCellView {
-    static let reuseID = NSUserInterfaceItemIdentifier("AgentActivityGroupCell")
+final class AgentActivityGroupHeaderCellView: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("AgentActivityGroupHeaderCell")
 
     private let headerButton = NSButton(title: "", target: nil, action: nil)
     private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
-    private let directStepView = AgentActivityItemRowView()
-    private let scrollMaskContainer = FlippedActivityView()
-    private let scrollView = PassthroughActivityScrollView()
-    private let listContainer = FlippedActivityView()
-    private let fadeMaskLayer = CAGradientLayer()
 
-    private var itemViews: [AgentActivityItemRowView] = []
-    private var groupID: String = ""
-    private var titleOverride: String?
-    private var steps: [AgentActivityStep] = []
-    private var approvedToolCallIDs = Set<String>()
-    private var expandedStepIDs = Set<String>()
-    private var isGroupExpanded = true
-    private var isTurnActive = false
     private var indentLevel: Int = 0
-    private var isDirectSingleStepMode = false
     private var typography: AgentPaneTypography = .default
-    private var isInnerPinnedToBottom = true
-    private var lastRenderedStepCount = 0
 
-    var isHeaderShimmerActive: Bool {
-        isDirectSingleStepMode ? directStepView.isHeaderShimmerActive : headerShimmer.isActive
-    }
-    var isHeaderShimmerAnimating: Bool {
-        isDirectSingleStepMode ? directStepView.isHeaderShimmerAnimating : headerShimmer.isAnimating
-    }
+    var isHeaderShimmerActive: Bool { headerShimmer.isActive }
+    var isHeaderShimmerAnimating: Bool { headerShimmer.isAnimating }
+    var headerDisplayTitle: String { headerButton.attributedTitle.string }
 
-    var onToggleGroup: (() -> Void)?
-    var onToggleStep: ((String) -> Void)?
+    var onToggle: (() -> Void)?
     var onFocusClick: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
 
@@ -448,188 +513,44 @@ final class AgentActivityGroupCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-
         headerButton.isBordered = false
         headerButton.refusesFirstResponder = true
         headerButton.alignment = .left
         headerButton.lineBreakMode = .byTruncatingTail
         headerButton.target = self
-        headerButton.action = #selector(toggleGroupTapped)
+        headerButton.action = #selector(toggleTapped)
         addSubview(headerButton)
-
-        directStepView.isHidden = true
-        directStepView.onFocusClick = { [weak self] in self?.onFocusClick?() }
-        directStepView.onReturnFocusToComposer = { [weak self] in self?.onReturnFocusToComposer?() }
-        directStepView.onToggle = { [weak self] _ in self?.onToggleGroup?() }
-        addSubview(directStepView)
-
-        scrollMaskContainer.wantsLayer = true
-        addSubview(scrollMaskContainer)
-
-        scrollView.drawsBackground = false
-        scrollView.contentView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
-        scrollView.documentView = listContainer
-        scrollView.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(innerScrollBoundsChanged),
-            name: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView
-        )
-        scrollMaskContainer.addSubview(scrollView)
-
-        fadeMaskLayer.isGeometryFlipped = true
-        fadeMaskLayer.startPoint = CGPoint(x: 0.5, y: 0)
-        fadeMaskLayer.endPoint = CGPoint(x: 0.5, y: 1)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    private static func usesDirectSingleStepMode(
-        steps: [AgentActivityStep],
-        titleOverride: String?,
-        isTurnActive: Bool
-    ) -> Bool {
-        guard !isTurnActive, titleOverride == nil, steps.count == 1 else {
-            return false
-        }
-        return !steps[0].isActive
-    }
-
     func configure(
-        groupID: String,
-        titleOverride: String? = nil,
-        steps: [AgentActivityStep],
-        approvedToolCallIDs: Set<String>,
-        isTurnActive: Bool,
-        isGroupExpanded: Bool,
-        expandedStepIDs: Set<String>,
+        title: String,
+        isActive: Bool,
+        isExpanded: Bool,
         indentLevel: Int = 0,
         typography: AgentPaneTypography
     ) {
-        let isSameGroup = (self.groupID == groupID)
-        let grew = isSameGroup && steps.count > lastRenderedStepCount
-
-        self.groupID = groupID
-        self.titleOverride = titleOverride
-        self.steps = steps
-        self.approvedToolCallIDs = approvedToolCallIDs
-        self.isTurnActive = isTurnActive
-        self.isGroupExpanded = isGroupExpanded
-        self.expandedStepIDs = expandedStepIDs
         self.indentLevel = indentLevel
         self.typography = typography
-        if !isSameGroup {
-            isInnerPinnedToBottom = true
-        }
-        lastRenderedStepCount = steps.count
 
-        let directMode = Self.usesDirectSingleStepMode(
-            steps: steps,
-            titleOverride: titleOverride,
-            isTurnActive: isTurnActive
-        )
-        self.isDirectSingleStepMode = directMode
-
-        if directMode, let onlyStep = steps.first {
-            headerButton.isHidden = true
-            headerShimmer.setActive(false, textWidth: 0)
-            scrollMaskContainer.isHidden = true
-            directStepView.isHidden = false
-            directStepView.configure(
-                step: onlyStep,
-                approvedToolCallIDs: approvedToolCallIDs,
-                isExpanded: isGroupExpanded,
-                typography: typography
-            )
-            needsLayout = true
-            return
-        }
-
-        directStepView.isHidden = true
-        headerButton.isHidden = false
-
-        let headerTitle = Self.headerAttributedTitle(
-            steps: steps,
-            titleOverride: titleOverride,
-            isTurnActive: isTurnActive,
-            isExpanded: isGroupExpanded,
+        let attributed = Self.headerAttributedTitle(
+            title: title,
+            isActive: isActive,
+            isExpanded: isExpanded,
             typography: typography
         )
-        headerButton.attributedTitle = headerTitle
-        let shouldShimmerHeader = isTurnActive || steps.contains(where: \.isActive)
-        headerShimmer.setActive(shouldShimmerHeader, textWidth: ceil(headerTitle.size().width))
-
-        scrollMaskContainer.isHidden = !isGroupExpanded
-        if isGroupExpanded {
-            syncItemViews()
-        }
-
+        headerButton.attributedTitle = attributed
+        headerButton.toolTip = title
+        headerShimmer.setActive(isActive, textWidth: ceil(attributed.size().width))
         needsLayout = true
-        if isGroupExpanded && (!isSameGroup || (grew && isInnerPinnedToBottom) || (isTurnActive && isInnerPinnedToBottom)) {
-            layoutSubtreeIfNeeded()
-            scrollInnerToBottom()
-        }
     }
 
-    private func syncItemViews() {
-        while itemViews.count < steps.count {
-            let rowView = AgentActivityItemRowView()
-            rowView.onFocusClick = { [weak self] in self?.onFocusClick?() }
-            rowView.onReturnFocusToComposer = { [weak self] in self?.onReturnFocusToComposer?() }
-            rowView.onToggle = { [weak self] stepID in
-                self?.onToggleStep?(stepID)
-            }
-            listContainer.addSubview(rowView)
-            itemViews.append(rowView)
-        }
-        while itemViews.count > steps.count {
-            let removed = itemViews.removeLast()
-            removed.removeFromSuperview()
-        }
-
-        for (idx, step) in steps.enumerated() {
-            itemViews[idx].configure(
-                step: step,
-                approvedToolCallIDs: approvedToolCallIDs,
-                isExpanded: expandedStepIDs.contains(step.id),
-                typography: typography
-            )
-        }
-    }
-
-    @objc private func toggleGroupTapped() {
+    @objc private func toggleTapped() {
         onFocusClick?()
-        onToggleGroup?()
+        onToggle?()
         onReturnFocusToComposer?()
-    }
-
-    @objc private func innerScrollBoundsChanged() {
-        let clipBounds = scrollView.contentView.bounds
-        let docH = listContainer.bounds.height
-        let distanceFromBottom = docH - clipBounds.maxY
-        isInnerPinnedToBottom = distanceFromBottom <= 16 || docH <= clipBounds.height + 1
-        updateFadeMask()
-    }
-
-    private func scrollInnerToBottom() {
-        let docH = listContainer.bounds.height
-        let clipH = scrollView.contentView.bounds.height
-        let maxY = max(0, docH - clipH)
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-        isInnerPinnedToBottom = true
-        updateFadeMask()
     }
 
     override func viewDidMoveToWindow() {
@@ -640,210 +561,290 @@ final class AgentActivityGroupCellView: NSTableCellView {
     override func layout() {
         super.layout()
         let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
-
-        if isDirectSingleStepMode {
-            directStepView.frame = NSRect(x: col.x, y: 2, width: col.width, height: max(20, bounds.height - 4))
-            return
-        }
-
         let headerH = Self.headerHeight(for: typography)
         headerButton.frame = NSRect(x: col.x, y: 2, width: col.width, height: headerH)
         headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
-
-        guard isGroupExpanded else { return }
-
-        let indent = Self.listIndent
-        let listWidth = max(40, col.width - indent)
-        let topY = headerH + Self.headerToListSpacing
-        let viewportH = max(0, bounds.height - topY - Self.bottomPadding)
-
-        scrollMaskContainer.frame = NSRect(x: col.x + indent, y: topY, width: listWidth, height: viewportH)
-        scrollView.frame = scrollMaskContainer.bounds
-
-        var cursorY: CGFloat = 0
-        for (idx, step) in steps.enumerated() where idx < itemViews.count {
-            let rowH = AgentActivityItemRowView.requiredHeight(
-                step: step,
-                isExpanded: expandedStepIDs.contains(step.id),
-                width: listWidth,
-                typography: typography
-            )
-            itemViews[idx].frame = NSRect(x: 0, y: cursorY, width: listWidth, height: rowH)
-            cursorY += rowH + Self.itemSpacing
-        }
-        let docH = max(viewportH, cursorY > 0 ? cursorY - Self.itemSpacing : 0)
-        listContainer.frame = NSRect(x: 0, y: 0, width: listWidth, height: docH)
-
-        if isInnerPinnedToBottom, docH > viewportH {
-            let maxY = docH - viewportH
-            if abs(scrollView.contentView.bounds.origin.y - maxY) > 0.5 {
-                scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-            }
-        }
-        updateFadeMask()
     }
-
-    private func updateFadeMask() {
-        let clipBounds = scrollView.contentView.bounds
-        let docH = listContainer.bounds.height
-        let maxScrollY = max(0, docH - clipBounds.height)
-
-        guard maxScrollY > 2, clipBounds.height > 20 else {
-            scrollMaskContainer.layer?.mask = nil
-            return
-        }
-
-        let scrollY = clipBounds.origin.y
-        let needsTopFade = scrollY > 1
-        let needsBottomFade = scrollY < maxScrollY - 1
-
-        guard needsTopFade || needsBottomFade else {
-            scrollMaskContainer.layer?.mask = nil
-            return
-        }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        fadeMaskLayer.frame = scrollMaskContainer.bounds
-
-        let clear = NSColor.clear.cgColor
-        let opaque = NSColor.black.cgColor
-        let topFraction = Double(min(0.24, 34.0 / clipBounds.height))
-        let bottomFraction = Double(min(0.12, 18.0 / clipBounds.height))
-
-        switch (needsTopFade, needsBottomFade) {
-        case (true, true):
-            fadeMaskLayer.colors = [clear, opaque, opaque, clear]
-            fadeMaskLayer.locations = [
-                NSNumber(value: 0.0),
-                NSNumber(value: topFraction),
-                NSNumber(value: 1.0 - bottomFraction),
-                NSNumber(value: 1.0),
-            ]
-        case (true, false):
-            fadeMaskLayer.colors = [clear, opaque, opaque]
-            fadeMaskLayer.locations = [
-                NSNumber(value: 0.0),
-                NSNumber(value: topFraction),
-                NSNumber(value: 1.0),
-            ]
-        case (false, true):
-            fadeMaskLayer.colors = [opaque, opaque, clear]
-            fadeMaskLayer.locations = [
-                NSNumber(value: 0.0),
-                NSNumber(value: 1.0 - bottomFraction),
-                NSNumber(value: 1.0),
-            ]
-        case (false, false):
-            break
-        }
-
-        if scrollMaskContainer.layer?.mask !== fadeMaskLayer {
-            scrollMaskContainer.layer?.mask = fadeMaskLayer
-        }
-        CATransaction.commit()
-    }
-
-    // MARK: - Metrics & Formatting
-
-    private static let listIndent: CGFloat = 12
-    private static let headerToListSpacing: CGFloat = 2
-    private static let itemSpacing: CGFloat = 1
-    private static let bottomPadding: CGFloat = 4
 
     static func headerHeight(for typography: AgentPaneTypography) -> CGFloat {
         max(22, ceil(typography.toolHeaderFontSize + 10.5))
     }
 
-    static func maxViewportHeight(for typography: AgentPaneTypography) -> CGFloat {
-        ceil(320 * max(1, typography.scale))
+    static func requiredHeight(typography: AgentPaneTypography = .default) -> CGFloat {
+        headerHeight(for: typography) + 6
     }
 
-    private static func headerAttributedTitle(
-        steps: [AgentActivityStep],
-        titleOverride: String?,
-        isTurnActive: Bool,
+    static func headerAttributedTitle(
+        title: String,
+        isActive: Bool,
         isExpanded: Bool,
         typography: AgentPaneTypography
     ) -> NSAttributedString {
-        let title = AgentToolCallPresentation.groupHeaderTitle(
-            forSteps: steps,
-            isTurnActive: isTurnActive,
-            isExpanded: isExpanded,
-            titleOverride: titleOverride
-        )
-        let hasActiveStep = isTurnActive || steps.contains(where: \.isActive)
-        let titleColor = hasActiveStep
+        let titleColor = isActive
             ? NSColor.white.withAlphaComponent(0.94)
             : NSColor.white.withAlphaComponent(0.60)
-        let chevronColor = hasActiveStep
+        let chevronColor = isActive
             ? NSColor.white.withAlphaComponent(0.64)
             : NSColor.white.withAlphaComponent(0.42)
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
 
+        let headerFont = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
         let out = NSMutableAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular),
+            .font: headerFont,
             .foregroundColor: titleColor,
             .paragraphStyle: paragraph,
         ])
-        out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
-            .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
-            .foregroundColor: chevronColor,
-            .paragraphStyle: paragraph,
-        ]))
+        out.append(AgentFileIconRenderer.disclosureChevronAttributedString(
+            isExpanded: isExpanded,
+            font: headerFont,
+            color: chevronColor,
+            paragraphStyle: paragraph
+        ))
         return out
+    }
+}
+
+// MARK: - Virtualized Activity Step Cell (Individual Tool Call or Thinking Step)
+
+@MainActor
+final class AgentActivityStepCellView: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("AgentActivityStepCell")
+    private static let listIndent: CGFloat = 12
+
+    private let stepView = AgentActivityItemRowView()
+    private var indentLevel: Int = 0
+    private var isDirect: Bool = false
+    private var typography: AgentPaneTypography = .default
+
+    var isHeaderShimmerActive: Bool { stepView.isHeaderShimmerActive }
+    var isHeaderShimmerAnimating: Bool { stepView.isHeaderShimmerAnimating }
+    var isDiffViewerVisible: Bool { stepView.isDiffViewerVisible }
+
+    var onToggle: (() -> Void)?
+    var onToggleRawMode: ((Bool) -> Void)? { didSet { stepView.onToggleRawMode = onToggleRawMode } }
+    var onFocusClick: (() -> Void)? { didSet { stepView.onFocusClick = onFocusClick } }
+    var onReturnFocusToComposer: (() -> Void)? { didSet { stepView.onReturnFocusToComposer = onReturnFocusToComposer } }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        stepView.onToggle = { [weak self] _ in
+            self?.onToggle?()
+        }
+        addSubview(stepView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func configure(
+        step: AgentActivityStep,
+        isApproved: Bool,
+        isExpanded: Bool,
+        isShowingRaw: Bool = false,
+        indentLevel: Int = 0,
+        isDirect: Bool = false,
+        typography: AgentPaneTypography
+    ) {
+        self.indentLevel = indentLevel
+        self.isDirect = isDirect
+        self.typography = typography
+
+        let approvedIDs: Set<String>
+        if isApproved, case let .toolCall(call) = step {
+            approvedIDs = [call.id]
+        } else {
+            approvedIDs = []
+        }
+
+        stepView.configure(
+            step: step,
+            approvedToolCallIDs: approvedIDs,
+            isExpanded: isExpanded,
+            isShowingRaw: isShowingRaw,
+            typography: typography
+        )
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
+        let extraIndent: CGFloat = isDirect ? 0 : Self.listIndent
+        let stepX = col.x + extraIndent
+        let stepW = max(40, col.width - extraIndent)
+        let topPad: CGFloat = isDirect ? 2 : 0
+        let bottomPad: CGFloat = isDirect ? 2 : 1
+        stepView.frame = NSRect(
+            x: stepX,
+            y: topPad,
+            width: stepW,
+            height: max(20, bounds.height - topPad - bottomPad)
+        )
     }
 
     static func requiredHeight(
-        steps: [AgentActivityStep],
-        titleOverride: String? = nil,
-        isTurnActive: Bool = false,
-        isGroupExpanded: Bool,
-        expandedStepIDs: Set<String>,
+        step: AgentActivityStep,
+        isExpanded: Bool,
+        isShowingRaw: Bool = false,
         width: CGFloat,
         indentLevel: Int = 0,
+        isDirect: Bool = false,
         typography: AgentPaneTypography = .default
     ) -> CGFloat {
         let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
+        let extraIndent: CGFloat = isDirect ? 0 : listIndent
+        let stepWidth = max(40, col.width - extraIndent)
+        let baseH = AgentActivityItemRowView.requiredHeight(
+            step: step,
+            isExpanded: isExpanded,
+            isShowingRaw: isShowingRaw,
+            width: stepWidth,
+            typography: typography
+        )
+        return baseH + (isDirect ? 4 : 1)
+    }
+}
 
-        if usesDirectSingleStepMode(steps: steps, titleOverride: titleOverride, isTurnActive: isTurnActive),
-           let onlyStep = steps.first {
-            return AgentActivityItemRowView.requiredHeight(
-                step: onlyStep,
-                isExpanded: isGroupExpanded,
-                width: col.width,
-                typography: typography
-            ) + 4
-        }
+// MARK: - Sticky Activity Group Header Overlay (Pinned Below Top Header While Scrolled Inside Group)
 
-        let headerH = headerHeight(for: typography)
-        guard isGroupExpanded, !steps.isEmpty else {
-            return headerH + 6
-        }
-        let listWidth = max(40, col.width - listIndent)
-        var totalListHeight: CGFloat = 0
-        for step in steps {
-            totalListHeight += AgentActivityItemRowView.requiredHeight(
-                step: step,
-                isExpanded: expandedStepIDs.contains(step.id),
-                width: listWidth,
-                typography: typography
-            )
-            totalListHeight += itemSpacing
-        }
-        if totalListHeight > 0 {
-            totalListHeight -= itemSpacing
-        }
+@MainActor
+final class AgentStickyActivityHeaderView: NSView {
+    private let glassView = NSVisualEffectView()
+    private let tintView = NSView()
+    private let bottomDividerView = NSView()
+    private let headerButton = NSButton(title: "", target: nil, action: nil)
+    private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
 
-        // Allow expanded inline detail cards to stretch the viewport comfortably
-        let hasExpandedDetail = steps.contains { expandedStepIDs.contains($0.id) }
-        let cap = hasExpandedDetail
-            ? maxViewportHeight(for: typography) + ceil(200 * max(1, typography.scale))
-            : maxViewportHeight(for: typography)
-        let viewportH = min(cap, totalListHeight)
-        return 2 + headerH + headerToListSpacing + viewportH + bottomPadding
+    private(set) var groupID: String?
+    private var indentLevel: Int = 0
+    private var typography: AgentPaneTypography = .default
+    private var isActive = false
+    private var isFloatingPane = false
+
+    var isShimmerActive: Bool { headerShimmer.isActive }
+    var isShimmerAnimating: Bool { headerShimmer.isAnimating }
+    var displayTitle: String { headerButton.attributedTitle.string }
+    var usesWithinWindowFrostedGlass: Bool {
+        glassView.blendingMode == .withinWindow && glassView.state == .active
+    }
+
+    var onToggle: ((String) -> Void)?
+    var onFocusClick: (() -> Void)?
+    var onReturnFocusToComposer: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+
+        glassView.blendingMode = .withinWindow
+        glassView.material = .hudWindow
+        glassView.state = .active
+        addSubview(glassView)
+
+        tintView.wantsLayer = true
+        addSubview(tintView)
+
+        bottomDividerView.wantsLayer = true
+        addSubview(bottomDividerView)
+
+        headerButton.isBordered = false
+        headerButton.refusesFirstResponder = true
+        headerButton.alignment = .left
+        headerButton.lineBreakMode = .byTruncatingTail
+        headerButton.target = self
+        headerButton.action = #selector(toggleTapped)
+        addSubview(headerButton)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func configure(
+        groupID: String,
+        title: String,
+        isActive: Bool,
+        indentLevel: Int,
+        typography: AgentPaneTypography
+    ) {
+        self.groupID = groupID
+        self.isActive = isActive
+        self.indentLevel = indentLevel
+        self.typography = typography
+
+        let attributed = AgentActivityGroupHeaderCellView.headerAttributedTitle(
+            title: title,
+            isActive: isActive,
+            isExpanded: true,
+            typography: typography
+        )
+        headerButton.attributedTitle = attributed
+        headerButton.toolTip = title
+        headerShimmer.setActive(isActive, textWidth: ceil(attributed.size().width))
+        needsLayout = true
+    }
+
+    func clear() {
+        groupID = nil
+        isActive = false
+        headerShimmer.setActive(false, textWidth: 0)
+        isHidden = true
+    }
+
+    func updateWindowAttachment(isAttached: Bool) {
+        headerShimmer.updateWindowAttachment(isAttached: isAttached)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        headerShimmer.updateWindowAttachment(isAttached: window != nil)
+    }
+
+    func updateAppearance(isFloating: Bool? = nil) {
+        if let isFloating {
+            isFloatingPane = isFloating
+        }
+        glassView.blendingMode = .withinWindow
+        glassView.material = isFloatingPane ? .popover : .hudWindow
+        glassView.state = .active
+        let tintAlpha: CGFloat = isFloatingPane ? 0.36 : 0.56
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            tintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
+            bottomDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    @objc private func toggleTapped() {
+        onFocusClick?()
+        if let groupID {
+            onToggle?(groupID)
+        }
+        onReturnFocusToComposer?()
+    }
+
+    override func layout() {
+        super.layout()
+        glassView.frame = bounds
+        tintView.frame = bounds
+        bottomDividerView.frame = NSRect(x: 0, y: max(0, bounds.height - 1), width: bounds.width, height: 1)
+
+        let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
+        let headerH = AgentActivityGroupHeaderCellView.headerHeight(for: typography)
+        headerButton.frame = NSRect(x: col.x, y: floor((bounds.height - headerH) / 2), width: col.width, height: headerH)
+        headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
     }
 }

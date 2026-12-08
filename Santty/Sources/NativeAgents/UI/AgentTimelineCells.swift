@@ -23,6 +23,14 @@ struct AgentPaneTypography: Equatable, Sendable {
         return AgentPaneTypography(baseFontSize: baseFontSize + delta)
     }
 
+    static func from(zoomScale: CGFloat?) -> AgentPaneTypography {
+        guard let zoomScale, zoomScale.isFinite, abs(zoomScale - 1) >= 0.0001 else {
+            return .default
+        }
+        let scaledSize = ((defaultBaseFontSize * zoomScale) * 2).rounded() / 2
+        return AgentPaneTypography(baseFontSize: scaledSize)
+    }
+
     /// Proportional scale factor relative to the 13pt default.
     var scale: CGFloat {
         baseFontSize / Self.defaultBaseFontSize
@@ -118,6 +126,12 @@ enum AgentColumnMetrics {
 final class SelectableDisplayTextView: NSTextView {
     var onFocusClick: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
+    var onOpenFileLink: ((MarkdownFileLink) -> Void)?
+    var workingDirectory: String?
+
+    private var hoverTrackingArea: NSTrackingArea?
+    private(set) var hoveredFileLinkRange: NSRange?
+    private(set) var hoveredFileLink: MarkdownFileLink?
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
         super.init(frame: frameRect, textContainer: container)
@@ -158,10 +172,216 @@ final class SelectableDisplayTextView: NSTextView {
         ]
     }
 
+    func setAttributedContent(_ attributed: NSAttributedString) {
+        clearFileLinkHover()
+        textStorage?.setAttributedString(attributed)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func clearFileLinkHover() {
+        guard let oldRange = hoveredFileLinkRange else { return }
+        let oldRects = chipHighlightRects(for: oldRange)
+        hoveredFileLinkRange = nil
+        hoveredFileLink = nil
+        for rect in oldRects {
+            setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let full = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.santtyFileLink, in: full, options: []) { value, range, _ in
+            guard value is MarkdownFileLink else { return }
+            for rect in chipHighlightRects(for: range) where rect.width > 0 && rect.height > 0 {
+                addCursorRect(rect, cursor: .pointingHand)
+            }
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let point = convert(event.locationInWindow, from: nil)
+        updateFileLinkHover(at: point)
+        if hoveredFileLinkRange != nil {
+            NSCursor.pointingHand.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        clearFileLinkHover()
+        super.mouseExited(with: event)
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let hoveredRange = hoveredFileLinkRange,
+              let storage = textStorage,
+              NSMaxRange(hoveredRange) <= storage.length else {
+            return
+        }
+        let chipRects = chipHighlightRects(for: hoveredRange)
+        guard !chipRects.isEmpty else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        let fillColor = NSColor.white.withAlphaComponent(0.11)
+        let strokeColor = NSColor.white.withAlphaComponent(0.14)
+        for chipRect in chipRects where chipRect.intersects(rect) {
+            let path = NSBezierPath(roundedRect: chipRect, xRadius: 5.5, yRadius: 5.5)
+            fillColor.setFill()
+            path.fill()
+            path.lineWidth = 0.75
+            strokeColor.setStroke()
+            path.stroke()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    func updateFileLinkHover(at viewPoint: NSPoint) {
+        let hit = fileLink(at: viewPoint)
+        guard hoveredFileLinkRange != hit?.1 || hoveredFileLink != hit?.0 else { return }
+        if let oldRange = hoveredFileLinkRange {
+            for rect in chipHighlightRects(for: oldRange) {
+                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
+            }
+        }
+        hoveredFileLink = hit?.0
+        hoveredFileLinkRange = hit?.1
+        if let newRange = hoveredFileLinkRange {
+            for rect in chipHighlightRects(for: newRange) {
+                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
+            }
+        }
+    }
+
+    func fileLink(at viewPoint: NSPoint) -> (MarkdownFileLink, NSRange)? {
+        guard let layoutManager, let textContainer, let storage = textStorage, storage.length > 0 else {
+            return nil
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let origin = textContainerOrigin
+        let containerPoint = NSPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
+        var fraction: CGFloat = 0
+        let charIndex = layoutManager.characterIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceBetweenInsertionPoints: &fraction
+        )
+        guard charIndex < storage.length else { return nil }
+        var effectiveRange = NSRange(location: 0, length: 0)
+        let fullRange = NSRange(location: 0, length: storage.length)
+        guard let link = storage.attribute(
+            .santtyFileLink,
+            at: charIndex,
+            longestEffectiveRange: &effectiveRange,
+            in: fullRange
+        ) as? MarkdownFileLink else {
+            return nil
+        }
+        let chipRects = chipHighlightRects(for: effectiveRange)
+        guard chipRects.contains(where: { $0.contains(viewPoint) }) else {
+            return nil
+        }
+        return (link, effectiveRange)
+    }
+
+    func chipHighlightRects(for characterRange: NSRange) -> [NSRect] {
+        guard let layoutManager, let textContainer, let storage = textStorage,
+              characterRange.location != NSNotFound,
+              characterRange.length > 0,
+              NSMaxRange(characterRange) <= storage.length else {
+            return []
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let fullGlyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+        guard fullGlyphRange.length > 0 else { return [] }
+
+        let chipFont = (storage.attribute(.font, at: characterRange.location, effectiveRange: nil) as? NSFont)
+            ?? NSFont.systemFont(ofSize: 13, weight: .medium)
+        let origin = textContainerOrigin
+        var rects: [NSRect] = []
+
+        layoutManager.enumerateLineFragments(forGlyphRange: fullGlyphRange) { lineRect, _, _, lineGlyphRange, _ in
+            let intersection = NSIntersectionRange(lineGlyphRange, fullGlyphRange)
+            guard intersection.length > 0 else { return }
+            let glyphRect = layoutManager.boundingRect(forGlyphRange: intersection, in: textContainer)
+            guard glyphRect.width > 0 else { return }
+
+            // `location(forGlyphAt:)` on an `NSTextAttachment` glyph returns the bottom of the
+            // attachment bounds (`textBaseline - attachment.bounds.origin.y`), not the text baseline.
+            // Resolve the baseline from the first non-attachment glyph in this segment instead.
+            let baselineOffsetInLine: CGFloat
+            if let textGlyphIdx = (intersection.location..<NSMaxRange(intersection)).first(where: { glyphIdx in
+                let charIdx = layoutManager.characterIndexForGlyph(at: glyphIdx)
+                return charIdx < storage.length && storage.attribute(.attachment, at: charIdx, effectiveRange: nil) == nil
+            }) {
+                baselineOffsetInLine = layoutManager.location(forGlyphAt: textGlyphIdx).y
+            } else {
+                baselineOffsetInLine = lineRect.height - layoutManager.typesetter.baselineOffset(in: layoutManager, glyphIndex: intersection.location)
+            }
+            let baselineY = origin.y + lineRect.minY + baselineOffsetInLine
+            let topAbove = MarkdownFileLinkChipMetrics.topAboveBaseline(for: chipFont)
+            let bottomBelow = MarkdownFileLinkChipMetrics.bottomBelowBaseline(for: chipFont)
+            let topY = max(0.5, baselineY - topAbove)
+            let maxBottom = self.bounds.height > 0 ? self.bounds.height - 0.5 : .greatestFiniteMagnitude
+            let bottomY = min(maxBottom, baselineY + bottomBelow)
+
+            let startsAtChipStart = intersection.location == fullGlyphRange.location
+            let endsAtChipEnd = NSMaxRange(intersection) == NSMaxRange(fullGlyphRange)
+            let leftAdjust: CGFloat = startsAtChipStart ? MarkdownFileLinkChipMetrics.borderClearance : -3.0
+            let rightAdjust: CGFloat = endsAtChipEnd ? -MarkdownFileLinkChipMetrics.borderClearance : 3.0
+
+            let leftX = max(0.5, origin.x + glyphRect.minX + leftAdjust)
+            let maxRight = self.bounds.width > 0 ? self.bounds.width - 0.5 : .greatestFiniteMagnitude
+            let rightX = min(maxRight, origin.x + glyphRect.maxX + rightAdjust)
+            let width = max(0, rightX - leftX)
+            let height = max(0, bottomY - topY)
+            if width > 0, height > 0 {
+                rects.append(NSRect(x: leftX, y: topY, width: width, height: height))
+            }
+        }
+        return rects
+    }
+
+    private func openFileLink(_ link: MarkdownFileLink) {
+        if let onOpenFileLink {
+            onOpenFileLink(link)
+            return
+        }
+        if let url = link.resolvedFileURL(relativeTo: workingDirectory) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         onFocusClick?()
+        let downPoint = convert(event.locationInWindow, from: nil)
+        let clickedFileLink = fileLink(at: downPoint)?.0
         super.mouseDown(with: event)
         if selectedRange().length == 0 {
+            if let clickedFileLink {
+                let upPoint = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? downPoint
+                if fileLink(at: upPoint)?.0 == clickedFileLink {
+                    openFileLink(clickedFileLink)
+                    return
+                }
+            }
             onReturnFocusToComposer?()
         }
     }
@@ -517,6 +737,7 @@ final class AgentMarkdownCellView: NSTableCellView {
     private var indentLevel: Int = 0
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
     var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
+    var onOpenFileLink: ((MarkdownFileLink) -> Void)? { didSet { textView.onOpenFileLink = onOpenFileLink } }
 
     override var isFlipped: Bool { true }
 
@@ -528,14 +749,21 @@ final class AgentMarkdownCellView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        textView.clearFileLinkHover()
+    }
+
     func configure(
         source: String,
         isFinal: Bool,
         typography: AgentPaneTypography = .default,
-        indentLevel: Int = 0
+        indentLevel: Int = 0,
+        workingDirectory: String? = nil
     ) {
         self.typography = typography
         self.indentLevel = indentLevel
+        textView.workingDirectory = workingDirectory
         let scheme = MarkdownColorScheme.current
         textView.applyMarkdownColorScheme(scheme)
         let attributed = MarkdownAttributedRenderer.shared.renderProse(
@@ -544,14 +772,26 @@ final class AgentMarkdownCellView: NSTableCellView {
             scheme: scheme,
             cacheable: isFinal
         )
-        textView.textStorage?.setAttributedString(attributed)
+        textView.setAttributedContent(attributed)
         needsLayout = true
+    }
+
+    private static func verticalPadding(for typography: AgentPaneTypography) -> (top: CGFloat, bottom: CGFloat) {
+        let top = max(5, (7 * typography.scale).rounded())
+        let bottom = max(6, (8 * typography.scale).rounded())
+        return (top, bottom)
     }
 
     override func layout() {
         super.layout()
         let col = AgentColumnMetrics.timelineColumnFrame(in: bounds.width, typography: typography, indentLevel: indentLevel)
-        textView.frame = NSRect(x: col.x, y: 4, width: col.width, height: max(12, bounds.height - 8))
+        let pad = Self.verticalPadding(for: typography)
+        textView.frame = NSRect(
+            x: col.x,
+            y: pad.top,
+            width: col.width,
+            height: max(12, bounds.height - pad.top - pad.bottom + 1)
+        )
         textView.textContainer?.containerSize = NSSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)
     }
 
@@ -569,7 +809,8 @@ final class AgentMarkdownCellView: NSTableCellView {
             cacheable: isFinal
         )
         let textHeight = SelectableDisplayTextView.measureHeight(for: attributed, width: col.width)
-        return max(20, textHeight + 10)
+        let pad = verticalPadding(for: typography)
+        return max(24, textHeight + pad.top + pad.bottom + 1)
     }
 }
 
@@ -620,6 +861,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
 
     var onFocusClick: (() -> Void)? { didSet { tableTextView.onFocusClick = onFocusClick } }
     var onReturnFocusToComposer: (() -> Void)? { didSet { tableTextView.onReturnFocusToComposer = onReturnFocusToComposer } }
+    var onOpenFileLink: ((MarkdownFileLink) -> Void)? { didSet { tableTextView.onOpenFileLink = onOpenFileLink } }
 
     override var isFlipped: Bool { true }
 
@@ -663,6 +905,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
     override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
+        tableTextView.clearFileLinkHover()
         copiedResetWorkItem?.cancel()
         copiedResetWorkItem = nil
         isShowingCopiedFeedback = false
@@ -676,13 +919,15 @@ final class AgentMarkdownTableCellView: NSTableCellView {
         source: String,
         isFinal: Bool,
         typography: AgentPaneTypography = .default,
-        indentLevel: Int = 0
+        indentLevel: Int = 0,
+        workingDirectory: String? = nil
     ) {
         let sourceChanged = rawSource != source
         rawSource = source
         self.isFinal = isFinal
         self.typography = typography
         self.indentLevel = indentLevel
+        tableTextView.workingDirectory = workingDirectory
         tableTextView.applyMarkdownColorScheme(.current)
         copyButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         if sourceChanged {
@@ -775,7 +1020,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
                 scheme: scheme,
                 cacheable: isFinal
             )
-            tableTextView.textStorage?.setAttributedString(rendered.attributedString)
+            tableTextView.setAttributedContent(rendered.attributedString)
             lastSignature = signature
             lastRendered = rendered
         }
@@ -1025,16 +1270,18 @@ final class AgentTurnWorkHeaderCellView: NSTableCellView {
         self.typography = typography
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
+        let headerFont = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
         let out = NSMutableAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular),
+            .font: headerFont,
             .foregroundColor: NSColor.white.withAlphaComponent(0.60),
             .paragraphStyle: paragraph,
         ])
-        out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
-            .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.42),
-            .paragraphStyle: paragraph,
-        ]))
+        out.append(AgentFileIconRenderer.disclosureChevronAttributedString(
+            isExpanded: isExpanded,
+            font: headerFont,
+            color: NSColor.white.withAlphaComponent(0.42),
+            paragraphStyle: paragraph
+        ))
         headerButton.attributedTitle = out
         needsLayout = true
     }
@@ -1106,13 +1353,28 @@ final class AgentThinkingCellView: NSTableCellView {
     ) {
         self.typography = typography
         self.indentLevel = indentLevel
-        let chevron = isExpanded ? "⌄" : "›"
         let title = AgentDurationFormatter.thinkingTitle(isStreaming: isStreaming, durationSeconds: durationSeconds)
-        headerButton.font = NSFont.systemFont(ofSize: typography.thinkingFontSize, weight: .regular)
-        headerButton.contentTintColor = isStreaming
+        let font = NSFont.systemFont(ofSize: typography.thinkingFontSize, weight: .regular)
+        let titleColor = isStreaming
             ? NSColor.white.withAlphaComponent(0.92)
             : ListPaneStyle.secondaryTextColor
-        headerButton.title = "\(title)  \(chevron)"
+        let chevronColor = isStreaming
+            ? NSColor.white.withAlphaComponent(0.56)
+            : NSColor.white.withAlphaComponent(0.38)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let out = NSMutableAttributedString(string: title, attributes: [
+            .font: font,
+            .foregroundColor: titleColor,
+            .paragraphStyle: paragraph,
+        ])
+        out.append(AgentFileIconRenderer.disclosureChevronAttributedString(
+            isExpanded: isExpanded,
+            font: font,
+            color: chevronColor,
+            paragraphStyle: paragraph
+        ))
+        headerButton.attributedTitle = out
         headerShimmer.setActive(isStreaming, textWidth: ceil(headerButton.attributedTitle.size().width))
         textView.isHidden = !isExpanded
         if isExpanded {
@@ -1185,12 +1447,26 @@ final class AgentToolCallCellView: NSTableCellView {
     private let headerButton = NSButton(title: "", target: nil, action: nil)
     private lazy var headerShimmer = AgentTextShimmer(targetView: headerButton)
     private let detailCard = FlippedContainerView()
+    private let detailScrollView = AgentPassthroughScrollView()
     private let detailView = SelectableDisplayTextView()
+    private let diffViewer = AgentDiffViewerView(presentationStyle: .timelineCard)
     private var typography: AgentPaneTypography = .default
+    private var showsDiffViewer = false
 
     var onToggle: (() -> Void)?
-    var onFocusClick: (() -> Void)? { didSet { detailView.onFocusClick = onFocusClick } }
-    var onReturnFocusToComposer: (() -> Void)? { didSet { detailView.onReturnFocusToComposer = onReturnFocusToComposer } }
+    var onToggleRawMode: ((Bool) -> Void)?
+    var onFocusClick: (() -> Void)? {
+        didSet {
+            detailView.onFocusClick = onFocusClick
+            diffViewer.onFocusClick = onFocusClick
+        }
+    }
+    var onReturnFocusToComposer: (() -> Void)? {
+        didSet {
+            detailView.onReturnFocusToComposer = onReturnFocusToComposer
+            diffViewer.onReturnFocusToComposer = onReturnFocusToComposer
+        }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -1206,9 +1482,29 @@ final class AgentToolCallCellView: NSTableCellView {
 
         detailCard.wantsLayer = true
         detailCard.layer?.cornerRadius = 8
+        detailCard.layer?.masksToBounds = true
         detailCard.isHidden = true
         addSubview(detailCard)
-        detailCard.addSubview(detailView)
+
+        detailView.isVerticallyResizable = true
+        detailView.isHorizontallyResizable = false
+        detailView.textContainer?.widthTracksTextView = true
+
+        detailScrollView.drawsBackground = false
+        detailScrollView.contentView.drawsBackground = false
+        detailScrollView.borderType = .noBorder
+        detailScrollView.hasVerticalScroller = true
+        detailScrollView.hasHorizontalScroller = false
+        detailScrollView.autohidesScrollers = true
+        detailScrollView.scrollerStyle = .overlay
+        detailScrollView.documentView = detailView
+        detailCard.addSubview(detailScrollView)
+
+        diffViewer.isHidden = true
+        diffViewer.onToggleRawMode = { [weak self] showingRaw in
+            self?.onToggleRawMode?(showingRaw)
+        }
+        addSubview(diffViewer)
 
         updateColors()
     }
@@ -1219,6 +1515,7 @@ final class AgentToolCallCellView: NSTableCellView {
     func configure(
         call: AgentToolCallSnapshot,
         isExpanded: Bool,
+        isShowingRaw: Bool = false,
         typography: AgentPaneTypography = .default
     ) {
         self.typography = typography
@@ -1226,9 +1523,26 @@ final class AgentToolCallCellView: NSTableCellView {
         let attributed = Self.headerAttributedTitle(for: call, isExpanded: isExpanded, typography: typography)
         headerButton.attributedTitle = attributed
         headerShimmer.setActive(isRunning, textWidth: ceil(attributed.size().width))
-        detailCard.isHidden = !isExpanded
-        if isExpanded {
+
+        let hasDiffs = !call.diffs.isEmpty
+        showsDiffViewer = isExpanded && hasDiffs
+        diffViewer.isHidden = !showsDiffViewer
+        detailCard.isHidden = !isExpanded || showsDiffViewer
+
+        if showsDiffViewer {
+            let hasRawDetails = Self.hasRawDetails(for: call)
+            diffViewer.configure(
+                diffs: call.diffs,
+                typography: typography,
+                isShowingRaw: isShowingRaw,
+                rawDetailProvider: hasRawDetails ? {
+                    Self.rawDetailAttributedString(for: call, typography: typography)
+                } : nil
+            )
+        } else if isExpanded {
             detailView.textStorage?.setAttributedString(Self.detailAttributedString(for: call, typography: typography))
+            detailScrollView.contentView.scroll(to: .zero)
+            detailScrollView.reflectScrolledClipView(detailScrollView.contentView)
         }
         needsLayout = true
     }
@@ -1251,13 +1565,24 @@ final class AgentToolCallCellView: NSTableCellView {
         let indent: CGFloat = 12
         headerButton.frame = NSRect(x: col.x + indent, y: 2, width: max(40, col.width - indent), height: headerH)
         headerShimmer.updateLayout(textWidth: ceil(headerButton.attributedTitle.size().width))
-        if !detailCard.isHidden {
-            let cardX = col.x + indent
-            let cardW = max(40, col.width - indent)
-            let cardH = max(24, bounds.height - headerH - 10)
+
+        let cardX = col.x + indent
+        let cardW = max(40, col.width - indent)
+        let cardH = max(24, bounds.height - headerH - 10)
+        if !diffViewer.isHidden {
+            diffViewer.frame = NSRect(x: cardX, y: headerH + 6, width: cardW, height: cardH)
+        } else if !detailCard.isHidden {
             detailCard.frame = NSRect(x: cardX, y: headerH + 6, width: cardW, height: cardH)
-            detailView.frame = NSRect(x: 10, y: 8, width: max(20, cardW - 20), height: max(12, cardH - 16))
-            detailView.textContainer?.containerSize = NSSize(width: detailView.bounds.width, height: .greatestFiniteMagnitude)
+            let scrollFrame = NSRect(x: 10, y: 8, width: max(20, cardW - 20), height: max(12, cardH - 16))
+            detailScrollView.frame = scrollFrame
+            let measuredH: CGFloat
+            if let storage = detailView.textStorage, storage.length > 0 {
+                measuredH = SelectableDisplayTextView.measureHeight(for: storage, width: scrollFrame.width)
+            } else {
+                measuredH = scrollFrame.height
+            }
+            detailView.frame = NSRect(x: 0, y: 0, width: scrollFrame.width, height: max(scrollFrame.height, measuredH))
+            detailView.textContainer?.containerSize = NSSize(width: scrollFrame.width, height: .greatestFiniteMagnitude)
         }
     }
 
@@ -1285,10 +1610,23 @@ final class AgentToolCallCellView: NSTableCellView {
     ) -> NSAttributedString {
         let isRunning = call.status == .inProgress || call.status == .pending
         let textColor = isRunning ? NSColor.white.withAlphaComponent(0.76) : ListPaneStyle.secondaryTextColor
+        let headerFont = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
         let out = NSMutableAttributedString(string: call.title, attributes: [
-            .font: NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular),
+            .font: headerFont,
             .foregroundColor: textColor,
         ])
+
+        if !call.diffs.isEmpty {
+            let stats = AgentDiffEngine.stats(for: call.diffs)
+            if !stats.isEmpty {
+                out.append(NSAttributedString(string: "  ", attributes: [.font: headerFont]))
+                out.append(AgentDiffViewerView.attributedStats(
+                    stats,
+                    fontSize: typography.toolHeaderSuffixFontSize,
+                    scheme: .current
+                ))
+            }
+        }
 
         switch call.status {
         case .inProgress:
@@ -1307,12 +1645,54 @@ final class AgentToolCallCellView: NSTableCellView {
 
         let hasDetails = call.rawInput != nil || call.outputText?.isEmpty == false || !call.diffs.isEmpty || !call.locations.isEmpty
         if hasDetails {
-            out.append(NSAttributedString(string: isExpanded ? "  ⌄" : "  ›", attributes: [
-                .font: NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular),
-                .foregroundColor: ListPaneStyle.tertiaryTextColor,
-            ]))
+            out.append(AgentFileIconRenderer.disclosureChevronAttributedString(
+                isExpanded: isExpanded,
+                font: headerFont,
+                color: ListPaneStyle.tertiaryTextColor
+            ))
         }
         return out
+    }
+
+    static func hasRawDetails(for call: AgentToolCallSnapshot) -> Bool {
+        !call.locations.isEmpty
+            || call.rawInput != nil
+            || (call.outputText?.isEmpty == false)
+    }
+
+    static func rawDetailAttributedString(
+        for call: AgentToolCallSnapshot,
+        typography: AgentPaneTypography
+    ) -> NSAttributedString {
+        let output = NSMutableAttributedString()
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: typography.toolDetailLabelFontSize, weight: .semibold),
+            .foregroundColor: ListPaneStyle.secondaryTextColor,
+        ]
+        let monoAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: typography.toolDetailMonoFontSize, weight: .regular),
+            .foregroundColor: ListPaneStyle.primaryTextColor,
+        ]
+
+        if !call.locations.isEmpty {
+            output.append(NSAttributedString(string: "Locations: ", attributes: labelAttrs))
+            output.append(NSAttributedString(string: call.locations.joined(separator: ", ") + "\n", attributes: monoAttrs))
+        }
+        if let rawInput = call.rawInput {
+            let formatted = rawInput.prettyPrintedString()
+            if !formatted.isEmpty {
+                output.append(NSAttributedString(string: "Input:\n", attributes: labelAttrs))
+                output.append(NSAttributedString(string: String(formatted.prefix(4000)) + "\n", attributes: monoAttrs))
+            }
+        }
+        if let text = call.outputText, !text.isEmpty {
+            output.append(NSAttributedString(string: "Output:\n", attributes: labelAttrs))
+            output.append(NSAttributedString(string: String(text.prefix(4000)), attributes: monoAttrs))
+        }
+        if output.length == 0 {
+            output.append(NSAttributedString(string: "No additional details.", attributes: labelAttrs))
+        }
+        return output
     }
 
     static func detailAttributedString(
@@ -1341,9 +1721,9 @@ final class AgentToolCallCellView: NSTableCellView {
             }
         }
         for diff in call.diffs {
+            let doc = AgentDiffEngine.buildDocument(from: [diff])
             output.append(NSAttributedString(string: "Diff \(diff.path):\n", attributes: labelAttrs))
-            let diffBody = Self.renderUnifiedPreview(oldText: diff.oldText, newText: diff.newText)
-            output.append(LightweightCodeHighlighter.highlight(diffBody, language: "diff", fontSize: typography.toolDetailMonoFontSize))
+            output.append(LightweightCodeHighlighter.highlight(doc.copyablePatch, language: "diff", fontSize: typography.toolDetailMonoFontSize, scheme: .current))
             output.append(NSAttributedString(string: "\n"))
         }
         if let text = call.outputText, !text.isEmpty {
@@ -1356,29 +1736,30 @@ final class AgentToolCallCellView: NSTableCellView {
         return output
     }
 
-    private static func renderUnifiedPreview(oldText: String?, newText: String) -> String {
-        var lines: [String] = []
-        if let oldText, !oldText.isEmpty {
-            for line in oldText.split(separator: "\n", omittingEmptySubsequences: false).prefix(40) {
-                lines.append("-\(line)")
-            }
-        }
-        for line in newText.split(separator: "\n", omittingEmptySubsequences: false).prefix(40) {
-            lines.append("+\(line)")
-        }
-        return lines.joined(separator: "\n")
-    }
-
     static func requiredHeight(
         call: AgentToolCallSnapshot,
         isExpanded: Bool,
+        isShowingRaw: Bool = false,
         width: CGFloat,
         typography: AgentPaneTypography = .default
     ) -> CGFloat {
         let headerH = headerHeight(for: typography)
         guard isExpanded else { return headerH + 4 }
         let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography)
-        let detailWidth = max(40, col.width - 12 - 20)
+        let cardWidth = max(40, col.width - 12)
+        if !call.diffs.isEmpty {
+            let rawAttr = isShowingRaw ? rawDetailAttributedString(for: call, typography: typography) : nil
+            let cardH = AgentDiffViewerView.requiredHeight(
+                diffs: call.diffs,
+                style: .timelineCard,
+                isShowingRaw: isShowingRaw,
+                rawAttributedText: rawAttr,
+                width: cardWidth,
+                typography: typography
+            )
+            return headerH + 12 + cardH
+        }
+        let detailWidth = max(40, cardWidth - 20)
         let bodyHeight = SelectableDisplayTextView.measureHeight(
             for: detailAttributedString(for: call, typography: typography),
             width: detailWidth

@@ -1015,7 +1015,8 @@ final class GhosttyVTDriver: @unchecked Sendable {
     /// Re-read implicit text under the same lock as parsing and anchor rebasing.
     /// Never open an old displayed URL after an unpresented rewrite/reset.
     func verifyLink(_ expected: NativeTerminalLinkMatch, column: Int, row: Int,
-                    relativeTo viewport: NativeViewport) throws -> Bool {
+                    relativeTo viewport: NativeViewport,
+                    includeFileCandidates: Bool = false) throws -> Bool {
         if expected.isExplicit {
             return try verifyHyperlink(expected.uri, column: column, row: row, relativeTo: viewport)
         }
@@ -1025,7 +1026,12 @@ final class GhosttyVTDriver: @unchecked Sendable {
             guard !history.needsLiveReset, let point = try history.position() else { return false }
             let delta = Int(point.y) - viewport.firstRow
             let current = try capture(topRow: Int(point.y))
-            return NativeTerminalLinkMatcher.match(in: current, column: column, row: row + delta)?
+            return NativeTerminalLinkMatcher.match(
+                in: current,
+                column: column,
+                row: row + delta,
+                includeFileCandidates: includeFileCandidates
+            )?
                 .matches(expected, rowOffset: delta) == true
         }
     }

@@ -49,9 +49,9 @@ final class NativeTerminalFrontend {
         let viewport = try view.synchronizeViewport()
         try session.startIfNeeded(viewport:viewport)
     }
-    func applySettings(_ settings: NativeTerminalSettings, relayout: () -> Void = {}) throws {
+    func applySettings(_ settings: NativeTerminalSettings, zoomResetSize: CGFloat? = nil, relayout: () -> Void = {}) throws {
         guard bound else { throw NativeTerminalPaneSession.Failure.closed }
-        view.hostActions.zoomResetSize = settings.fontSize
+        view.hostActions.zoomResetSize = zoomResetSize ?? settings.fontSize
         try view.applySettings(settings,relayout:relayout)
     }
     func stateChanged() {

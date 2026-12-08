@@ -68,15 +68,25 @@ struct PersistedFileDiff: Codable, Sendable, Equatable {
     let path: String
     let oldText: String?
     let newText: String
+    let unifiedPatch: String?
+    let startLine: Int?
 
     init(from diff: AgentFileDiff, maxChars: Int = 8_192) {
         self.path = diff.path
         self.oldText = diff.oldText.map { String($0.prefix(maxChars)) }
         self.newText = String(diff.newText.prefix(maxChars))
+        self.unifiedPatch = diff.unifiedPatch.map { String($0.prefix(maxChars)) }
+        self.startLine = diff.startLine
     }
 
     func toDomain() -> AgentFileDiff {
-        AgentFileDiff(path: path, oldText: oldText, newText: newText)
+        AgentFileDiff(
+            path: path,
+            oldText: oldText,
+            newText: newText,
+            unifiedPatch: unifiedPatch,
+            startLine: startLine
+        )
     }
 }
 
@@ -253,6 +263,7 @@ struct PersistedAgentTurn: Codable, Sendable, Equatable {
     let status: PersistedTurnStatus
     let items: [PersistedTimelineItem]
     let usage: PersistedTokenUsage?
+    let changesSummary: AgentTurnChangesSummary?
     let startedAt: Date
     let finishedAt: Date?
 
@@ -265,6 +276,7 @@ struct PersistedAgentTurn: Codable, Sendable, Equatable {
         self.status = PersistedTurnStatus(from: turn.status)
         self.items = turn.items.compactMap { PersistedTimelineItem(from: $0) }
         self.usage = turn.usage.map { PersistedTokenUsage(from: $0) }
+        self.changesSummary = turn.changesSummary.flatMap { $0.isEmpty ? nil : $0.trimmedForPersistence() }
         self.startedAt = turn.startedAt
         self.finishedAt = turn.finishedAt
     }
@@ -279,6 +291,7 @@ struct PersistedAgentTurn: Codable, Sendable, Equatable {
             status: status.toDomain(),
             items: items.map { $0.toDomain() },
             usage: usage?.toDomain(),
+            changesSummary: changesSummary,
             startedAt: startedAt,
             finishedAt: finishedAt
         )

@@ -1,11 +1,19 @@
 import AppKit
 
-/// Docked interactive approval card positioned directly above the Composer
-/// (aligned to `AgentColumnMetrics.maxWidth`), featuring an attention-badged header,
-/// optional safety/reason subtitle, syntax-highlighted command preview,
-/// numbered keyboard- and hover-selectable options (`1..N`), and inline `Skip` + `Submit ↵`.
+/// Interactive approval card supporting both standalone docked presentation and embedded rendering
+/// inside `AgentComposerView`'s darker outer frosted-glass shell.
+/// Features an attention-badged header, optional safety/reason subtitle, syntax-highlighted command preview,
+/// numbered keyboard- and hover-selectable options (`1..N`), and a dedicated `Skip` + `Submit ↵` footer row.
 @MainActor
 final class AgentApprovalPanelView: NSView {
+    enum PresentationMode: Equatable {
+        /// Renders its own rounded frosted-glass card centered to `AgentColumnMetrics`.
+        case standalone
+        /// Renders flush inside a parent container (e.g. Composer's outer card) without duplicate glass or border.
+        case embedded
+    }
+
+    let presentationMode: PresentationMode
     private let cardView = FlippedContainerView()
     private let glassBackgroundView = NSVisualEffectView()
     private let glassTintView = NSView()
@@ -19,6 +27,7 @@ final class AgentApprovalPanelView: NSView {
     private let detailBox = FlippedContainerView()
     private let detailScrollView = NSScrollView()
     private let detailTextView = SelectableDisplayTextView()
+    private let diffViewer = AgentDiffViewerView(presentationStyle: .approvalPreview)
     private var optionRows: [AgentApprovalOptionRowView] = []
     private let skipButton = AgentApprovalSkipButton()
     private let submitButton = AgentApprovalSubmitButton()
@@ -27,20 +36,40 @@ final class AgentApprovalPanelView: NSView {
     private(set) var selectedIndex: Int = 0
     private var queueCount: Int = 0
     private(set) var typography: AgentPaneTypography = .default
-    private(set) var usesInlineActionsLayout: Bool = false
+
+    var optionRowFrames: [NSRect] { optionRows.map(\.frame) }
+    var skipButtonFrame: NSRect { skipButton.frame }
+    var submitButtonFrame: NSRect { submitButton.frame }
 
     var onDecision: ((String, AgentApprovalDecision) -> Void)?
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
+    var onContentChange: (() -> Void)?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect = .zero, presentationMode: PresentationMode = .standalone) {
+        self.presentationMode = presentationMode
         super.init(frame: frameRect)
         wantsLayer = true
         configureSubviews()
         updateAppearance()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(markdownColorSchemeDidChange),
+            name: MarkdownColorScheme.didChangeNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func markdownColorSchemeDidChange() {
+        diffViewer.updateTheme()
     }
 
     @available(*, unavailable)
@@ -48,21 +77,24 @@ final class AgentApprovalPanelView: NSView {
 
     private func configureSubviews() {
         cardView.wantsLayer = true
-        cardView.layer?.cornerRadius = 16
-        cardView.layer?.masksToBounds = true
+        cardView.layer?.cornerRadius = presentationMode == .embedded ? 0 : 16
+        cardView.layer?.masksToBounds = presentationMode != .embedded
         addSubview(cardView)
 
         glassBackgroundView.blendingMode = .withinWindow
         glassBackgroundView.material = .hudWindow
         glassBackgroundView.state = .active
+        glassBackgroundView.isHidden = presentationMode == .embedded
         cardView.addSubview(glassBackgroundView)
 
         glassTintView.wantsLayer = true
+        glassTintView.isHidden = presentationMode == .embedded
         cardView.addSubview(glassTintView)
 
         iconContainerView.wantsLayer = true
         cardView.addSubview(iconContainerView)
 
+        iconView.unregisterDraggedTypes()
         iconView.imageScaling = .scaleProportionallyDown
         iconView.contentTintColor = ListPaneStyle.primaryTextColor
         iconContainerView.addSubview(iconView)
@@ -75,6 +107,8 @@ final class AgentApprovalPanelView: NSView {
         titleLabel.textColor = ListPaneStyle.primaryTextColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 2
+        titleLabel.isEditable = false
+        titleLabel.isSelectable = false
         cardView.addSubview(titleLabel)
 
         queueBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
@@ -86,6 +120,8 @@ final class AgentApprovalPanelView: NSView {
         subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.isEditable = false
+        subtitleLabel.isSelectable = false
         subtitleLabel.isHidden = true
         cardView.addSubview(subtitleLabel)
 
@@ -111,6 +147,11 @@ final class AgentApprovalPanelView: NSView {
         detailScrollView.documentView = detailTextView
         detailBox.addSubview(detailScrollView)
 
+        diffViewer.isHidden = true
+        diffViewer.onFocusClick = { [weak self] in self?.onFocusRequest?() }
+        diffViewer.onReturnFocusToComposer = { [weak self] in self?.onReturnFocusToComposer?() }
+        cardView.addSubview(diffViewer)
+
         skipButton.toolTip = "Skip / Cancel (Esc)"
         skipButton.onPress = { [weak self] in self?.skipTapped() }
         cardView.addSubview(skipButton)
@@ -124,6 +165,10 @@ final class AgentApprovalPanelView: NSView {
         currentRequest != nil
     }
 
+    var isShowingDiffPreview: Bool {
+        !diffViewer.isHidden
+    }
+
     func applyTypography(_ typography: AgentPaneTypography) {
         guard self.typography != typography else { return }
         self.typography = typography
@@ -134,7 +179,9 @@ final class AgentApprovalPanelView: NSView {
         submitButton.applyTypography(typography)
         if let request = currentRequest {
             configureIcon(for: request.kind)
-            if let detail = trimmedNonEmpty(request.detail) {
+            if !request.diffs.isEmpty {
+                diffViewer.configure(diffs: request.diffs, typography: typography)
+            } else if let detail = trimmedNonEmpty(request.detail) {
                 detailTextView.textStorage?.setAttributedString(
                     Self.attributedDetail(detail, kind: request.kind, typography: typography)
                 )
@@ -157,11 +204,13 @@ final class AgentApprovalPanelView: NSView {
 
         guard let next else {
             currentRequest = nil
-            usesInlineActionsLayout = false
+            diffViewer.isHidden = true
+            detailBox.isHidden = true
             clearOptionRows()
             if hadFocusedDescendant {
                 onReturnFocusToComposer?()
             }
+            onContentChange?()
             return
         }
 
@@ -186,7 +235,12 @@ final class AgentApprovalPanelView: NSView {
             subtitleLabel.isHidden = true
         }
 
-        if let detail = trimmedNonEmpty(next.detail) {
+        if !next.diffs.isEmpty {
+            detailBox.isHidden = true
+            diffViewer.isHidden = false
+            diffViewer.configure(diffs: next.diffs, typography: typography)
+        } else if let detail = trimmedNonEmpty(next.detail) {
+            diffViewer.isHidden = true
             detailBox.isHidden = false
             detailTextView.textStorage?.setAttributedString(
                 Self.attributedDetail(detail, kind: next.kind, typography: typography)
@@ -194,6 +248,7 @@ final class AgentApprovalPanelView: NSView {
             detailScrollView.contentView.scroll(to: .zero)
             detailScrollView.reflectScrolledClipView(detailScrollView.contentView)
         } else {
+            diffViewer.isHidden = true
             detailBox.isHidden = true
         }
 
@@ -206,6 +261,7 @@ final class AgentApprovalPanelView: NSView {
         }
         refreshRowHighlights()
         needsLayout = true
+        onContentChange?()
     }
 
     func moveSelection(by delta: Int) {
@@ -222,6 +278,69 @@ final class AgentApprovalPanelView: NSView {
         selectedIndex = idx
         refreshRowHighlights()
         return true
+    }
+
+    @discardableResult
+    func activateOption(number: Int) -> Bool {
+        guard let request = currentRequest else { return false }
+        let idx = number - 1
+        guard request.options.indices.contains(idx) else { return false }
+        if selectedIndex == idx {
+            submitSelected()
+        } else {
+            selectedIndex = idx
+            refreshRowHighlights()
+        }
+        return true
+    }
+
+    @discardableResult
+    func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard hasPendingApproval else { return false }
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if (event.keyCode == 126 && mods.isEmpty) || (mods == .control && ch == "p") {
+            moveSelection(by: -1)
+            return true
+        }
+        if (event.keyCode == 125 && mods.isEmpty) || (mods == .control && ch == "n") {
+            moveSelection(by: 1)
+            return true
+        }
+        if (event.keyCode == 36 || event.keyCode == 76), mods.isEmpty {
+            submitSelected()
+            return true
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            skip()
+            return true
+        }
+        if mods.isEmpty, let num = Self.optionNumber(for: event) {
+            return activateOption(number: num)
+        }
+        return false
+    }
+
+    private static func optionNumber(for event: NSEvent) -> Int? {
+        if let ch = event.charactersIgnoringModifiers, ch.count == 1,
+           let num = Int(ch), (1...9).contains(num) {
+            return num
+        }
+        switch event.keyCode {
+        case 18, 83: return 1
+        case 19, 84: return 2
+        case 20, 85: return 3
+        case 21, 86: return 4
+        case 23, 87: return 5
+        case 22, 88: return 6
+        case 26, 89: return 7
+        case 28, 91: return 8
+        case 25, 92: return 9
+        default: return nil
+        }
     }
 
     func submitSelected() {
@@ -242,21 +361,31 @@ final class AgentApprovalPanelView: NSView {
     func preferredHeight(forWidth width: CGFloat) -> CGFloat {
         guard let request = currentRequest else { return 0 }
         let plan = computeLayout(for: request, containerWidth: width, maxCardHeight: nil)
-        return plan.cardHeight + 8
+        return presentationMode == .embedded ? plan.cardHeight : (plan.cardHeight + 8)
     }
 
     override func layout() {
         super.layout()
         guard let request = currentRequest else { return }
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
-        let availableCardH = max(80, bounds.height - 8)
+        let availableCardH: CGFloat
+        if presentationMode == .embedded {
+            availableCardH = max(80, bounds.height)
+        } else {
+            availableCardH = max(80, bounds.height - 8)
+        }
         let plan = computeLayout(for: request, containerWidth: bounds.width, maxCardHeight: availableCardH)
-        usesInlineActionsLayout = plan.usesInlineActions
 
-        let cardH = min(availableCardH, max(80, plan.cardHeight))
-        cardView.frame = NSRect(x: col.x, y: 4, width: col.width, height: cardH)
-        glassBackgroundView.frame = cardView.bounds
-        glassTintView.frame = cardView.bounds
+        if presentationMode == .embedded {
+            cardView.frame = bounds
+            glassBackgroundView.frame = .zero
+            glassTintView.frame = .zero
+        } else {
+            let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+            let cardH = min(availableCardH, max(80, plan.cardHeight))
+            cardView.frame = NSRect(x: col.x, y: 4, width: col.width, height: cardH)
+            glassBackgroundView.frame = cardView.bounds
+            glassTintView.frame = cardView.bounds
+        }
 
         // Header icon + blue attention dot
         iconContainerView.frame = plan.iconFrame
@@ -278,7 +407,9 @@ final class AgentApprovalPanelView: NSView {
             subtitleLabel.frame = plan.subtitleFrame
         }
 
-        if let detailBoxFrame = plan.detailBoxFrame {
+        if let diffBoxFrame = plan.diffBoxFrame {
+            diffViewer.frame = diffBoxFrame
+        } else if let detailBoxFrame = plan.detailBoxFrame {
             detailBox.frame = detailBoxFrame
             let scrollInsetX: CGFloat = 12
             let scrollInsetY: CGFloat = 10
@@ -303,25 +434,7 @@ final class AgentApprovalPanelView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        if event.keyCode == 126 || (mods == .control && ch == "p") {
-            moveSelection(by: -1)
-            return
-        }
-        if event.keyCode == 125 || (mods == .control && ch == "n") {
-            moveSelection(by: 1)
-            return
-        }
-        if event.keyCode == 36 || event.keyCode == 76 {
-            submitSelected()
-            return
-        }
-        if event.keyCode == 53 {
-            skip()
-            return
-        }
-        if mods.isEmpty, let num = Int(ch), selectOption(number: num) {
+        if handleKeyEvent(event) {
             return
         }
         super.keyDown(with: event)
@@ -343,16 +456,23 @@ final class AgentApprovalPanelView: NSView {
         if let isFloating {
             isFloatingPane = isFloating
         }
-        glassBackgroundView.blendingMode = .withinWindow
-        glassBackgroundView.material = isFloatingPane ? .popover : .hudWindow
-        glassBackgroundView.state = .active
+        if presentationMode == .standalone {
+            glassBackgroundView.blendingMode = .withinWindow
+            glassBackgroundView.material = isFloatingPane ? .popover : .hudWindow
+            glassBackgroundView.state = .active
+        }
         let tintAlpha: CGFloat = isFloatingPane ? 0.30 : 0.52
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             cardView.layer?.backgroundColor = NSColor.clear.cgColor
-            cardView.layer?.borderWidth = 1
-            cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
-            glassTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
+            if presentationMode == .embedded {
+                cardView.layer?.borderWidth = 0
+                cardView.layer?.borderColor = nil
+            } else {
+                cardView.layer?.borderWidth = 1
+                cardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
+                glassTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
+            }
 
             attentionDotView.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
             attentionDotView.layer?.borderWidth = 1
@@ -388,12 +508,7 @@ final class AgentApprovalPanelView: NSView {
             row.onClick = { [weak self] in
                 guard let self else { return }
                 self.onFocusRequest?()
-                if self.selectedIndex == idx {
-                    self.submitSelected()
-                } else {
-                    self.selectedIndex = idx
-                    self.refreshRowHighlights()
-                }
+                _ = self.activateOption(number: idx + 1)
                 self.onReturnFocusToComposer?()
             }
             cardView.addSubview(row)
@@ -437,12 +552,12 @@ final class AgentApprovalPanelView: NSView {
         let titleFrame: NSRect
         let badgeFrame: NSRect
         let subtitleFrame: NSRect
+        let diffBoxFrame: NSRect?
         let detailBoxFrame: NSRect?
         let detailTextContentHeight: CGFloat
         let optionFrames: [NSRect]
         let skipFrame: NSRect
         let submitFrame: NSRect
-        let usesInlineActions: Bool
     }
 
     private func computeLayout(
@@ -450,11 +565,13 @@ final class AgentApprovalPanelView: NSView {
         containerWidth: CGFloat,
         maxCardHeight: CGFloat?
     ) -> LayoutPlan {
-        let col = AgentColumnMetrics.columnFrame(in: containerWidth, typography: typography)
+        let cardWidth: CGFloat = presentationMode == .embedded
+            ? max(120, containerWidth)
+            : AgentColumnMetrics.columnFrame(in: containerWidth, typography: typography).width
         let padX: CGFloat = 16
-        let padTop: CGFloat = 15
-        let padBottom: CGFloat = 14
-        let innerW = max(120, col.width - padX * 2)
+        let padTop: CGFloat = presentationMode == .embedded ? 13 : 15
+        let padBottom: CGFloat = presentationMode == .embedded ? 10 : 14
+        let innerW = max(120, cardWidth - padX * 2)
 
         // 1. Header row
         let iconSize = ceil(17 * typography.chromeScale)
@@ -463,7 +580,7 @@ final class AgentApprovalPanelView: NSView {
         let badgeH = max(16, ceil(typography.approvalBadgeFontSize + 5))
         let badgeW: CGFloat = hasBadge ? ceil(46 * typography.chromeScale) : 0
         let titleX = padX + iconSize + iconGap
-        let titleW = max(40, col.width - padX - badgeW - (hasBadge ? 6 : 0) - titleX)
+        let titleW = max(40, cardWidth - padX - badgeW - (hasBadge ? 6 : 0) - titleX)
         let formattedTitle = Self.formattedTitle(request.title)
         let titleFont = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
         let singleLineTitleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 3)
@@ -481,7 +598,7 @@ final class AgentApprovalPanelView: NSView {
         )
         let titleFrame = NSRect(x: titleX, y: padTop, width: titleW, height: titleH)
         let badgeFrame = NSRect(
-            x: col.width - padX - badgeW,
+            x: cardWidth - padX - badgeW,
             y: padTop + floor((singleLineTitleH - badgeH) / 2),
             width: badgeW,
             height: badgeH
@@ -504,36 +621,18 @@ final class AgentApprovalPanelView: NSView {
             y += subH
         }
 
-        // 3. Action button sizes (needed before deciding inline placement on the last option row)
+        // 3. Action button sizes (always rendered in a dedicated footer row below the option rows)
         let submitSize = submitButton.preferredSize(typography: typography)
         let skipSize = skipButton.preferredSize(typography: typography)
         let actionsGap: CGFloat = 10
-        let actionsTotalW = skipSize.width + actionsGap + submitSize.width
-        let inlineSpacing: CGFloat = 12
 
-        // 4. Pre-measure options + inline actions decision
+        // 4. Pre-measure uniform full-width option rows + footer height
         let optionRowGap: CGFloat = 4
-        let singleLineOptionH = AgentApprovalOptionRowView.singleLineHeight(typography: typography)
-        let inlineLastRowWidth = innerW - actionsTotalW - inlineSpacing
-        let canPlaceInline: Bool = {
-            guard let lastOption = request.options.last, inlineLastRowWidth >= 140 else {
-                return false
-            }
-            let lastH = AgentApprovalOptionRowView.requiredHeight(
-                label: lastOption.label,
-                width: inlineLastRowWidth,
-                typography: typography
-            )
-            return lastH <= singleLineOptionH + 2
-        }()
-
         var optionHeights: [CGFloat] = []
-        for (idx, option) in request.options.enumerated() {
-            let isLastInline = canPlaceInline && idx == request.options.count - 1
-            let rowW = isLastInline ? inlineLastRowWidth : innerW
+        for option in request.options {
             let rowH = AgentApprovalOptionRowView.requiredHeight(
                 label: option.label,
-                width: rowW,
+                width: innerW,
                 typography: typography
             )
             optionHeights.append(rowH)
@@ -543,12 +642,34 @@ final class AgentApprovalPanelView: NSView {
             guard !optionHeights.isEmpty else { return 0 }
             return optionHeights.reduce(0, +) + CGFloat(optionHeights.count - 1) * optionRowGap
         }()
-        let standaloneFooterH: CGFloat = canPlaceInline ? 0 : (10 + max(submitSize.height, skipSize.height))
+        let standaloneFooterH: CGFloat = 10 + max(submitSize.height, skipSize.height)
 
-        // 5. Optional detail / command preview box (gracefully shrinks if maxCardHeight clamps)
+        // 5. Optional diff preview or command detail box (gracefully shrinks if maxCardHeight clamps)
+        var diffBoxFrame: NSRect?
         var detailBoxFrame: NSRect?
         var detailTextContentHeight: CGFloat = 0
-        if let detail = trimmedNonEmpty(request.detail) {
+        if !request.diffs.isEmpty {
+            y += 12
+            let desiredH = AgentDiffViewerView.requiredHeight(
+                diffs: request.diffs,
+                style: .approvalPreview,
+                width: innerW,
+                typography: typography
+            )
+            let minDiffH = AgentDiffViewerView.headerHeight(for: typography, style: .approvalPreview)
+                + AgentDiffViewerView.lineHeight(for: typography, style: .approvalPreview) * 2
+                + 14
+            var boxH = desiredH
+            if let maxCardHeight {
+                let spaceAfterDetail = (request.options.isEmpty ? 0 : 12) + totalOptionsH + standaloneFooterH + padBottom
+                let remainingForDiff = maxCardHeight - y - spaceAfterDetail
+                if remainingForDiff < boxH {
+                    boxH = max(min(desiredH, minDiffH), remainingForDiff)
+                }
+            }
+            diffBoxFrame = NSRect(x: padX, y: y, width: innerW, height: max(40, boxH))
+            y += max(40, boxH)
+        } else if let detail = trimmedNonEmpty(request.detail) {
             y += 12
             let textW = max(40, innerW - 24)
             let attrDetail = Self.attributedDetail(detail, kind: request.kind, typography: typography)
@@ -572,14 +693,12 @@ final class AgentApprovalPanelView: NSView {
             y += boxH
         }
 
-        // 6. Position option rows
+        // 6. Position option rows (all full width)
         var optionFrames: [NSRect] = []
         if !request.options.isEmpty {
             y += 12
             for (idx, rowH) in optionHeights.enumerated() {
-                let isLastInline = canPlaceInline && idx == optionHeights.count - 1
-                let rowW = isLastInline ? inlineLastRowWidth : innerW
-                optionFrames.append(NSRect(x: padX, y: y, width: rowW, height: rowH))
+                optionFrames.append(NSRect(x: padX, y: y, width: innerW, height: rowH))
                 y += rowH
                 if idx < optionHeights.count - 1 {
                     y += optionRowGap
@@ -587,42 +706,22 @@ final class AgentApprovalPanelView: NSView {
             }
         }
 
-        // 7. Position Skip + Submit ↵ buttons
-        let submitFrame: NSRect
-        let skipFrame: NSRect
-        if canPlaceInline, let lastFrame = optionFrames.last {
-            let submitY = lastFrame.minY + floor((lastFrame.height - submitSize.height) / 2)
-            let skipY = lastFrame.minY + floor((lastFrame.height - skipSize.height) / 2)
-            submitFrame = NSRect(
-                x: col.width - padX - submitSize.width,
-                y: submitY,
-                width: submitSize.width,
-                height: submitSize.height
-            )
-            skipFrame = NSRect(
-                x: submitFrame.minX - actionsGap - skipSize.width,
-                y: skipY,
-                width: skipSize.width,
-                height: skipSize.height
-            )
-            y = max(y, submitFrame.maxY)
-        } else {
-            y += 10
-            let footerH = max(submitSize.height, skipSize.height)
-            submitFrame = NSRect(
-                x: col.width - padX - submitSize.width,
-                y: y + floor((footerH - submitSize.height) / 2),
-                width: submitSize.width,
-                height: submitSize.height
-            )
-            skipFrame = NSRect(
-                x: submitFrame.minX - actionsGap - skipSize.width,
-                y: y + floor((footerH - skipSize.height) / 2),
-                width: skipSize.width,
-                height: skipSize.height
-            )
-            y += footerH
-        }
+        // 7. Position Skip + Submit ↵ buttons in a dedicated footer row below the options
+        y += 10
+        let footerH = max(submitSize.height, skipSize.height)
+        let submitFrame = NSRect(
+            x: cardWidth - padX - submitSize.width,
+            y: y + floor((footerH - submitSize.height) / 2),
+            width: submitSize.width,
+            height: submitSize.height
+        )
+        let skipFrame = NSRect(
+            x: submitFrame.minX - actionsGap - skipSize.width,
+            y: y + floor((footerH - skipSize.height) / 2),
+            width: skipSize.width,
+            height: skipSize.height
+        )
+        y += footerH
 
         let cardHeight = y + padBottom
         return LayoutPlan(
@@ -631,12 +730,12 @@ final class AgentApprovalPanelView: NSView {
             titleFrame: titleFrame,
             badgeFrame: badgeFrame,
             subtitleFrame: subtitleFrame,
+            diffBoxFrame: diffBoxFrame,
             detailBoxFrame: detailBoxFrame,
             detailTextContentHeight: detailTextContentHeight,
             optionFrames: optionFrames,
             skipFrame: skipFrame,
-            submitFrame: submitFrame,
-            usesInlineActions: canPlaceInline
+            submitFrame: submitFrame
         )
     }
 
@@ -831,6 +930,7 @@ private final class AgentApprovalOptionRowView: NSView {
     var isSelectedOption = false { didSet { updateAppearance() } }
 
     override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     init(number: Int, label: String, typography: AgentPaneTypography = .default) {
         self.rawLabel = label
@@ -847,10 +947,14 @@ private final class AgentApprovalOptionRowView: NSView {
         keycapLabel.alignment = .center
         keycapLabel.lineBreakMode = .byClipping
         keycapLabel.maximumNumberOfLines = 1
+        keycapLabel.isEditable = false
+        keycapLabel.isSelectable = false
         keycapBox.addSubview(keycapLabel)
 
         textLabel.maximumNumberOfLines = 3
         textLabel.lineBreakMode = .byTruncatingTail
+        textLabel.isEditable = false
+        textLabel.isSelectable = false
         addSubview(textLabel)
 
         updateAppearance()
@@ -916,6 +1020,11 @@ private final class AgentApprovalOptionRowView: NSView {
         updateAppearance()
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        return bounds.contains(localPoint) ? self : nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         onClick?()
     }
@@ -932,6 +1041,10 @@ private final class AgentApprovalOptionRowView: NSView {
             ? ListPaneStyle.primaryTextColor
             : (isHovered ? NSColor.white.withAlphaComponent(0.82) : ListPaneStyle.secondaryTextColor)
 
+        textLabel.font = NSFont.systemFont(
+            ofSize: typography.approvalOptionFontSize,
+            weight: isSelectedOption ? .medium : .regular
+        )
         textLabel.attributedStringValue = Self.attributedOptionLabel(
             rawLabel,
             isSelected: isSelectedOption,
@@ -1039,6 +1152,12 @@ private final class AgentApprovalSkipButton: NSControl {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        return bounds.contains(localPoint) ? self : nil
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1147,6 +1266,12 @@ private final class AgentApprovalSubmitButton: NSControl {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        return bounds.contains(localPoint) ? self : nil
+    }
     override var isEnabled: Bool {
         didSet { updateAppearance() }
     }
@@ -1159,6 +1284,7 @@ private final class AgentApprovalSubmitButton: NSControl {
         titleLabel.maximumNumberOfLines = 1
         addSubview(titleLabel)
 
+        returnIconView.unregisterDraggedTypes()
         returnIconView.imageScaling = .scaleProportionallyDown
         returnIconView.contentTintColor = NSColor.white.withAlphaComponent(0.92)
         addSubview(returnIconView)
@@ -1179,10 +1305,10 @@ private final class AgentApprovalSubmitButton: NSControl {
 
     func preferredSize(typography: AgentPaneTypography) -> NSSize {
         let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
-        let textW = ceil(NSAttributedString(string: "Submit", attributes: [.font: font]).size().width)
+        let textW = ceil(NSAttributedString(string: "Submit", attributes: [.font: font]).size().width) + 4
         let iconW = ceil(12 * typography.chromeScale)
         let h = max(32, ceil(32 * typography.chromeScale))
-        let w = max(92, 15 + textW + 6 + iconW + 14)
+        let w = max(96, 15 + textW + 6 + iconW + 14)
         return NSSize(width: w, height: h)
     }
 
@@ -1190,10 +1316,10 @@ private final class AgentApprovalSubmitButton: NSControl {
         super.layout()
         layer?.cornerRadius = bounds.height / 2
         let textSize = titleLabel.attributedStringValue.size()
-        let textW = ceil(textSize.width)
+        let textW = ceil(textSize.width) + 4
         let textH = max(16, ceil(textSize.height))
         let iconSize = ceil(11.5 * typography.chromeScale)
-        let gap: CGFloat = 6
+        let gap: CGFloat = 5
         let groupW = textW + gap + iconSize
         let startX = floor((bounds.width - groupW) / 2)
         titleLabel.frame = NSRect(x: startX, y: floor((bounds.height - textH) / 2), width: textW, height: textH)

@@ -107,7 +107,11 @@ enum StreamingBlockSplitter {
 
             if line.trimmingCharacters(in: .whitespaces).isEmpty {
                 if !proseBuffer.isEmpty {
-                    flushProse(isFinal: true)
+                    if shouldKeepBlankLineInsideList(proseBuffer: proseBuffer, lines: lines, blankLineIndex: lineIndex) {
+                        proseBuffer.append("")
+                    } else {
+                        flushProse(isFinal: true)
+                    }
                 }
             } else {
                 proseBuffer.append(line)
@@ -128,6 +132,28 @@ enum StreamingBlockSplitter {
         let char: Character
         let length: Int
         let language: String?
+    }
+
+    private static func shouldKeepBlankLineInsideList(
+        proseBuffer: [String],
+        lines: [String],
+        blankLineIndex: Int
+    ) -> Bool {
+        guard proseBuffer.contains(where: { isListItemStart($0.trimmingCharacters(in: .whitespaces)) }) else {
+            return false
+        }
+        var cursor = blankLineIndex + 1
+        while cursor < lines.count, lines[cursor].trimmingCharacters(in: .whitespaces).isEmpty {
+            cursor += 1
+        }
+        guard cursor < lines.count else { return false }
+        let nextLine = lines[cursor]
+        guard leadingSpaceCount(nextLine) >= 2 else { return false }
+        if parseOpeningFence(nextLine) != nil { return false }
+        if cursor + 1 < lines.count, isTableStart(headerLine: nextLine, delimiterLine: lines[cursor + 1]) {
+            return false
+        }
+        return true
     }
 
     private static func isTableStart(headerLine: String, delimiterLine: String) -> Bool {

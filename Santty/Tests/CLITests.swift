@@ -362,4 +362,196 @@ final class CLITests: XCTestCase {
         let contract = try driver.readScreenText()
         XCTAssertTrue(contract.contains(wrapped)); XCTAssertTrue(contract.contains("ASECRETZ"))
     }
+
+    func testThreadReadCLIArgumentsValidationAndFormatting() throws {
+        let threadID = UUID()
+        let parsed = try CLIInvocation.parse([
+            "thread", "read", threadID.uuidString,
+            "--start-turn", "2", "--end-turn", "3",
+            "--include-tools", "--json",
+        ])
+        XCTAssertEqual(parsed.request.command, "thread.read")
+        XCTAssertEqual(parsed.request.threadID, threadID)
+        XCTAssertEqual(parsed.request.startTurn, 2)
+        XCTAssertEqual(parsed.request.endTurn, 3)
+        XCTAssertEqual(parsed.request.includeTools, true)
+        XCTAssertTrue(parsed.json)
+        XCTAssertFalse(parsed.request.isMutation)
+
+        // Invalid invocations & cross-command option leaks must be rejected.
+        for badArgs in [
+            ["thread", "read"],
+            ["thread", "read", "not-a-uuid"],
+            ["thread", "read", threadID.uuidString, "--start-turn", "0"],
+            ["thread", "read", threadID.uuidString, "--start-turn", "4", "--end-turn", "2"],
+            ["thread", "read", threadID.uuidString, "--tail", "10"],
+            ["list", "--start-turn", "1"],
+            ["capabilities", "--include-tools"],
+        ] {
+            XCTAssertThrowsError(try CLIInvocation.parse(badArgs), "Expected rejection for \(badArgs)")
+        }
+
+        let thread = PersistedAgentThread(
+            summary: AgentThreadSummary(
+                id: threadID,
+                title: "Parser refactor",
+                workingDirectory: "/tmp/repo",
+                activeProviderID: .codex,
+                turnCount: 3,
+                lastPreview: "Done"
+            ),
+            providerBindings: [:],
+            turns: [
+                PersistedAgentTurn(from: AgentTurn(
+                    id: "t1",
+                    providerID: .antigravity,
+                    userText: "First goal",
+                    status: .completed(.endTurn),
+                    items: [
+                        .thinking(id: "th1", text: "HIDDEN_THOUGHT", isStreaming: false),
+                        .assistantText(id: "a1", text: "First reply", isStreaming: false),
+                    ]
+                )),
+                PersistedAgentTurn(from: AgentTurn(
+                    id: "t2",
+                    providerID: .codex,
+                    userText: "Edit lexer",
+                    status: .completed(.endTurn),
+                    items: [
+                        .toolCall(AgentToolCallSnapshot(
+                            id: "tc2",
+                            title: "Edit Lexer.swift",
+                            kind: .edit,
+                            status: .completed,
+                            outputText: "TOOL_RAW_OUTPUT_42",
+                            diffs: [AgentFileDiff(path: "Lexer.swift", oldText: "a", newText: "b", unifiedPatch: "@@ -1 +1 @@\n-a\n+b")]
+                        )),
+                        .assistantText(id: "a2", text: "Updated Lexer.swift", isStreaming: false),
+                    ]
+                )),
+                PersistedAgentTurn(from: AgentTurn(
+                    id: "t3",
+                    providerID: .codex,
+                    userText: "Verify",
+                    status: .completed(.cancelled),
+                    items: []
+                )),
+            ]
+        )
+
+        let summaryResp = try AgentThreadReadFormatter.response(
+            for: thread,
+            request: CLIRequest(command: "thread.read", threadID: threadID, startTurn: 1, endTurn: 2)
+        )
+        XCTAssertEqual(summaryResp.threadID, threadID)
+        XCTAssertEqual(summaryResp.title, "Parser refactor")
+        XCTAssertEqual(summaryResp.startTurn, 1)
+        XCTAssertEqual(summaryResp.endTurn, 2)
+        XCTAssertEqual(summaryResp.totalTurns, 3)
+        XCTAssertEqual(summaryResp.truncated, false)
+        let summaryText = try XCTUnwrap(summaryResp.text)
+        XCTAssertTrue(summaryText.contains("First goal"))
+        XCTAssertTrue(summaryText.contains("Edit Lexer.swift"))
+        XCTAssertFalse(summaryText.contains("HIDDEN_THOUGHT"))
+        XCTAssertFalse(summaryText.contains("TOOL_RAW_OUTPUT_42"))
+
+        let withToolsResp = try AgentThreadReadFormatter.response(
+            for: thread,
+            request: CLIRequest(command: "thread.read", threadID: threadID, startTurn: 2, endTurn: 2, includeTools: true)
+        )
+        let withToolsText = try XCTUnwrap(withToolsResp.text)
+        XCTAssertTrue(withToolsText.contains("TOOL_RAW_OUTPUT_42"))
+        XCTAssertTrue(withToolsText.contains("@@ -1 +1 @@"))
+
+        XCTAssertThrowsError(
+            try AgentThreadReadFormatter.response(
+                for: thread,
+                request: CLIRequest(command: "thread.read", threadID: threadID, startTurn: 9)
+            )
+        )
+
+        // Verify UTF-8-safe 256 KiB ceiling.
+        let hugeThread = PersistedAgentThread(
+            summary: AgentThreadSummary(
+                id: threadID,
+                title: "Huge",
+                workingDirectory: "/tmp/repo",
+                activeProviderID: .codex,
+                turnCount: 1,
+                lastPreview: ""
+            ),
+            providerBindings: [:],
+            turns: [
+                PersistedAgentTurn(from: AgentTurn(
+                    id: "big",
+                    providerID: .codex,
+                    userText: String(repeating: "😀", count: 100_000),
+                    status: .completed(.endTurn),
+                    items: []
+                )),
+            ]
+        )
+        let hugeResp = try AgentThreadReadFormatter.response(
+            for: hugeThread,
+            request: CLIRequest(command: "thread.read", threadID: threadID)
+        )
+        XCTAssertEqual(hugeResp.truncated, true)
+        let hugeText = try XCTUnwrap(hugeResp.text)
+        XCTAssertLessThanOrEqual(hugeText.utf8.count, AgentThreadReadFormatter.maximumBytes)
+        XCTAssertFalse(hugeText.contains("\u{FFFD}"))
+    }
+
+    @MainActor
+    func testWorkspaceCLIReadHandlesPersistedThreadWithoutChangingFocus() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SanttyCLIThreadRead-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        let threadID = UUID()
+        try await store.saveThread(PersistedAgentThread(
+            summary: AgentThreadSummary(
+                id: threadID,
+                title: "Saved thread",
+                workingDirectory: tempDir.path,
+                activeProviderID: .antigravity,
+                turnCount: 2,
+                lastPreview: "Second"
+            ),
+            providerBindings: [:],
+            turns: [
+                PersistedAgentTurn(from: AgentTurn(id: "t1", providerID: .antigravity, userText: "Alpha", status: .completed(.endTurn))),
+                PersistedAgentTurn(from: AgentTurn(id: "t2", providerID: .codex, userText: "Beta", status: .completed(.endTurn))),
+            ]
+        ))
+
+        let workspace = WorkspaceViewController()
+        workspace.debugLoadForTesting()
+        let focusedBefore = workspace.debugFocusedPaneID
+
+        let router = CLICommandRouter()
+        XCTAssertTrue(router.capabilities.commands.contains("thread.read"))
+
+        let response = try await workspace.handleCLIReadRequest(
+            CLIRequest(command: "thread.read", threadID: threadID, startTurn: 2, endTurn: 2),
+            threadStore: store
+        )
+        XCTAssertEqual(workspace.debugFocusedPaneID, focusedBefore)
+        XCTAssertEqual(response.startTurn, 2)
+        XCTAssertEqual(response.endTurn, 2)
+        XCTAssertEqual(response.totalTurns, 2)
+        XCTAssertTrue(try XCTUnwrap(response.text).contains("Beta"))
+        XCTAssertFalse(try XCTUnwrap(response.text).contains("Alpha"))
+
+        do {
+            _ = try await workspace.handleCLIReadRequest(
+                CLIRequest(command: "thread.read", threadID: UUID()),
+                threadStore: store
+            )
+            XCTFail("Expected thread_not_found error")
+        } catch let error as CLIError {
+            XCTAssertEqual(error.code, "thread_not_found")
+        }
+    }
 }

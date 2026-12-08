@@ -13,13 +13,27 @@ actor ACPAdapter: AgentProviderAdapter {
 
     private var rpcClient: JSONRPCClient?
     private var sessionID: String?
+    private var workingDirectory: String = ""
     private var knownSkillNames: Set<String> = []
     private var capabilities = NativeAgentCapabilities()
     private var knownModels: [NativeAgentModelInfo] = []
+    private var modeState: ACPProtocol.SessionModeState = .empty
     private var permissionMode: NativeAgentPermissionMode = .ask
     private var activeTurnID: String?
     private var isSuppressingReplay = false
-    private var pendingApprovals: [String: CheckedContinuation<AgentApprovalDecision, Never>] = [:]
+    private struct SessionPrefixGrant: Sendable {
+        let syntheticOptionID: String
+        let allowOnceOptionID: String
+        let prefix: ACPProtocol.CommandPrefix
+    }
+
+    private struct PendingApproval {
+        let continuation: CheckedContinuation<AgentApprovalDecision, Never>
+        let sessionGrant: SessionPrefixGrant?
+    }
+
+    private var pendingApprovals: [String: PendingApproval] = [:]
+    private var sessionAllowedCommandPrefixes: Set<ACPProtocol.CommandPrefix> = []
     private var approvalCounter: UInt64 = 0
     private var isStopped = false
 
@@ -47,7 +61,7 @@ actor ACPAdapter: AgentProviderAdapter {
                     named: descriptor.executableName,
                     overridePath: executableOverridePath
                 )
-                var env = resolved.environment
+                var env = LoginShellEnvironment.applyingLocalCLIContext(to: resolved.environment)
                 for (key, value) in extraEnvironment {
                     env[key] = value
                 }
@@ -66,7 +80,9 @@ actor ACPAdapter: AgentProviderAdapter {
         guard !isStopped else {
             throw AgentTransportError("ACP adapter has been stopped", kind: .closed)
         }
+        self.workingDirectory = request.workingDirectory
         self.permissionMode = request.permissionMode
+        self.sessionAllowedCommandPrefixes.removeAll()
         let workingDirectory = request.workingDirectory
         self.knownSkillNames = await Task.detached(priority: .utility) {
             LocalSkillNameIndex.discoverSkillNames(workingDirectory: workingDirectory)
@@ -157,9 +173,19 @@ actor ACPAdapter: AgentProviderAdapter {
 
             self.sessionID = openResult.sessionID
             self.knownModels = openResult.models
+            self.modeState = openResult.modeState
             if !openResult.models.isEmpty {
                 self.capabilities.supportsModelSelection = true
             }
+            self.capabilities.supportsPermissionModes = true
+            self.capabilities.supportedPermissionModes = openResult.modeState.supportsNativeAuto
+                ? NativeAgentPermissionMode.allCases
+                : NativeAgentPermissionMode.standardWithoutAuto
+            if self.permissionMode == .auto, !openResult.modeState.supportsNativeAuto {
+                self.permissionMode = .ask
+            }
+
+            await syncServerMode(for: self.permissionMode)
 
             var effectiveModelID = openResult.selectedModelID
             var effectiveReasoning = openResult.selectedReasoningEffort
@@ -266,11 +292,35 @@ actor ACPAdapter: AgentProviderAdapter {
     }
 
     func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {
-        guard let waiting = pendingApprovals.removeValue(forKey: requestID) else {
+        guard let pending = pendingApprovals.removeValue(forKey: requestID) else {
             return
         }
+        var wireDecision = decision
+        var newlyGrantedPrefix: ACPProtocol.CommandPrefix?
+        if let grant = pending.sessionGrant,
+           case let .selected(optionID) = decision,
+           optionID == grant.syntheticOptionID
+        {
+            sessionAllowedCommandPrefixes.insert(grant.prefix)
+            newlyGrantedPrefix = grant.prefix
+            wireDecision = .selected(optionID: grant.allowOnceOptionID)
+        }
         continuation.yield(.approvalResolved(requestID: requestID, decision: decision))
-        waiting.resume(returning: decision)
+        pending.continuation.resume(returning: wireDecision)
+
+        if let grantedPrefix = newlyGrantedPrefix {
+            let matchingPendingIDs = pendingApprovals.compactMap { id, entry -> String? in
+                entry.sessionGrant?.prefix == grantedPrefix ? id : nil
+            }
+            for otherID in matchingPendingIDs {
+                guard let other = pendingApprovals.removeValue(forKey: otherID),
+                      let otherGrant = other.sessionGrant
+                else { continue }
+                let resolvedDecision: AgentApprovalDecision = .selected(optionID: otherGrant.allowOnceOptionID)
+                continuation.yield(.approvalResolved(requestID: otherID, decision: resolvedDecision))
+                other.continuation.resume(returning: resolvedDecision)
+            }
+        }
     }
 
     func setModel(_ modelID: String, reasoningEffort: String?) async throws {
@@ -295,12 +345,70 @@ actor ACPAdapter: AgentProviderAdapter {
     }
 
     func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {
-        permissionMode = mode
+        let effectiveMode: NativeAgentPermissionMode = (mode == .auto && !modeState.supportsNativeAuto)
+            ? .ask
+            : mode
+        permissionMode = effectiveMode
+        await syncServerMode(for: effectiveMode)
+    }
+
+    private func targetServerModeID(for mode: NativeAgentPermissionMode) -> String? {
+        switch mode {
+        case .ask:
+            return modeState.matchingModeID(in: ["default"])
+        case .autoEdit:
+            return modeState.matchingModeID(in: ["accept-edits", "auto_edit", "default"])
+        case .auto:
+            return modeState.matchingModeID(in: ["auto", "default"])
+        case .fullAccess:
+            // Keep the server in default mode so toggling Full Access never requires restarting the process.
+            return modeState.matchingModeID(in: ["default"])
+        }
+    }
+
+    private func syncServerMode(for mode: NativeAgentPermissionMode) async {
+        guard let client = rpcClient, let sessionID else { return }
+        guard let targetModeID = targetServerModeID(for: mode),
+              targetModeID != modeState.currentModeID
+        else {
+            return
+        }
+
+        if let configOptionID = modeState.configOptionID {
+            if let response = try? await client.call(
+                method: "session/set_config_option",
+                params: .object([
+                    "sessionId": .string(sessionID),
+                    "configId": .string(configOptionID),
+                    "value": .string(targetModeID),
+                ]),
+                timeout: .seconds(10)
+            ) {
+                let updated = ACPProtocol.parseSessionModeState(from: response)
+                if !updated.availableModeIDs.isEmpty {
+                    modeState = updated
+                } else {
+                    modeState = modeState.withCurrentModeID(targetModeID)
+                }
+            }
+        } else {
+            if (try? await client.call(
+                method: "session/set_mode",
+                params: .object([
+                    "sessionId": .string(sessionID),
+                    "modeId": .string(targetModeID),
+                ]),
+                timeout: .seconds(10)
+            )) != nil {
+                modeState = modeState.withCurrentModeID(targetModeID)
+            }
+        }
     }
 
     func stop() async {
         guard !isStopped else { return }
         isStopped = true
+        sessionAllowedCommandPrefixes.removeAll()
         cancelAllPendingApprovals()
         if let client = rpcClient {
             await client.close()
@@ -313,6 +421,18 @@ actor ACPAdapter: AgentProviderAdapter {
     private func handleNotification(_ notification: JSONRPCNotification) {
         switch notification.method {
         case "session/update":
+            if let update = notification.params?["update"] ?? notification.params {
+                let kind = update["sessionUpdate"]?.stringValue ?? update["session_update"]?.stringValue
+                if kind == "current_mode_update" {
+                    let updatedMode = update["currentModeId"]?.stringValue ?? update["current_mode_id"]?.stringValue
+                    modeState = modeState.withCurrentModeID(updatedMode)
+                } else if kind == "config_option_update" {
+                    let updated = ACPProtocol.parseSessionModeState(from: update)
+                    if !updated.availableModeIDs.isEmpty {
+                        modeState = updated
+                    }
+                }
+            }
             if let event = ACPProtocol.parseSessionUpdate(
                 notification.params,
                 activeTurnID: activeTurnID,
@@ -348,46 +468,127 @@ actor ACPAdapter: AgentProviderAdapter {
 
     private func handlePermissionRequest(_ params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
         approvalCounter &+= 1
-        let requestID = "acp-perm-\(approvalCounter)"
-        guard let parsed = ACPProtocol.parsePermissionRequest(requestID: requestID, params: params) else {
+        let requestID = "acp-perm-\(UUID().uuidString.prefix(8))-\(approvalCounter)"
+        guard let parsed = ACPProtocol.parsePermissionRequestWithPaths(requestID: requestID, params: params) else {
             return .failure(JSONRPCErrorObject(code: -32602, message: "Malformed permission request"))
         }
 
-        if let autoDecision = automaticDecision(for: parsed) {
-            continuation.yield(.approvalRequested(parsed))
-            continuation.yield(.approvalResolved(requestID: parsed.id, decision: autoDecision))
+        if let autoDecision = automaticDecision(
+            for: parsed.request,
+            changedPaths: parsed.changedPaths,
+            commandPrefix: parsed.commandPrefix
+        ) {
+            continuation.yield(.approvalAutoApproved(parsed.request, decision: autoDecision))
             return .success(ACPProtocol.encodePermissionResponse(autoDecision))
         }
 
-        continuation.yield(.approvalRequested(parsed))
+        let (presentedRequest, sessionGrant) = augmentWithSessionPrefixOption(
+            parsed.request,
+            commandPrefix: parsed.commandPrefix
+        )
+
+        continuation.yield(.approvalRequested(presentedRequest))
         let decision = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<AgentApprovalDecision, Never>) in
                 if isStopped {
                     cont.resume(returning: .cancelled)
                 } else {
-                    pendingApprovals[parsed.id] = cont
+                    pendingApprovals[presentedRequest.id] = PendingApproval(
+                        continuation: cont,
+                        sessionGrant: sessionGrant
+                    )
                 }
             }
         } onCancel: {
             Task { [weak self] in
-                await self?.cancelPendingApproval(requestID: parsed.id)
+                await self?.cancelPendingApproval(requestID: presentedRequest.id)
             }
         }
         return .success(ACPProtocol.encodePermissionResponse(decision))
     }
 
-    private func automaticDecision(for request: AgentApprovalRequest) -> AgentApprovalDecision? {
-        switch permissionMode {
-        case .ask:
-            return nil
-        case .autoEdit:
-            let autoAllowedKinds: Set<AgentToolCallKind> = [.read, .search, .edit]
-            guard autoAllowedKinds.contains(request.kind) else { return nil }
+    private func augmentWithSessionPrefixOption(
+        _ request: AgentApprovalRequest,
+        commandPrefix: ACPProtocol.CommandPrefix?
+    ) -> (AgentApprovalRequest, SessionPrefixGrant?) {
+        guard let commandPrefix,
+              !request.options.contains(where: { $0.kind == .allowAlways }),
+              let allowOnceIndex = request.options.firstIndex(where: { $0.kind == .allowOnce })
+        else {
+            return (request, nil)
+        }
+
+        let allowOnceOption = request.options[allowOnceIndex]
+        var syntheticID = "__santty_allow_prefix_session__"
+        while request.options.contains(where: { $0.id == syntheticID }) {
+            syntheticID += "_"
+        }
+
+        var augmentedOptions = request.options
+        let syntheticOption = AgentApprovalOption(
+            id: syntheticID,
+            label: "Allow '\(commandPrefix.displayText)' for this session",
+            kind: .allowAlways
+        )
+        augmentedOptions.insert(syntheticOption, at: allowOnceIndex + 1)
+
+        let augmentedRequest = AgentApprovalRequest(
+            id: request.id,
+            toolCallID: request.toolCallID,
+            title: request.title,
+            subtitle: request.subtitle,
+            detail: request.detail,
+            kind: request.kind,
+            options: augmentedOptions,
+            diffs: request.diffs
+        )
+        let grant = SessionPrefixGrant(
+            syntheticOptionID: syntheticID,
+            allowOnceOptionID: allowOnceOption.id,
+            prefix: commandPrefix
+        )
+        return (augmentedRequest, grant)
+    }
+
+    private func automaticDecision(
+        for request: AgentApprovalRequest,
+        changedPaths: ACPProtocol.ChangedPaths,
+        commandPrefix: ACPProtocol.CommandPrefix?
+    ) -> AgentApprovalDecision? {
+        if let commandPrefix, sessionAllowedCommandPrefixes.contains(commandPrefix) {
             if let option = request.options.first(where: { $0.kind == .allowOnce })
                 ?? request.options.first(where: { $0.kind == .allowAlways }) {
                 return .selected(optionID: option.id)
             }
+        }
+        switch permissionMode {
+        case .ask:
             return nil
+        case .auto:
+            // Native Auto already reviewed routine actions on the server; anything escalated to the client asks the user.
+            return nil
+        case .autoEdit:
+            switch request.kind {
+            case .read, .search, .think:
+                if let option = request.options.first(where: { $0.kind == .allowOnce })
+                    ?? request.options.first(where: { $0.kind == .allowAlways }) {
+                    return .selected(optionID: option.id)
+                }
+                return nil
+            case .edit, .delete, .move:
+                guard case let .known(paths) = changedPaths,
+                      NativeAgentWorkspacePathPolicy.allPathsWithinWorkspace(paths, workingDirectory: workingDirectory)
+                else {
+                    return nil
+                }
+                if let option = request.options.first(where: { $0.kind == .allowOnce })
+                    ?? request.options.first(where: { $0.kind == .allowAlways }) {
+                    return .selected(optionID: option.id)
+                }
+                return nil
+            case .execute, .fetch, .other:
+                return nil
+            }
         case .fullAccess:
             if let option = request.options.first(where: { $0.kind == .allowAlways })
                 ?? request.options.first(where: { $0.kind == .allowOnce }) {
@@ -400,7 +601,7 @@ actor ACPAdapter: AgentProviderAdapter {
     private func cancelPendingApproval(requestID: String) {
         guard let waiting = pendingApprovals.removeValue(forKey: requestID) else { return }
         continuation.yield(.approvalResolved(requestID: requestID, decision: .cancelled))
-        waiting.resume(returning: .cancelled)
+        waiting.continuation.resume(returning: .cancelled)
     }
 
     private func cancelAllPendingApprovals() {
@@ -408,7 +609,7 @@ actor ACPAdapter: AgentProviderAdapter {
         pendingApprovals.removeAll()
         for (requestID, waiting) in all {
             continuation.yield(.approvalResolved(requestID: requestID, decision: .cancelled))
-            waiting.resume(returning: .cancelled)
+            waiting.continuation.resume(returning: .cancelled)
         }
     }
 

@@ -45,7 +45,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
                     named: NativeAgentProviderDescriptor.codex.executableName,
                     overridePath: executableOverridePath
                 )
-                var env = resolved.environment
+                var env = LoginShellEnvironment.applyingLocalCLIContext(to: resolved.environment)
                 for (key, value) in extraEnvironment {
                     env[key] = value
                 }
@@ -113,12 +113,12 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
                 ?? defaultReasoning
             self.selectedReasoningEffort = effectiveReasoning
 
-            let policy = CodexAppServerProtocol.policyFields(for: request.permissionMode)
+            let policy = CodexAppServerProtocol.policyConfig(for: request.permissionMode)
             var threadParams: [String: AgentJSONValue] = [
                 "cwd": .string(request.workingDirectory),
-                "approvalPolicy": .string(policy.approvalPolicy),
-                "sandbox": .string(policy.sandbox),
-                "approvalsReviewer": .string("user"),
+                "approvalPolicy": policy.approvalPolicy,
+                "sandbox": .string(policy.threadSandbox),
+                "approvalsReviewer": .string(policy.approvalsReviewer),
             ]
             if let effectiveModel, !effectiveModel.isEmpty {
                 threadParams["model"] = .string(effectiveModel)
@@ -175,6 +175,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
                 supportsImageInput: true,
                 supportsModelSelection: !models.isEmpty,
                 supportsPermissionModes: true,
+                supportedPermissionModes: NativeAgentPermissionMode.allCases,
                 supportsSteering: true,
                 supportsSlashCommands: !skillCommands.isEmpty
             )
@@ -223,7 +224,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         latestUsage = nil
         continuation.yield(.turnStarted(turnID: request.turnID))
 
-        let policy = CodexAppServerProtocol.policyFields(for: permissionMode)
+        let policy = CodexAppServerProtocol.policyConfig(for: permissionMode)
         let matchedSkill = CodexAppServerProtocol.extractLeadingSkillInvocation(
             from: request.text,
             skills: knownSkills
@@ -250,8 +251,9 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         var params: [String: AgentJSONValue] = [
             "threadId": .string(threadID),
             "cwd": .string(workingDirectory),
-            "approvalPolicy": .string(policy.approvalPolicy),
-            "approvalsReviewer": .string("user"),
+            "approvalPolicy": policy.approvalPolicy,
+            "approvalsReviewer": .string(policy.approvalsReviewer),
+            "sandboxPolicy": policy.turnSandboxPolicy,
             "input": .array(inputItems),
         ]
         if let selectedModelID, !selectedModelID.isEmpty {
@@ -469,12 +471,11 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
 
     private func handleApproval(method: String, params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
         approvalCounter &+= 1
-        let requestID = "codex-appr-\(approvalCounter)"
+        let requestID = "codex-appr-\(UUID().uuidString.prefix(8))-\(approvalCounter)"
         let approval = CodexAppServerProtocol.parseApprovalRequest(requestID: requestID, method: method, params: params)
 
         if let autoDecision = automaticDecision(for: approval) {
-            continuation.yield(.approvalRequested(approval))
-            continuation.yield(.approvalResolved(requestID: approval.id, decision: autoDecision))
+            continuation.yield(.approvalAutoApproved(approval, decision: autoDecision))
             return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: autoDecision, method: method))
         }
 
@@ -499,8 +500,16 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         switch permissionMode {
         case .ask:
             return nil
+        case .auto:
+            // Codex's `auto_review` reviewer already evaluates routine approvals; anything escalated asks the user.
+            return nil
         case .autoEdit:
-            return request.kind == .edit ? .selected(optionID: "accept") : nil
+            guard request.kind == .edit else { return nil }
+            if let grantRoot = request.detail,
+               !NativeAgentWorkspacePathPolicy.isWithinWorkspace(path: grantRoot, workingDirectory: workingDirectory) {
+                return nil
+            }
+            return .selected(optionID: "accept")
         case .fullAccess:
             return .selected(optionID: "acceptForSession")
         }

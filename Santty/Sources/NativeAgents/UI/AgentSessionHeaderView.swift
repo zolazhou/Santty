@@ -23,6 +23,7 @@ final class AgentProviderBadgeControl: NSControl {
         wantsLayer = true
         layer?.cornerRadius = 8
 
+        iconView.unregisterDraggedTypes()
         iconView.imageScaling = .scaleProportionallyDown
         addSubview(iconView)
 
@@ -32,6 +33,7 @@ final class AgentProviderBadgeControl: NSControl {
         nameLabel.maximumNumberOfLines = 1
         addSubview(nameLabel)
 
+        chevronView.unregisterDraggedTypes()
         chevronView.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)
         chevronView.imageScaling = .scaleProportionallyDown
         chevronView.contentTintColor = ListPaneStyle.tertiaryTextColor
@@ -295,7 +297,6 @@ final class AgentSessionHeaderView: NSView {
     override func mouseDown(with event: NSEvent) {
         onFocusRequest?()
         onReturnFocusToComposer?()
-        super.mouseDown(with: event)
     }
 
     override func layout() {
@@ -305,15 +306,6 @@ final class AgentSessionHeaderView: NSView {
         bottomDividerView.frame = NSRect(x: 0, y: max(0, bounds.height - 1), width: bounds.width, height: 1)
 
         let h = bounds.height
-        let badgeH = ceil(22 * typography.chromeScale)
-        let badgeW = agentBadge.fittingWidth(maxWidth: ceil(180 * typography.chromeScale))
-        agentBadge.frame = NSRect(
-            x: max(12, bounds.width - 10 - badgeW),
-            y: floor((h - badgeH) / 2),
-            width: badgeW,
-            height: badgeH
-        )
-
         let leadingX: CGFloat
         if folderIconView.isHidden {
             folderIconView.frame = .zero
@@ -325,8 +317,21 @@ final class AgentSessionHeaderView: NSView {
             leadingX = folderIconView.frame.maxX + 6
         }
 
-        let titleMaxW = max(30, agentBadge.frame.minX - leadingX - 10)
+        let badgeH = ceil(22 * typography.chromeScale)
+        let preferredMaxBadgeW = ceil(180 * typography.chromeScale)
+        let maxBadgeForBounds = max(64, bounds.width - leadingX - 24)
+        let badgeMaxW = min(preferredMaxBadgeW, min(maxBadgeForBounds, max(64, bounds.width - 20)))
+        let badgeW = min(agentBadge.fittingWidth(maxWidth: badgeMaxW), max(0, bounds.width - 20))
+        agentBadge.frame = NSRect(
+            x: max(10, bounds.width - 10 - badgeW),
+            y: floor((h - badgeH) / 2),
+            width: badgeW,
+            height: badgeH
+        )
+
+        let titleMaxW = max(0, agentBadge.frame.minX - leadingX - 10)
         let titleH = max(16, ceil(titleLabel.attributedStringValue.size().height) + 2)
+        titleLabel.isHidden = titleMaxW < 12
         titleLabel.frame = NSRect(
             x: leadingX,
             y: floor((h - titleH) / 2),

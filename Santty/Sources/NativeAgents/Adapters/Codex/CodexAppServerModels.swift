@@ -15,14 +15,52 @@ enum CodexAppServerProtocol {
         ])
     }
 
-    static func policyFields(for mode: NativeAgentPermissionMode) -> (approvalPolicy: String, sandbox: String) {
+    struct PolicyConfig: Sendable, Equatable {
+        let approvalPolicy: AgentJSONValue
+        let approvalsReviewer: String
+        let threadSandbox: String
+        let turnSandboxPolicy: AgentJSONValue
+    }
+
+    static func policyConfig(for mode: NativeAgentPermissionMode) -> PolicyConfig {
         switch mode {
         case .ask:
-            return ("on-request", "workspace-write")
+            return PolicyConfig(
+                approvalPolicy: .string("untrusted"),
+                approvalsReviewer: "user",
+                threadSandbox: "read-only",
+                turnSandboxPolicy: .object(["type": .string("readOnly")])
+            )
         case .autoEdit:
-            return ("on-request", "workspace-write")
+            return PolicyConfig(
+                approvalPolicy: .string("on-request"),
+                approvalsReviewer: "user",
+                threadSandbox: "workspace-write",
+                turnSandboxPolicy: .object(["type": .string("workspaceWrite")])
+            )
+        case .auto:
+            return PolicyConfig(
+                approvalPolicy: .string("on-request"),
+                approvalsReviewer: "auto_review",
+                threadSandbox: "workspace-write",
+                turnSandboxPolicy: .object(["type": .string("workspaceWrite")])
+            )
         case .fullAccess:
-            return ("never", "danger-full-access")
+            // Granular policy skips command/sandbox/rules/skill/permission prompts while still allowing MCP elicitations.
+            return PolicyConfig(
+                approvalPolicy: .object([
+                    "granular": .object([
+                        "mcp_elicitations": .bool(true),
+                        "request_permissions": .bool(false),
+                        "rules": .bool(false),
+                        "sandbox_approval": .bool(false),
+                        "skill_approval": .bool(false),
+                    ]),
+                ]),
+                approvalsReviewer: "user",
+                threadSandbox: "danger-full-access",
+                turnSandboxPolicy: .object(["type": .string("dangerFullAccess")])
+            )
         }
     }
 
@@ -179,7 +217,7 @@ enum CodexAppServerProtocol {
                 if let path = change["path"]?.stringValue {
                     locations.append(path)
                     if let diffText = change["diff"]?.stringValue {
-                        diffs.append(AgentFileDiff(path: path, oldText: nil, newText: diffText))
+                        diffs.append(AgentFileDiff(path: path, oldText: nil, newText: "", unifiedPatch: diffText))
                     }
                 }
             }
@@ -259,6 +297,7 @@ enum CodexAppServerProtocol {
         let kind: AgentToolCallKind
         let title: String
         let detail: String?
+        var diffs: [AgentFileDiff] = []
 
         switch method {
         case "item/commandExecution/requestApproval", "execCommandApproval":
@@ -272,6 +311,20 @@ enum CodexAppServerProtocol {
             let root = params?["grantRoot"]?.stringValue
             title = "Apply file changes"
             detail = root
+            if let changes = params?["changes"]?.arrayValue {
+                for change in changes {
+                    guard let path = change["path"]?.stringValue, !path.isEmpty else { continue }
+                    if let diffText = change["diff"]?.stringValue ?? change["patch"]?.stringValue, !diffText.isEmpty {
+                        diffs.append(AgentFileDiff(path: path, oldText: nil, newText: "", unifiedPatch: diffText))
+                    } else if let newText = change["newText"]?.stringValue ?? change["new_text"]?.stringValue {
+                        let oldText = change["oldText"]?.stringValue ?? change["old_text"]?.stringValue
+                        diffs.append(AgentFileDiff(path: path, oldText: oldText, newText: newText))
+                    }
+                }
+            } else if let patchText = params?["patch"]?.stringValue ?? params?["diff"]?.stringValue, !patchText.isEmpty {
+                let path = params?["path"]?.stringValue ?? root ?? "patch"
+                diffs.append(AgentFileDiff(path: path, oldText: nil, newText: "", unifiedPatch: patchText))
+            }
 
         default:
             kind = .other
@@ -293,7 +346,8 @@ enum CodexAppServerProtocol {
             subtitle: subtitle,
             detail: detail?.isEmpty == true ? nil : detail,
             kind: kind,
-            options: options
+            options: options,
+            diffs: diffs
         )
     }
 

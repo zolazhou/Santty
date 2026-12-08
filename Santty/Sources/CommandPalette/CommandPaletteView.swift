@@ -50,18 +50,12 @@ final class CommandPaletteView: NSView {
         labels: ["All"] + PaletteItemKind.allCases.map(\.rawValue), trackingMode: .selectOne,
         target: nil, action: nil)
 
-    // Sub-page chrome (Raycast-style breadcrumb header + scope filter + empty state + footer hints)
+    // Sub-page chrome (breadcrumb header + scope filter + empty state)
     private let subpageHeaderView = NSView()
     private let backButton = NSButton(title: "", target: nil, action: nil)
     private let breadcrumbLabel = NSTextField(labelWithString: "")
     private let pageFilterControl = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
-    private let footerDivider = NSView()
-    private let footerBarView = NSView()
-    private let footerCountLabel = NSTextField(labelWithString: "")
-    private let footerHintsLabel = NSTextField(labelWithString: "")
-    private var scrollBottomToPanelConstraint: NSLayoutConstraint?
-    private var scrollBottomToFooterConstraint: NSLayoutConstraint?
     private var breadcrumbLeadingToBackConstraint: NSLayoutConstraint?
     private var breadcrumbLeadingToHeaderConstraint: NSLayoutConstraint?
     private var contentWidthConstraint: NSLayoutConstraint?
@@ -153,13 +147,6 @@ final class CommandPaletteView: NSView {
             window?.makeFirstResponder(searchField)
         } else if window != nil, isEmbeddedSessionActive {
             installEmbeddedMonitorsIfNeeded()
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            footerDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
         }
     }
 
@@ -370,7 +357,7 @@ final class CommandPaletteView: NSView {
             if let idx = self.selectedIndex {
                 self.tableView.scrollRowToVisible(idx)
             }
-            self.updateSubpageEmptyAndFooter(for: current, query: query, filterIndex: filterIndex)
+            self.updateSubpageEmptyState(for: current, query: query, filterIndex: filterIndex)
         }
     }
 
@@ -418,38 +405,12 @@ final class CommandPaletteView: NSView {
         emptyStateLabel.isHidden = true
         emptyStateLabel.translatesAutoresizingMaskIntoConstraints = false
         panelView.addSubview(emptyStateLabel)
-
-        footerDivider.wantsLayer = true
-        footerDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
-        footerDivider.isHidden = true
-        footerDivider.translatesAutoresizingMaskIntoConstraints = false
-        panelView.addSubview(footerDivider)
-
-        footerBarView.isHidden = true
-        footerBarView.translatesAutoresizingMaskIntoConstraints = false
-        panelView.addSubview(footerBarView)
-
-        footerCountLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        footerCountLabel.textColor = CommandPaletteColors.secondaryText
-        footerCountLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerBarView.addSubview(footerCountLabel)
-
-        footerHintsLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
-        footerHintsLabel.textColor = CommandPaletteColors.secondaryText
-        footerHintsLabel.alignment = .right
-        footerHintsLabel.lineBreakMode = .byTruncatingHead
-        footerHintsLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerBarView.addSubview(footerHintsLabel)
     }
 
     private func updateChromeForCurrentLevel() {
         let onSubpage = isShowingSubpage
         kindPicker.isHidden = onSubpage
         subpageHeaderView.isHidden = !onSubpage
-        footerDivider.isHidden = !onSubpage
-        footerBarView.isHidden = !onSubpage
-        scrollBottomToPanelConstraint?.isActive = !onSubpage
-        scrollBottomToFooterConstraint?.isActive = onSubpage
 
         if let entry = pageStack.last {
             let showBack = canPopPage
@@ -475,22 +436,18 @@ final class CommandPaletteView: NSView {
                     pageFilterControl.selectedSegment = clamped
                 }
             }
-            footerHintsLabel.stringValue = entry.page.footerHints ?? ""
-            footerCountLabel.stringValue = ""
             emptyStateLabel.isHidden = true
         } else {
             emptyStateLabel.isHidden = true
         }
     }
 
-    private func updateSubpageEmptyAndFooter(for page: CommandPalettePage, query: String, filterIndex: Int) {
+    private func updateSubpageEmptyState(for page: CommandPalettePage, query: String, filterIndex: Int) {
         let isEmpty = filteredCommands.isEmpty
         emptyStateLabel.isHidden = !isEmpty
         if isEmpty {
             emptyStateLabel.stringValue = page.emptyMessage(query, filterIndex)
         }
-        let count = filteredCommands.count
-        footerCountLabel.stringValue = count == 1 ? "1 item" : "\(count) items"
     }
 
     @objc private func backButtonTapped() {
@@ -574,18 +531,6 @@ final class CommandPaletteView: NSView {
     }
 
     private func configureConstraints() {
-        let scrollBottomToPanel = scrollView.bottomAnchor.constraint(
-            equalTo: panelView.bottomAnchor,
-            constant: -contentInset
-        )
-        let scrollBottomToFooter = scrollView.bottomAnchor.constraint(
-            equalTo: footerDivider.topAnchor,
-            constant: -4
-        )
-        scrollBottomToFooter.isActive = false
-        self.scrollBottomToPanelConstraint = scrollBottomToPanel
-        self.scrollBottomToFooterConstraint = scrollBottomToFooter
-
         let breadcrumbToBack = breadcrumbLabel.leadingAnchor.constraint(
             equalTo: backButton.trailingAnchor,
             constant: 6
@@ -596,6 +541,8 @@ final class CommandPaletteView: NSView {
         breadcrumbToHeader.isActive = false
         self.breadcrumbLeadingToBackConstraint = breadcrumbToBack
         self.breadcrumbLeadingToHeaderConstraint = breadcrumbToHeader
+
+        let scrollBottomInset: CGFloat = presentationMode == .embedded ? 4 : contentInset
 
         var constraints: [NSLayoutConstraint] = [
             panelView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -658,30 +605,16 @@ final class CommandPaletteView: NSView {
             ),
             scrollView.topAnchor.constraint(
                 equalTo: searchContainerView.bottomAnchor,
-                constant: presentationMode == .embedded ? 6 : 8
+                constant: presentationMode == .embedded ? 4 : 8
             ),
-            scrollBottomToPanel,
+            scrollView.bottomAnchor.constraint(
+                equalTo: panelView.bottomAnchor,
+                constant: -scrollBottomInset
+            ),
 
             emptyStateLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             emptyStateLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
             emptyStateLabel.widthAnchor.constraint(lessThanOrEqualTo: scrollView.widthAnchor, constant: -40),
-
-            footerDivider.leadingAnchor.constraint(equalTo: panelView.leadingAnchor, constant: 12),
-            footerDivider.trailingAnchor.constraint(equalTo: panelView.trailingAnchor, constant: -12),
-            footerDivider.bottomAnchor.constraint(equalTo: footerBarView.topAnchor),
-            footerDivider.heightAnchor.constraint(equalToConstant: 1),
-
-            footerBarView.leadingAnchor.constraint(equalTo: panelView.leadingAnchor, constant: 14),
-            footerBarView.trailingAnchor.constraint(equalTo: panelView.trailingAnchor, constant: -14),
-            footerBarView.bottomAnchor.constraint(equalTo: panelView.bottomAnchor),
-            footerBarView.heightAnchor.constraint(equalToConstant: 28),
-
-            footerCountLabel.leadingAnchor.constraint(equalTo: footerBarView.leadingAnchor),
-            footerCountLabel.centerYAnchor.constraint(equalTo: footerBarView.centerYAnchor),
-
-            footerHintsLabel.leadingAnchor.constraint(greaterThanOrEqualTo: footerCountLabel.trailingAnchor, constant: 12),
-            footerHintsLabel.trailingAnchor.constraint(equalTo: footerBarView.trailingAnchor),
-            footerHintsLabel.centerYAnchor.constraint(equalTo: footerBarView.centerYAnchor),
 
             tableView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
@@ -1011,7 +944,6 @@ extension NSUserInterfaceItemIdentifier {
 private final class CommandPaletteSearchContainerView: NSView {
     let contentView = NSView()
     private let usesVibrancy: Bool
-    private let bottomDivider = NSView()
 
     init(usesVibrancy: Bool = true) {
         self.usesVibrancy = usesVibrancy
@@ -1036,34 +968,10 @@ private final class CommandPaletteSearchContainerView: NSView {
 
             addSubview(vibrancyView)
             pin(vibrancyView, to: self)
-        } else {
-            bottomDivider.wantsLayer = true
-            bottomDivider.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(bottomDivider)
-            NSLayoutConstraint.activate([
-                bottomDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-                bottomDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-                bottomDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
-                bottomDivider.heightAnchor.constraint(equalToConstant: 1),
-            ])
-            updateDividerAppearance()
         }
 
         addSubview(contentView)
         pin(contentView, to: self)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        if !usesVibrancy {
-            updateDividerAppearance()
-        }
-    }
-
-    private func updateDividerAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            bottomDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
-        }
     }
 
     private func pin(_ childView: NSView, to parentView: NSView) {

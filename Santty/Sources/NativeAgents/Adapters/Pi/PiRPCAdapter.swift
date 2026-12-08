@@ -42,7 +42,7 @@ actor PiRPCAdapter: AgentProviderAdapter {
                     named: NativeAgentProviderDescriptor.pi.executableName,
                     overridePath: executableOverridePath
                 )
-                var env = resolved.environment
+                var env = LoginShellEnvironment.applyingLocalCLIContext(to: resolved.environment)
                 for (key, value) in extraEnvironment {
                     env[key] = value
                 }

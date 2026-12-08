@@ -562,7 +562,7 @@ private final class AgentModelPickerRowCell: NSTableCellView {
     }
 }
 
-/// Compact keyboard-driven floating key panel for choosing Permission Mode (`Ask` / `Auto Edit` / `Full Access`).
+/// Compact keyboard-driven floating key panel for choosing Permission Mode (`Ask` / `Auto Edit` / `Auto` / `Full Access`).
 @MainActor
 final class AgentPermissionPickerPopoverController: NSObject {
     private var panelController: AgentFloatingPanelController?
@@ -570,11 +570,12 @@ final class AgentPermissionPickerPopoverController: NSObject {
 
     init(
         currentMode: NativeAgentPermissionMode,
+        availableModes: [NativeAgentPermissionMode] = NativeAgentPermissionMode.allCases,
         previousFirstResponder: NSResponder?,
         onSelect: @escaping (NativeAgentPermissionMode) -> Void,
         onClose: @escaping () -> Void = {}
     ) {
-        self.pickerView = AgentPermissionPickerView(currentMode: currentMode)
+        self.pickerView = AgentPermissionPickerView(currentMode: currentMode, modes: availableModes)
         super.init()
 
         let controller = AgentFloatingPanelController(
@@ -614,7 +615,7 @@ final class AgentPermissionPickerPopoverController: NSObject {
 
 @MainActor
 private final class AgentPermissionPickerView: NSView {
-    private let modes = NativeAgentPermissionMode.allCases
+    private let modes: [NativeAgentPermissionMode]
     private let activeMode: NativeAgentPermissionMode
     private var selectedIndex: Int
     private let titleLabel = NSTextField(labelWithString: "Permissions")
@@ -627,12 +628,16 @@ private final class AgentPermissionPickerView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
 
-    var preferredSize: NSSize { NSSize(width: 260, height: 176) }
+    var preferredSize: NSSize {
+        NSSize(width: 288, height: max(88, 34 + CGFloat(modes.count) * 44 + 10))
+    }
 
-    init(currentMode: NativeAgentPermissionMode) {
+    init(currentMode: NativeAgentPermissionMode, modes: [NativeAgentPermissionMode]) {
+        let resolvedModes = modes.isEmpty ? NativeAgentPermissionMode.standardWithoutAuto : modes
+        self.modes = resolvedModes
         self.activeMode = currentMode
-        self.selectedIndex = modes.firstIndex(of: currentMode) ?? 0
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 260, height: 176)))
+        self.selectedIndex = resolvedModes.firstIndex(of: currentMode) ?? 0
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 288, height: max(88, 34 + CGFloat(resolvedModes.count) * 44 + 10))))
         wantsLayer = true
 
         titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
@@ -750,11 +755,7 @@ private final class AgentPermissionRowView: NSView {
     required init?(coder: NSCoder) { nil }
 
     private static func subtitle(for mode: NativeAgentPermissionMode) -> String {
-        switch mode {
-        case .ask: "Confirm commands & edits"
-        case .autoEdit: "Auto-approve edits, ask on shell"
-        case .fullAccess: "Run without prompting"
-        }
+        mode.subtitle
     }
 
     override func layout() {

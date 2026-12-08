@@ -15,11 +15,294 @@ enum ACPProtocol {
         let authMethodNames: [String]
     }
 
+    struct SessionModeState: Sendable, Equatable {
+        let configOptionID: String?
+        let currentModeID: String?
+        let availableModeIDs: [String]
+
+        static let empty = SessionModeState(configOptionID: nil, currentModeID: nil, availableModeIDs: [])
+
+        var supportsNativeAuto: Bool {
+            availableModeIDs.contains { $0.lowercased() == "auto" }
+        }
+
+        func matchingModeID(in candidates: [String]) -> String? {
+            for candidate in candidates {
+                if let matched = availableModeIDs.first(where: { $0.lowercased() == candidate.lowercased() }) {
+                    return matched
+                }
+            }
+            return nil
+        }
+
+        func withCurrentModeID(_ modeID: String?) -> SessionModeState {
+            SessionModeState(
+                configOptionID: configOptionID,
+                currentModeID: modeID,
+                availableModeIDs: availableModeIDs
+            )
+        }
+    }
+
+    enum ChangedPaths: Sendable, Equatable {
+        case known([String])
+        case unknown
+    }
+
+    /// Safe command prefix extracted from a single, non-compound shell command for
+    /// client-side session-scoped approvals when an ACP server omits `allow_always`.
+    struct CommandPrefix: Sendable, Equatable, Hashable {
+        let tokens: [String]
+
+        var displayText: String {
+            tokens.joined(separator: " ")
+        }
+
+        private static let blockedExecutables: Set<String> = [
+            // Shells and wrapper binaries that can dispatch arbitrary commands
+            "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
+            "env", "sudo", "su", "doas", "eval", "exec", "xargs",
+            "nohup", "timeout", "gtimeout", "command", "builtin", "caffeinate", "npx",
+            // General-purpose script/automation interpreters
+            "osascript", "python", "python3", "node", "deno", "ruby", "perl", "php",
+            // Destructive file/system utilities
+            "rm", "rmdir", "dd", "mkfs", "diskutil", "kill", "killall", "pkill",
+            "launchctl", "chmod", "chown",
+        ]
+
+        private static let subcommandExecutables: Set<String> = [
+            "git", "gh", "jj",
+            "cargo", "rustup", "swift", "go",
+            "npm", "pnpm", "yarn", "bun",
+            "mise", "tuist", "flowdeck", "hc", "agy",
+            "docker", "podman", "kubectl", "helm",
+            "brew", "uv", "pip", "pip3", "poetry",
+            "xcrun", "bazel", "blaze", "make", "just", "cmake",
+            "gcloud", "aws", "az", "terraform",
+        ]
+
+        private static let scriptRunnerExecutables: Set<String> = [
+            "npm", "pnpm", "yarn", "bun", "mise", "uv",
+        ]
+
+        private static let scriptRunnerSubcommands: Set<String> = [
+            "run", "exec", "x",
+        ]
+
+        private static let unsafeFindFlags: Set<String> = [
+            "-exec", "-execdir", "-ok", "-okdir", "-delete",
+        ]
+
+        static func extract(from commandLine: String) -> CommandPrefix? {
+            guard let tokens = tokenizeSimpleShellCommand(commandLine) else {
+                return nil
+            }
+            return extract(fromArguments: tokens)
+        }
+
+        static func extract(fromArguments tokens: [String]) -> CommandPrefix? {
+            guard let executable = tokens.first, isValidExecutableToken(executable) else {
+                return nil
+            }
+            let basename = executableBasename(executable)
+            guard !basename.isEmpty, !blockedExecutables.contains(basename) else {
+                return nil
+            }
+
+            if basename == "find",
+               tokens.dropFirst().contains(where: { unsafeFindFlags.contains($0.lowercased()) })
+            {
+                return nil
+            }
+
+            if subcommandExecutables.contains(basename) {
+                guard tokens.count >= 2 else { return nil }
+                let subcommand = tokens[1]
+                guard isValidSubcommandToken(subcommand),
+                      !blockedExecutables.contains(subcommand.lowercased())
+                else {
+                    return nil
+                }
+
+                if scriptRunnerExecutables.contains(basename),
+                   scriptRunnerSubcommands.contains(subcommand.lowercased())
+                {
+                    guard tokens.count >= 3 else { return nil }
+                    let target = tokens[2]
+                    guard isValidSubcommandToken(target),
+                          !blockedExecutables.contains(target.lowercased())
+                    else {
+                        return nil
+                    }
+                    return CommandPrefix(tokens: [executable, subcommand, target])
+                }
+
+                return CommandPrefix(tokens: [executable, subcommand])
+            }
+
+            return CommandPrefix(tokens: [executable])
+        }
+
+        private static func executableBasename(_ executable: String) -> String {
+            let trimmed = executable.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            if let lastSlash = trimmed.lastIndex(of: "/") {
+                return String(trimmed[trimmed.index(after: lastSlash)...]).lowercased()
+            }
+            return trimmed.lowercased()
+        }
+
+        private static func isValidExecutableToken(_ token: String) -> Bool {
+            guard !token.isEmpty, token.count <= 256 else { return false }
+            guard !token.hasPrefix("-") else { return false }
+            let forbidden: Set<Character> = ["=", "$", "*", "?", "[", "]", "{", "}", "~", "\0"]
+            return !token.contains(where: { forbidden.contains($0) || $0.isWhitespace })
+        }
+
+        private static func isValidSubcommandToken(_ token: String) -> Bool {
+            guard !token.isEmpty, token.count <= 64 else { return false }
+            guard let first = token.unicodeScalars.first,
+                  (first >= "a" && first <= "z")
+                  || (first >= "A" && first <= "Z")
+                  || (first >= "0" && first <= "9")
+            else {
+                return false
+            }
+            return token.unicodeScalars.allSatisfy { scalar in
+                (scalar >= "a" && scalar <= "z")
+                    || (scalar >= "A" && scalar <= "Z")
+                    || (scalar >= "0" && scalar <= "9")
+                    || scalar == "-" || scalar == "_" || scalar == "." || scalar == ":"
+            }
+        }
+
+        /// Tokenizes a single simple shell command, failing closed (`nil`) on pipelines,
+        /// chaining (`&&`, `||`, `;`, `&`), redirections (`>`, `<`), subshells (`(...)`),
+        /// command substitutions (`$(...)`, backticks), comments, multiline strings, or unclosed quotes.
+        private static func tokenizeSimpleShellCommand(_ raw: String) -> [String]? {
+            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            guard !trimmed.isEmpty else { return nil }
+
+            let scalars = Array(trimmed.unicodeScalars)
+            var tokens: [String] = []
+            var current = ""
+            var hasCurrentToken = false
+            var inSingleQuote = false
+            var inDoubleQuote = false
+            var escaping = false
+
+            var idx = 0
+            while idx < scalars.count {
+                let s = scalars[idx]
+                let next: UnicodeScalar? = (idx + 1 < scalars.count) ? scalars[idx + 1] : nil
+
+                if s == "\0" || s == "\n" || s == "\r" {
+                    return nil
+                }
+
+                if inSingleQuote {
+                    if s == "'" {
+                        inSingleQuote = false
+                    } else {
+                        current.unicodeScalars.append(s)
+                        hasCurrentToken = true
+                    }
+                    idx += 1
+                    continue
+                }
+
+                if inDoubleQuote {
+                    if escaping {
+                        current.unicodeScalars.append(s)
+                        escaping = false
+                        hasCurrentToken = true
+                        idx += 1
+                        continue
+                    }
+                    if s == "\\" {
+                        escaping = true
+                        idx += 1
+                        continue
+                    }
+                    if s == "\"" {
+                        inDoubleQuote = false
+                        idx += 1
+                        continue
+                    }
+                    if s == "`" || (s == "$" && next == "(") {
+                        return nil
+                    }
+                    current.unicodeScalars.append(s)
+                    hasCurrentToken = true
+                    idx += 1
+                    continue
+                }
+
+                // Unquoted
+                if escaping {
+                    current.unicodeScalars.append(s)
+                    escaping = false
+                    hasCurrentToken = true
+                    idx += 1
+                    continue
+                }
+                if s == "\\" {
+                    escaping = true
+                    idx += 1
+                    continue
+                }
+                if s == "'" {
+                    inSingleQuote = true
+                    hasCurrentToken = true
+                    idx += 1
+                    continue
+                }
+                if s == "\"" {
+                    inDoubleQuote = true
+                    hasCurrentToken = true
+                    idx += 1
+                    continue
+                }
+                if s == " " || s == "\t" {
+                    if hasCurrentToken {
+                        tokens.append(current)
+                        current = ""
+                        hasCurrentToken = false
+                    }
+                    idx += 1
+                    continue
+                }
+                if s == "#" && !hasCurrentToken {
+                    return nil
+                }
+                if s == ";" || s == "|" || s == "&" || s == ">" || s == "<" || s == "(" || s == ")" || s == "`" {
+                    return nil
+                }
+                if s == "$" && next == "(" {
+                    return nil
+                }
+
+                current.unicodeScalars.append(s)
+                hasCurrentToken = true
+                idx += 1
+            }
+
+            guard !inSingleQuote, !inDoubleQuote, !escaping else {
+                return nil
+            }
+            if hasCurrentToken {
+                tokens.append(current)
+            }
+            return tokens.isEmpty ? nil : tokens
+        }
+    }
+
     struct SessionOpenResult: Sendable, Equatable {
         let sessionID: String
         let models: [NativeAgentModelInfo]
         let selectedModelID: String?
         let selectedReasoningEffort: String?
+        let modeState: SessionModeState
     }
 
     static func initializeParams(clientName: String = "Santty", clientVersion: String = "1.3.0") -> AgentJSONValue {
@@ -112,12 +395,66 @@ enum ACPProtocol {
         }
 
         let grouped = NativeAgentModelInfo.groupedFromVariantEntries(rawEntries, selectedRawID: selectedRawID)
+        let modeState = parseSessionModeState(from: value)
 
         return SessionOpenResult(
             sessionID: sessionID,
             models: grouped.models,
             selectedModelID: grouped.selectedModelID,
-            selectedReasoningEffort: grouped.selectedReasoningID
+            selectedReasoningEffort: grouped.selectedReasoningID,
+            modeState: modeState
+        )
+    }
+
+    static func parseSessionModeState(from value: AgentJSONValue) -> SessionModeState {
+        var configOptionID: String?
+        var currentModeID: String?
+        var availableIDs: [String] = []
+        var seen = Set<String>()
+
+        func appendModeID(_ raw: String?) {
+            guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return }
+            if seen.insert(id).inserted {
+                availableIDs.append(id)
+            }
+        }
+
+        if let configOptions = (value["configOptions"] ?? value["config_options"])?.arrayValue {
+            for option in configOptions {
+                let category = option["category"]?.stringValue?.lowercased()
+                let optionID = option["id"]?.stringValue
+                let optionType = option["type"]?.stringValue?.lowercased()
+                guard category == "mode" || optionID?.lowercased() == "mode" else { continue }
+                guard optionType == nil || optionType == "select" else { continue }
+                configOptionID = optionID ?? "mode"
+                currentModeID = option["currentValue"]?.stringValue ?? option["current_value"]?.stringValue ?? currentModeID
+                for entry in option["options"]?.arrayValue ?? [] {
+                    if let val = entry["value"]?.stringValue {
+                        appendModeID(val)
+                    } else if let nested = entry["options"]?.arrayValue {
+                        for choice in nested {
+                            appendModeID(choice["value"]?.stringValue)
+                        }
+                    }
+                }
+                break
+            }
+        }
+
+        if let modesObj = value["modes"] {
+            if currentModeID == nil {
+                currentModeID = modesObj["currentModeId"]?.stringValue ?? modesObj["current_mode_id"]?.stringValue
+            }
+            let list = modesObj["availableModes"]?.arrayValue ?? modesObj["available_modes"]?.arrayValue ?? []
+            for entry in list {
+                appendModeID(entry["id"]?.stringValue ?? entry["modeId"]?.stringValue ?? entry["mode_id"]?.stringValue)
+            }
+        }
+
+        return SessionModeState(
+            configOptionID: configOptionID,
+            currentModeID: currentModeID,
+            availableModeIDs: availableIDs
         )
     }
 
@@ -154,7 +491,10 @@ enum ACPProtocol {
             let status = AgentToolCallStatus(rawACPValue: update["status"]?.stringValue)
             let rawInput = update["rawInput"] ?? update["raw_input"]
             let locations = extractLocations(update["locations"], rawInput: rawInput)
-            let (outputText, diffs) = extractToolContent(update["content"], rawOutput: update["rawOutput"] ?? update["raw_output"])
+            let (outputText, contentDiffs) = extractToolContent(update["content"], rawOutput: update["rawOutput"] ?? update["raw_output"])
+            let diffs = contentDiffs.isEmpty
+                ? extractDiffsFromRawInput(rawInput, locations: locations, kind: toolKind)
+                : contentDiffs
             let snapshot = AgentToolCallSnapshot(
                 id: callID,
                 title: title,
@@ -182,7 +522,10 @@ enum ACPProtocol {
                 let inferred = extractLocations(nil, rawInput: rawInput)
                 return inferred.isEmpty ? nil : inferred
             }()
-            let (outputText, diffs) = extractToolContent(update["content"], rawOutput: update["rawOutput"] ?? update["raw_output"])
+            let (outputText, contentDiffs) = extractToolContent(update["content"], rawOutput: update["rawOutput"] ?? update["raw_output"])
+            let diffs = contentDiffs.isEmpty
+                ? extractDiffsFromRawInput(rawInput, locations: extractedLocations ?? [], kind: toolKind)
+                : contentDiffs
             return .toolCallUpdated(
                 turnID: activeTurnID,
                 callID: callID,
@@ -269,12 +612,45 @@ enum ACPProtocol {
     }
 
     static func parsePermissionRequest(requestID: String, params: AgentJSONValue?) -> AgentApprovalRequest? {
+        parsePermissionRequestWithPaths(requestID: requestID, params: params)?.request
+    }
+
+    static func parsePermissionRequestWithPaths(
+        requestID: String,
+        params: AgentJSONValue?
+    ) -> (request: AgentApprovalRequest, changedPaths: ChangedPaths, commandPrefix: CommandPrefix?)? {
         guard let params else { return nil }
         let toolCall = params["toolCall"] ?? params["tool_call"]
         let toolCallID = toolCall?["toolCallId"]?.stringValue ?? toolCall?["tool_call_id"]?.stringValue
         let title = toolCall?["title"]?.stringValue ?? "Permission required"
         let kind = AgentToolCallKind(rawACPValue: toolCall?["kind"]?.stringValue)
         let rawInput = toolCall?["rawInput"] ?? toolCall?["raw_input"]
+        let changedPaths = extractChangedPaths(from: toolCall)
+        let commandPrefix: CommandPrefix? = {
+            guard kind == .execute, let rawInput else { return nil }
+            if let command = rawInput["command"]?.stringValue
+                ?? rawInput["CommandLine"]?.stringValue
+                ?? rawInput["commandLine"]?.stringValue
+                ?? rawInput["cmd"]?.stringValue
+            {
+                if let argValues = rawInput["args"]?.arrayValue, !argValues.isEmpty {
+                    let args = argValues.compactMap(\.stringValue)
+                    if args.count == argValues.count,
+                       !command.contains(where: \.isWhitespace)
+                    {
+                        return CommandPrefix.extract(fromArguments: [command] + args)
+                    }
+                }
+                return CommandPrefix.extract(from: command)
+            }
+            if let argValues = (rawInput["command"] ?? rawInput["cmd"] ?? rawInput["argv"])?.arrayValue {
+                let args = argValues.compactMap(\.stringValue)
+                if args.count == argValues.count, !args.isEmpty {
+                    return CommandPrefix.extract(fromArguments: args)
+                }
+            }
+            return nil
+        }()
 
         let detail: String? = {
             if let rawInput {
@@ -299,10 +675,15 @@ enum ACPProtocol {
             return locations.isEmpty ? nil : locations.joined(separator: ", ")
         }()
 
+        let locations = extractLocations(toolCall?["locations"], rawInput: rawInput)
+        let (contentText, contentDiffs) = extractToolContent(toolCall?["content"], rawOutput: nil)
+        let diffs = contentDiffs.isEmpty
+            ? extractDiffsFromRawInput(rawInput, locations: locations, kind: kind)
+            : contentDiffs
+
         let subtitle: String? = {
             let paramsMeta = params["_meta"] ?? params["meta"]
             let toolMeta = toolCall?["_meta"] ?? toolCall?["meta"]
-            let contentText = extractToolContent(toolCall?["content"], rawOutput: nil).0
             let candidates: [String?] = [
                 params["reason"]?.stringValue,
                 params["subtitle"]?.stringValue,
@@ -340,15 +721,107 @@ enum ACPProtocol {
             return AgentApprovalOption(id: id, label: label, kind: optionKind)
         }
 
-        return AgentApprovalRequest(
+        let request = AgentApprovalRequest(
             id: requestID,
             toolCallID: toolCallID,
             title: title,
             subtitle: subtitle,
             detail: detail,
             kind: kind,
-            options: options
+            options: options,
+            diffs: diffs
         )
+        return (request, changedPaths, commandPrefix)
+    }
+
+    /// Extracts every file path a tool call mutates from its `locations`, `content` diffs, and `rawInput`.
+    /// Returns `.unknown` (fail-closed) when any path field is uncheckable or an unknown content/change entry appears.
+    static func extractChangedPaths(from toolCall: AgentJSONValue?) -> ChangedPaths {
+        guard let toolCall else { return .known([]) }
+        var paths: [String] = []
+        var seen = Set<String>()
+        var complete = true
+
+        func requirePath(_ value: AgentJSONValue?) {
+            guard let raw = value?.stringValue, NativeAgentWorkspacePathPolicy.isCheckablePath(raw) else {
+                complete = false
+                return
+            }
+            if seen.insert(raw).inserted {
+                paths.append(raw)
+            }
+        }
+
+        if let locationsValue = toolCall["locations"], locationsValue != .null {
+            if let locations = locationsValue.arrayValue {
+                for location in locations {
+                    if location.stringValue != nil {
+                        requirePath(location)
+                    } else {
+                        requirePath(location["path"] ?? location["uri"])
+                    }
+                }
+            } else {
+                complete = false
+            }
+        }
+
+        if let contentValue = toolCall["content"], contentValue != .null {
+            if let items = contentValue.arrayValue {
+                for entry in items {
+                    let entryType = entry["type"]?.stringValue?.lowercased()
+                    if entryType == "content" || entryType == "terminal" || entryType == "text" {
+                        continue
+                    }
+                    guard entryType == "diff" else {
+                        complete = false
+                        continue
+                    }
+                    let changesValue = entry["changes"]
+                    if changesValue == nil || changesValue == .null {
+                        requirePath(entry["path"])
+                        continue
+                    }
+                    guard let changes = changesValue?.arrayValue else {
+                        complete = false
+                        continue
+                    }
+                    if let basePath = entry["path"], basePath != .null {
+                        requirePath(basePath)
+                    }
+                    for change in changes {
+                        switch change["operation"]?.stringValue?.lowercased() {
+                        case "move":
+                            requirePath(change["oldPath"] ?? change["old_path"])
+                            requirePath(change["path"])
+                        case "add", "delete", "modify", "copy":
+                            requirePath(change["path"])
+                        default:
+                            complete = false
+                        }
+                    }
+                }
+            } else if contentValue["text"] == nil, contentValue["content"] == nil, contentValue.stringValue == nil {
+                complete = false
+            }
+        }
+
+        if let rawInput = toolCall["rawInput"] ?? toolCall["raw_input"], rawInput != .null {
+            let pathKeys = [
+                "path", "file_path", "filePath", "Path", "TargetFile", "AbsolutePath", "file",
+                "oldPath", "old_path", "newPath", "new_path", "destination", "source",
+            ]
+            for key in pathKeys {
+                if let value = rawInput[key], value != .null {
+                    requirePath(value)
+                }
+            }
+        }
+
+        guard complete, paths.count <= NativeAgentWorkspacePathPolicy.maxCheckedPaths else {
+            return .unknown
+        }
+        return .known(paths)
     }
 
     static func encodePermissionResponse(_ decision: AgentApprovalDecision) -> AgentJSONValue {
@@ -483,11 +956,14 @@ enum ACPProtocol {
         if let items = content?.arrayValue {
             for item in items {
                 let itemType = item["type"]?.stringValue?.lowercased()
-                if itemType == "diff", let path = item["path"]?.stringValue,
-                   let newText = item["newText"]?.stringValue ?? item["new_text"]?.stringValue {
-                    let oldText = item["oldText"]?.stringValue ?? item["old_text"]?.stringValue
-                    diffs.append(AgentFileDiff(path: path, oldText: oldText, newText: newText))
-                } else if let text = extractContentText(item) {
+                if itemType == "diff" {
+                    let parsedDiffs = parseDiffContentItem(item)
+                    if !parsedDiffs.isEmpty {
+                        diffs.append(contentsOf: parsedDiffs)
+                        continue
+                    }
+                }
+                if let text = extractContentText(item) {
                     textParts.append(text)
                 }
             }
@@ -508,5 +984,172 @@ enum ACPProtocol {
 
         let joined = textParts.isEmpty ? nil : textParts.joined(separator: "\n")
         return (joined, diffs)
+    }
+
+    private static func parseDiffContentItem(_ item: AgentJSONValue) -> [AgentFileDiff] {
+        // ACP v2 structured `changes` array (with optional `git_patch` or `oldText`/`newText`)
+        if let changes = item["changes"]?.arrayValue, !changes.isEmpty {
+            let basePath = item["path"]?.stringValue
+            var result: [AgentFileDiff] = []
+            for change in changes {
+                let path = change["path"]?.stringValue
+                    ?? change["newPath"]?.stringValue
+                    ?? change["new_path"]?.stringValue
+                    ?? change["oldPath"]?.stringValue
+                    ?? change["old_path"]?.stringValue
+                    ?? basePath
+                guard let path, !path.isEmpty else { continue }
+                if let patch = change["git_patch"]?.stringValue
+                    ?? change["gitPatch"]?.stringValue
+                    ?? change["patch"]?.stringValue
+                    ?? change["diff"]?.stringValue,
+                   !patch.isEmpty
+                {
+                    result.append(AgentFileDiff(path: path, oldText: nil, newText: "", unifiedPatch: patch))
+                } else if let newText = change["newText"]?.stringValue ?? change["new_text"]?.stringValue {
+                    let oldText = change["oldText"]?.stringValue ?? change["old_text"]?.stringValue
+                    result.append(AgentFileDiff(path: path, oldText: oldText, newText: newText))
+                } else if let oldText = change["oldText"]?.stringValue ?? change["old_text"]?.stringValue {
+                    result.append(AgentFileDiff(path: path, oldText: oldText, newText: ""))
+                }
+            }
+            if !result.isEmpty {
+                return result
+            }
+        }
+
+        // ACP v1 diff block: { type: "diff", path, oldText?, newText } or { type: "diff", path, patch/git_patch }
+        guard let path = item["path"]?.stringValue, !path.isEmpty else { return [] }
+        if let patch = item["git_patch"]?.stringValue
+            ?? item["gitPatch"]?.stringValue
+            ?? item["patch"]?.stringValue,
+           !patch.isEmpty
+        {
+            return [AgentFileDiff(path: path, oldText: nil, newText: "", unifiedPatch: patch)]
+        }
+        if let newText = item["newText"]?.stringValue ?? item["new_text"]?.stringValue {
+            let oldText = item["oldText"]?.stringValue ?? item["old_text"]?.stringValue
+            return [AgentFileDiff(path: path, oldText: oldText, newText: newText)]
+        }
+        return []
+    }
+
+    private static let targetFieldKeys = [
+        "Target", "target", "TargetContent", "target_content",
+        "old_string", "oldString", "old_text", "oldText", "search",
+    ]
+    private static let replacementFieldKeys = [
+        "Replacement", "replacement", "ReplacementContent", "replacement_content",
+        "new_string", "newString", "new_text", "newText", "replace",
+    ]
+    private static let patchFieldKeys = [
+        "patch", "diff", "unified_diff", "unifiedDiff",
+    ]
+    private static let contentFieldKeys = [
+        "Content", "content", "CodeContent", "file_text", "fileText",
+    ]
+
+    private static func firstString(in object: AgentJSONValue, keys: [String]) -> String? {
+        for key in keys {
+            if let value = object[key]?.stringValue {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// Fallback extractor when an ACP server omits `content[type="diff"]` and only provides
+    /// edit arguments in `rawInput` (e.g., Antigravity `edit_file` Target/Replacement/Edits,
+    /// Claude `old_string`/`new_string`, multi-chunk edits, or new-file `Content`).
+    static func extractDiffsFromRawInput(
+        _ rawInput: AgentJSONValue?,
+        locations: [String] = [],
+        kind: AgentToolCallKind? = nil
+    ) -> [AgentFileDiff] {
+        guard let rawInput else { return [] }
+        if let kind, kind == .read || kind == .execute || kind == .search || kind == .fetch || kind == .think {
+            return []
+        }
+
+        let resolvedPath: String? = {
+            if let path = extractFilePath(from: rawInput) {
+                return path
+            }
+            guard let firstLoc = locations.first else { return nil }
+            return stripLineAnchor(from: firstLoc)
+        }()
+        guard let path = resolvedPath, !path.isEmpty else { return [] }
+
+        let baseStartLine = extractLineRange(from: rawInput)?.start
+
+        // 1. Unified patch directly inside rawInput
+        if let patch = firstString(in: rawInput, keys: patchFieldKeys),
+           !patch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return [AgentFileDiff(path: path, oldText: nil, newText: "", unifiedPatch: patch)]
+        }
+
+        // 2. Multi-edit array: `Edits` / `edits` / `ReplacementChunks` / `replacement_chunks`
+        let editsArray = rawInput["Edits"]?.arrayValue
+            ?? rawInput["edits"]?.arrayValue
+            ?? rawInput["ReplacementChunks"]?.arrayValue
+            ?? rawInput["replacement_chunks"]?.arrayValue
+        if let editsArray, !editsArray.isEmpty {
+            var result: [AgentFileDiff] = []
+            for entry in editsArray {
+                let target = firstString(in: entry, keys: targetFieldKeys)
+                let replacement = firstString(in: entry, keys: replacementFieldKeys)
+                guard target != nil || replacement != nil else { continue }
+                let chunkStart = entry["StartLine"]?.intValue
+                    ?? entry["startLine"]?.intValue
+                    ?? entry["start_line"]?.intValue
+                result.append(AgentFileDiff(
+                    path: path,
+                    oldText: target,
+                    newText: replacement ?? "",
+                    startLine: chunkStart
+                ))
+            }
+            if !result.isEmpty {
+                return result
+            }
+        }
+
+        // 3. Single replacement edit: Target/Replacement, old_string/new_string, etc.
+        let singleTarget = firstString(in: rawInput, keys: targetFieldKeys)
+        let singleReplacement = firstString(in: rawInput, keys: replacementFieldKeys)
+        if singleTarget != nil || singleReplacement != nil {
+            return [AgentFileDiff(
+                path: path,
+                oldText: singleTarget,
+                newText: singleReplacement ?? "",
+                startLine: baseStartLine
+            )]
+        }
+
+        // 4. Whole-file creation / overwrite (`write_file` style `Content`/`content`/`CodeContent`)
+        if let written = firstString(in: rawInput, keys: contentFieldKeys) {
+            return [AgentFileDiff(
+                path: path,
+                oldText: nil,
+                newText: written,
+                startLine: 1
+            )]
+        }
+
+        return []
+    }
+
+    private static func stripLineAnchor(from location: String) -> String {
+        if let hashIdx = location.range(of: "#L", options: .backwards) {
+            return String(location[..<hashIdx.lowerBound])
+        }
+        if let colonIdx = location.lastIndex(of: ":") {
+            let suffix = location[location.index(after: colonIdx)...]
+            if !suffix.isEmpty, suffix.allSatisfy({ $0.isNumber || $0 == "-" }) {
+                return String(location[..<colonIdx])
+            }
+        }
+        return location
     }
 }

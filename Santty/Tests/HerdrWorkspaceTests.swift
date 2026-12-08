@@ -182,12 +182,12 @@ final class HerdrWorkspaceTests: XCTestCase {
             XCTAssertTrue(terminal.paste(text: #"printf '\033]7501;state=working:app=codex\033\\'"#))
             XCTAssertTrue(terminal.sendKey(.enter))
             stage = "remote agent working status"
-            try await waitFor { client.agents.snapshots.contains { $0.binding == binding && $0.displayState == .running } }
+            try await waitFor { client.agents.snapshots.contains { $0.herdrBinding == binding && $0.displayState == .running } }
             XCTAssertTrue(terminal.paste(text: #"printf '\033]7501;state=done:app=codex:msg=UmVtb3RlIHJldmlldyByZWFkeQ==\033\\'"#))
             XCTAssertTrue(terminal.sendKey(.enter))
             try await waitFor { client.agents.messages.count == 1 }
             XCTAssertEqual(client.agents.messages.first?.body, "Remote review ready")
-            XCTAssertEqual(client.agents.messages.first?.binding.coreID, machine.id)
+            XCTAssertEqual(client.agents.messages.first?.herdrBinding?.coreID, machine.id)
             let connection = try await client.connection()
             let external: HerdrCoreTerminal = try await HerdrCoreClient.request(connection, "terminal.run",
                 ["on": machine.id, "no_parent": true, "argv": ["/bin/sh", "-c", #"printf '\033]7501;state=idle:app=opencode\033\\'; exec /bin/cat"#]])
@@ -254,7 +254,7 @@ final class HerdrWorkspaceTests: XCTestCase {
             XCTAssertTrue(terminal.paste(text: #"printf '\033]7501;state=working:app=codex\033\\'"#))
             XCTAssertTrue(terminal.sendKey(.enter))
             stage = "renamed remote agent metadata"
-            try await waitFor { client.agents.snapshots.contains { $0.binding == binding && $0.backendStatusAvailable && $0.displayState == .running } }
+            try await waitFor { client.agents.snapshots.contains { $0.herdrBinding == binding && $0.backendStatusAvailable && $0.displayState == .running } }
             XCTAssertEqual(client.agents.messages.count, 1, "Reconnect and alias changes must not replay completion notices")
             var saved = workspace!.savedWorkspace()
             try saved.validate()
@@ -485,9 +485,9 @@ final class HerdrWorkspaceTests: XCTestCase {
         XCTAssertTrue(sidebarTerminal.paste(text: #"printf 'SIDEBAR-%s-OK\n' CORE; printf '\033]7501;state=done:app=codex:msg=U2lkZWJhciByZWFkeQ==\033\\'"#))
         XCTAssertTrue(sidebarTerminal.sendKey(.enter))
         try await waitFor { sidebarTerminal.readScreenText()?.contains("SIDEBAR-CORE-OK") == true }
-        try await waitFor { client.agents.messages.contains { $0.binding == sidebarBinding && $0.body == "Sidebar ready" } }
-        XCTAssertEqual(client.agents.context?(sidebarBinding)?.paneName, "Sidebar shell")
-        XCTAssertEqual(client.agents.context?(sidebarBinding)?.location, "Sidebar")
+        try await waitFor { client.agents.messages.contains { $0.herdrBinding == sidebarBinding && $0.body == "Sidebar ready" } }
+        XCTAssertEqual(client.agents.context?(.herdr(sidebarBinding))?.paneName, "Sidebar shell")
+        XCTAssertEqual(client.agents.context?(.herdr(sidebarBinding))?.location, "Sidebar")
         workspace!.newTerminalPane(nil)
         let sidebarSplitID = try XCTUnwrap(workspace!.debugSidebarFocusedPaneID)
         let sidebarSplit = try XCTUnwrap(workspace!.debugSidebarPane(sidebarSplitID) as? TerminalPaneController)

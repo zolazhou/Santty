@@ -61,6 +61,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
     var status: AgentTurnStatus
     var items: [AgentTimelineItem]
     var usage: AgentTokenUsage?
+    var changesSummary: AgentTurnChangesSummary?
     let startedAt: Date
     var finishedAt: Date?
 
@@ -73,6 +74,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
         status: AgentTurnStatus = .running,
         items: [AgentTimelineItem] = [],
         usage: AgentTokenUsage? = nil,
+        changesSummary: AgentTurnChangesSummary? = nil,
         startedAt: Date = Date(),
         finishedAt: Date? = nil
     ) {
@@ -84,6 +86,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
         self.status = status
         self.items = items
         self.usage = usage
+        self.changesSummary = changesSummary
         self.startedAt = startedAt
         self.finishedAt = finishedAt
     }
@@ -93,6 +96,27 @@ enum AgentNotableTransition: Sendable, Equatable {
     case waitingApproval(request: AgentApprovalRequest)
     case turnCompleted(turnID: String, stopReason: AgentStopReason)
     case turnFailed(turnID: String?, message: String)
+}
+
+enum AgentPendingHandoff: Sendable, Equatable {
+    /// Target provider has no reusable native session; inject full budgeted prior history.
+    case full(fromProvider: NativeAgentProviderID?)
+    /// Target provider's native session is being resumed; inject only turns strictly after `sinceTurnID`.
+    case delta(fromProvider: NativeAgentProviderID, sinceTurnID: String)
+
+    var fromProvider: NativeAgentProviderID? {
+        switch self {
+        case let .full(fromProvider): fromProvider
+        case let .delta(fromProvider, _): fromProvider
+        }
+    }
+
+    var builderMode: AgentContextHandoffBuilder.Mode {
+        switch self {
+        case .full: .full
+        case let .delta(_, sinceTurnID): .delta(sinceTurnID: sinceTurnID)
+        }
+    }
 }
 
 /// Protocol-agnostic `@MainActor` state machine that consumes normalized `AgentSessionEvent`s
@@ -120,7 +144,8 @@ final class AgentThreadState {
     private(set) var turns: [AgentTurn] = []
     private(set) var pendingApprovals: [AgentApprovalRequest] = []
     private(set) var providerBindings: [NativeAgentProviderID: ProviderSessionBinding] = [:]
-    private(set) var pendingHandoffFrom: NativeAgentProviderID?
+    private(set) var pendingHandoff: AgentPendingHandoff?
+    var pendingHandoffFrom: NativeAgentProviderID? { pendingHandoff?.fromProvider }
     private(set) var revision: UInt64 = 0
 
     var onChange: (() -> Void)?
@@ -148,6 +173,16 @@ final class AgentThreadState {
         turns.last?.status.isActive == true
     }
 
+    var availablePermissionModes: [NativeAgentPermissionMode] {
+        if case .ready = connectionState {
+            return capabilities.effectivePermissionModes
+        }
+        if capabilities.supportsPermissionModes {
+            return capabilities.effectivePermissionModes
+        }
+        return providerID == .pi ? [] : NativeAgentPermissionMode.allCases
+    }
+
     /// Returns the conversation title once available (derived from the first turn or restored
     /// from persistence), or `nil` while the thread is still an untitled new chat.
     var conversationTitle: String? {
@@ -161,8 +196,9 @@ final class AgentThreadState {
         turns.last(where: { !$0.status.isActive })?.id
     }
 
-    /// Returns a native backend session ID that can be resumed directly without handoff,
-    /// or `nil` if this provider has never seen the latest completed turn of this thread.
+    /// Returns a native backend session ID that can be resumed directly (either already
+    /// up to date or eligible for incremental delta handoff), or `nil` if this provider
+    /// has never participated in this thread or its synced anchor turn is no longer present.
     func resumableNativeSessionID(for targetProvider: NativeAgentProviderID) -> String? {
         guard let binding = providerBindings[targetProvider], !binding.nativeSessionID.isEmpty else {
             return nil
@@ -170,7 +206,33 @@ final class AgentThreadState {
         guard let latestID = lastCompletedTurnID else {
             return binding.nativeSessionID
         }
-        return binding.lastSyncedTurnID == latestID ? binding.nativeSessionID : nil
+        if binding.lastSyncedTurnID == latestID {
+            return binding.nativeSessionID
+        }
+        if let syncedID = binding.lastSyncedTurnID,
+           turns.contains(where: { $0.id == syncedID }) {
+            return binding.nativeSessionID
+        }
+        return nil
+    }
+
+    /// Computes whether switching to / restoring `targetProvider` requires no handoff,
+    /// an incremental `.delta` handoff into its resumed session, or a `.full` handoff.
+    func handoffRequirement(
+        for targetProvider: NativeAgentProviderID,
+        from sourceProvider: NativeAgentProviderID?
+    ) -> AgentPendingHandoff? {
+        guard !turns.isEmpty else { return nil }
+        if let binding = providerBindings[targetProvider], !binding.nativeSessionID.isEmpty {
+            if let latestID = lastCompletedTurnID, binding.lastSyncedTurnID == latestID {
+                return nil
+            }
+            if let syncedID = binding.lastSyncedTurnID,
+               turns.contains(where: { $0.id == syncedID }) {
+                return .delta(fromProvider: sourceProvider ?? providerID, sinceTurnID: syncedID)
+            }
+        }
+        return .full(fromProvider: sourceProvider ?? providerID)
     }
 
     func markConnecting() {
@@ -181,6 +243,15 @@ final class AgentThreadState {
     func updatePermissionMode(_ mode: NativeAgentPermissionMode) {
         guard permissionMode != mode else { return }
         permissionMode = mode
+        bumpRevision()
+    }
+
+    func setTurnChangesSummary(_ summary: AgentTurnChangesSummary?, forTurnID turnID: String) {
+        guard let idx = turns.lastIndex(where: { $0.id == turnID }) else { return }
+        let normalized = summary?.isEmpty == true ? nil : summary
+        guard turns[idx].changesSummary != normalized else { return }
+        turns[idx].changesSummary = normalized
+        updatedAt = Date()
         bumpRevision()
     }
 
@@ -233,13 +304,9 @@ final class AgentThreadState {
                 toProvider: nextProvider
             )
             turns[turns.count - 1].items.append(handoffItem)
-            if resumableNativeSessionID(for: nextProvider) == nil {
-                pendingHandoffFrom = previous
-            } else {
-                pendingHandoffFrom = nil
-            }
+            pendingHandoff = handoffRequirement(for: nextProvider, from: previous)
         } else {
-            pendingHandoffFrom = nil
+            pendingHandoff = nil
         }
         updatedAt = Date()
         bumpRevision()
@@ -247,12 +314,12 @@ final class AgentThreadState {
 
     func markNeedsHandoff(from sourceProvider: NativeAgentProviderID?) {
         guard !turns.isEmpty else { return }
-        pendingHandoffFrom = sourceProvider ?? providerID
+        pendingHandoff = .full(fromProvider: sourceProvider ?? pendingHandoff?.fromProvider ?? providerID)
         bumpRevision()
     }
 
     func clearPendingHandoff() {
-        pendingHandoffFrom = nil
+        pendingHandoff = nil
     }
 
     func restore(from persisted: PersistedAgentThread) {
@@ -282,7 +349,7 @@ final class AgentThreadState {
             restoredBindings[binding.providerID] = binding
         }
         providerBindings = restoredBindings
-        pendingHandoffFrom = (!turns.isEmpty && resumableNativeSessionID(for: providerID) == nil) ? providerID : nil
+        pendingHandoff = handoffRequirement(for: providerID, from: turns.last?.providerID ?? providerID)
         bumpRevision()
     }
 
@@ -362,7 +429,7 @@ final class AgentThreadState {
         turns = []
         pendingApprovals = []
         providerBindings = [:]
-        pendingHandoffFrom = nil
+        pendingHandoff = nil
         bumpRevision()
     }
 
@@ -380,6 +447,10 @@ final class AgentThreadState {
             self.serverName = serverName
             self.serverVersion = serverVersion
             self.capabilities = capabilities
+            let supportedModes = capabilities.effectivePermissionModes
+            if !supportedModes.isEmpty, !supportedModes.contains(self.permissionMode) {
+                self.permissionMode = supportedModes.contains(.ask) ? .ask : supportedModes[0]
+            }
             self.availableModels = models
             self.selectedModelID = selectedModelID ?? self.selectedModelID
             self.selectedReasoningEffort = selectedReasoningEffort ?? self.selectedReasoningEffort
@@ -446,28 +517,40 @@ final class AgentThreadState {
         case let .approvalRequested(request):
             let turnIndex = ensureActiveTurnIndex(for: nil)
             closeStreamingTextItems(in: turnIndex)
-            if !pendingApprovals.contains(where: { $0.id == request.id }) {
-                pendingApprovals.append(request)
+            let enrichedRequest = enrichApprovalDiffs(request, in: turnIndex)
+            if !pendingApprovals.contains(where: { $0.id == enrichedRequest.id }) {
+                pendingApprovals.append(enrichedRequest)
             }
-            if let existingIndex = turns[turnIndex].items.firstIndex(where: { $0.id == "approval:\(request.id)" }) {
-                turns[turnIndex].items[existingIndex] = .approval(request: request, resolution: nil)
+            if let existingIndex = turns[turnIndex].items.firstIndex(where: { $0.id == "approval:\(enrichedRequest.id)" }) {
+                turns[turnIndex].items[existingIndex] = .approval(request: enrichedRequest, resolution: nil)
             } else {
-                turns[turnIndex].items.append(.approval(request: request, resolution: nil))
+                turns[turnIndex].items.append(.approval(request: enrichedRequest, resolution: nil))
             }
             turns[turnIndex].status = .waitingApproval
             bumpRevision()
-            onNotableTransition?(.waitingApproval(request: request))
+            onNotableTransition?(.waitingApproval(request: enrichedRequest))
+
+        case let .approvalAutoApproved(request, decision):
+            let turnIndex = ensureActiveTurnIndex(for: nil)
+            if let existingIndex = turns[turnIndex].items.firstIndex(where: { $0.id == "approval:\(request.id)" }) {
+                turns[turnIndex].items[existingIndex] = .approval(request: request, resolution: decision)
+            } else {
+                turns[turnIndex].items.append(.approval(request: request, resolution: decision))
+            }
+            bumpRevision()
 
         case let .approvalResolved(requestID, decision):
             pendingApprovals.removeAll { $0.id == requestID }
-            for turnIdx in turns.indices {
+            for turnIdx in turns.indices.reversed() {
                 if let itemIdx = turns[turnIdx].items.firstIndex(where: { $0.id == "approval:\(requestID)" }),
                    case let .approval(request, _) = turns[turnIdx].items[itemIdx] {
                     turns[turnIdx].items[itemIdx] = .approval(request: request, resolution: decision)
-                    if turns[turnIdx].status == .waitingApproval, pendingApprovals.isEmpty {
-                        turns[turnIdx].status = .running
-                    }
                     break
+                }
+            }
+            if pendingApprovals.isEmpty {
+                for turnIdx in turns.indices where turns[turnIdx].status == .waitingApproval {
+                    turns[turnIdx].status = .running
                 }
             }
             bumpRevision()
@@ -500,7 +583,7 @@ final class AgentThreadState {
                 )
             }
             if stopReason != .cancelled {
-                pendingHandoffFrom = nil
+                pendingHandoff = nil
             }
             bumpRevision()
             onNotableTransition?(.turnCompleted(turnID: completedTurnID, stopReason: stopReason))
@@ -704,6 +787,29 @@ final class AgentThreadState {
             )
             turns[turnIndex].items.append(.toolCall(created))
         }
+    }
+
+    private func enrichApprovalDiffs(_ request: AgentApprovalRequest, in turnIndex: Int) -> AgentApprovalRequest {
+        guard request.diffs.isEmpty, let callID = request.toolCallID else {
+            return request
+        }
+        let itemID = "tool:\(callID)"
+        guard let idx = turns[turnIndex].items.firstIndex(where: { $0.id == itemID }),
+              case let .toolCall(call) = turns[turnIndex].items[idx],
+              !call.diffs.isEmpty
+        else {
+            return request
+        }
+        return AgentApprovalRequest(
+            id: request.id,
+            toolCallID: request.toolCallID,
+            title: request.title,
+            subtitle: request.subtitle,
+            detail: request.detail,
+            kind: request.kind,
+            options: request.options,
+            diffs: call.diffs
+        )
     }
 
     private func resolveOutstandingApprovalsAsCancelled(in turnIndex: Int) {

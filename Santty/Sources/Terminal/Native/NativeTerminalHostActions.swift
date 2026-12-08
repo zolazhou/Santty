@@ -19,6 +19,7 @@ final class NativeTerminalHostActions {
     var pasteboard: () -> NSPasteboard = { .general }
     var reviewPresenter: ((NativeHostPasteReview, @escaping @MainActor (Bool) -> Void) -> Void)?
     var zoomResetSize: CGFloat = 13
+    var onZoomChange: ((CGFloat, CGFloat) -> Void)?
     private(set) var lastError: String?
     var pendingReviewID: UUID? { pending?.review.id }
     static let maximumPasteBytes = 1024 * 1024
@@ -134,8 +135,12 @@ final class NativeTerminalHostActions {
             let old = try view.settings ?? NativeTerminalSettings(theme:NativeThemeCatalog.bundled().defaultTheme,
                 fontFamily:view.renderer.font.familyName ?? "Menlo",fontSize:view.renderer.font.pointSize,backgroundOpacity:1)
             let size = delta.map { old.fontSize+$0 } ?? zoomResetSize
-            try view.applySettings(.init(theme:old.theme,fontFamily:old.fontFamily,fontSize:size,padding:old.padding,paddingFill:old.paddingFill,
-                backgroundOpacity:old.backgroundOpacity,cursorShape:old.cursorShape,cursorBlink:old.cursorBlink))
+            let next = NativeTerminalSettings(theme:old.theme,fontFamily:old.fontFamily,fontSize:size,padding:old.padding,paddingFill:old.paddingFill,
+                backgroundOpacity:old.backgroundOpacity,cursorShape:old.cursorShape,cursorBlink:old.cursorBlink)
+            try view.applySettings(next)
+            if next.fontSize != old.fontSize {
+                onZoomChange?(next.fontSize, zoomResetSize)
+            }
         } catch { lastError = String(describing:error) }
     }
 }

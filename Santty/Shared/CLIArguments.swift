@@ -6,6 +6,7 @@ struct CLIInvocation {
       santty list [--json]
       santty read <pane-id> [--tail N | --start-line N --end-line M] [--json]
       santty search <pane-id> <text> [--ignore-case] [--limit N] [--json]
+      santty thread read <thread-id> [--start-turn N] [--end-turn M] [--include-tools] [--json]
       santty capabilities [--json]
       santty pane new --workspace <workspace-id> [--type terminal|browser|agents|workspaces] [--url URL] [--focus]
       santty pane split <pane-id> --direction left|right|up|down [--type TYPE] [--url URL] [--focus]
@@ -41,11 +42,15 @@ struct CLIInvocation {
         }
         var command = try take("command")
         if command == "pane" { command += "." + (try take("pane subcommand")) }
-        guard ["list", "read", "search", "capabilities"].contains(command) || CLIRequest.paneCommands.contains(command) else {
+        if command == "thread" { command += "." + (try take("thread subcommand")) }
+        guard ["list", "read", "search", "thread.read", "capabilities"].contains(command) || CLIRequest.paneCommands.contains(command) else {
             throw CLIError("Unknown command: \(command)")
         }
         var result = CLIInvocation(request: CLIRequest(command: command))
-        if ["read", "search"].contains(command) || (result.request.isMutation && command != "pane.new") {
+        if command == "thread.read" {
+            guard let id = UUID(uuidString: try take("thread UUID")) else { throw CLIError("Invalid thread UUID.") }
+            result.request.threadID = id
+        } else if ["read", "search"].contains(command) || (result.request.isMutation && command != "pane.new") {
             guard let id = UUID(uuidString: try take("pane UUID")) else { throw CLIError("Invalid pane UUID. Run santty list --json.") }
             result.request.paneID = id
         }
@@ -72,12 +77,15 @@ struct CLIInvocation {
             case "--activate": result.request.activate = true
             case "--force": result.request.force = true
             case "--ignore-case": result.request.ignoreCase = true
-            case "--tail", "--start-line", "--end-line", "--limit", "--amount":
+            case "--include-tools": result.request.includeTools = true
+            case "--tail", "--start-line", "--end-line", "--start-turn", "--end-turn", "--limit", "--amount":
                 guard let count = Int(try take("integer for \(flag)")) else { throw CLIError("\(flag) requires an integer.") }
                 switch flag {
                 case "--tail": result.request.tail = count
                 case "--start-line": result.request.startLine = count
                 case "--end-line": result.request.endLine = count
+                case "--start-turn": result.request.startTurn = count
+                case "--end-turn": result.request.endTurn = count
                 case "--limit": result.request.limit = count
                 default: result.request.amount = count
                 }

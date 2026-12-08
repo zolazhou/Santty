@@ -19,7 +19,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
     private let scrollView = NSScrollView()
     private let stackView = AgentManagerListView()
     private let rowSpacing = ListPaneStyle.rowSpacing
-    private let emptyLabel = NSTextField(labelWithString: "No agent status reported by herdr-core")
+    private let emptyLabel = NSTextField(labelWithString: "No active agents")
     private var rowViews: [AgentManagerRowView] = []
 
     override var acceptsFirstResponder: Bool { true }
@@ -32,7 +32,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
         wantsLayer = true
         configureSubviews()
         titleLabel.stringValue = messageListTitle ?? "Agents"
-        emptyLabel.stringValue = isMessageList ? "No messages for this agent" : "No agent status reported by herdr-core"
+        emptyLabel.stringValue = isMessageList ? "No messages for this agent" : "No active agents"
         reloadRows()
     }
 

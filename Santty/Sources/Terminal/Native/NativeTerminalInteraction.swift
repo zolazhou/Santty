@@ -109,6 +109,28 @@ final class NativeTerminalInteraction {
         event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
     }
 
+    private enum ResolvedLink {
+        case webURL(URL)
+        case file(WorkspaceFileLink)
+
+        var tooltipText: String {
+            switch self {
+            case let .webURL(url): return url.absoluteString
+            case let .file(link): return link.tooltipText
+            }
+        }
+    }
+
+    private func resolveLink(_ uri: String, in view: NativeTerminalScrollView) -> ResolvedLink? {
+        if let url = NativeTerminalLink.url(uri) {
+            return .webURL(url)
+        }
+        if view.openFileLink != nil, let fileLink = view.resolveFileLink?(uri) {
+            return .file(fileLink)
+        }
+        return nil
+    }
+
     private func displayedLink(_ point: CGPoint) -> LinkPress? {
         guard let view, let viewport = view.presentedViewport, let frame = view.presentedFrame,
               let at = coordinates(point), at.viewport.y >= 0, at.viewport.y < view.contentSize.height,
@@ -117,7 +139,13 @@ final class NativeTerminalInteraction {
         var column = Int(floor(at.document.x / view.renderer.cellSize.width))
         guard let cells = frame.rows[row]?.cells, cells.indices.contains(column) else { return nil }
         if cells[column].width == 0, column > 0, cells[column - 1].width == 2 { column -= 1 }
-        guard let match = NativeTerminalLinkMatcher.match(in: frame, column: column, row: row) else { return nil }
+        let includeFiles = view.resolveFileLink != nil && view.openFileLink != nil
+        guard let match = NativeTerminalLinkMatcher.match(
+            in: frame,
+            column: column,
+            row: row,
+            includeFileCandidates: includeFiles
+        ) else { return nil }
         return .init(match: match, column: column, row: row, viewport: viewport, windowPoint: point)
     }
 
@@ -145,8 +173,8 @@ final class NativeTerminalInteraction {
               pointerModifiers.intersection([.command, .control, .option, .shift]) == .command,
               !selecting, !buttons.values.contains(where: { if case .program = $0 { return true }; return false }),
               let link = displayedLink(window.convertPoint(fromScreen: pointer.screen)),
-              let url = NativeTerminalLink.url(link.uri) else { clearHover(fromUserEvent: fromUserEvent); return }
-        view.renderer.toolTip = url.absoluteString
+              let resolved = resolveLink(link.uri, in: view) else { clearHover(fromUserEvent: fromUserEvent); return }
+        view.renderer.toolTip = resolved.tooltipText
         view.updateLinkHighlight(link.match.ranges, fromUserEvent: fromUserEvent)
     }
 
@@ -182,8 +210,15 @@ final class NativeTerminalInteraction {
             // in herdr-app. Capture at press; open only on a matching release.
             buttons[0] = .local
             linkPress = nil
-            if let link = displayedLink(event.locationInWindow), NativeTerminalLink.url(link.uri) != nil,
-               (try? view.driver.verifyLink(link.match, column: link.column, row: link.row, relativeTo: link.viewport)) == true {
+            let includeFiles = view.resolveFileLink != nil && view.openFileLink != nil
+            if let link = displayedLink(event.locationInWindow), resolveLink(link.uri, in: view) != nil,
+               (try? view.driver.verifyLink(
+                   link.match,
+                   column: link.column,
+                   row: link.row,
+                   relativeTo: link.viewport,
+                   includeFileCandidates: includeFiles
+               )) == true {
                 linkPress = link
             }
             return true
@@ -191,11 +226,25 @@ final class NativeTerminalInteraction {
         if let link = linkPress, number == 0 {
             if release {
                 linkPress = nil; buttons.removeValue(forKey: 0)
+                let includeFiles = view.resolveFileLink != nil && view.openFileLink != nil
                 if commandLink(event), let hit = displayedLink(event.locationInWindow),
                    hit.match.matches(link.match, rowOffset: hit.viewport.firstRow - link.viewport.firstRow),
                    hypot(event.locationInWindow.x - link.windowPoint.x, event.locationInWindow.y - link.windowPoint.y) <= 4,
-                   (try? view.driver.verifyLink(hit.match, column: hit.column, row: hit.row, relativeTo: hit.viewport)) == true,
-                   let url = NativeTerminalLink.url(link.uri) { _ = view.openLink(url) }
+                   (try? view.driver.verifyLink(
+                       hit.match,
+                       column: hit.column,
+                       row: hit.row,
+                       relativeTo: hit.viewport,
+                       includeFileCandidates: includeFiles
+                   )) == true,
+                   let resolved = resolveLink(link.uri, in: view) {
+                    switch resolved {
+                    case let .webURL(url):
+                        _ = view.openLink(url)
+                    case let .file(fileLink):
+                        _ = view.openFileLink?(fileLink)
+                    }
+                }
             } else if hypot(event.locationInWindow.x - link.windowPoint.x, event.locationInWindow.y - link.windowPoint.y) > 4 {
                 linkPress = nil
             }

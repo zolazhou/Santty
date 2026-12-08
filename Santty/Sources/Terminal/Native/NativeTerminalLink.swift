@@ -30,6 +30,10 @@ enum NativeTerminalLink {
         }.joined()
     }
 
+    static func hasUnsafeScalars(_ text: String) -> Bool {
+        unsafe(text)
+    }
+
     private static func unsafe(_ text: String) -> Bool {
         text.unicodeScalars.contains {
             switch $0.value {
@@ -78,7 +82,27 @@ enum NativeTerminalLinkMatcher {
             options: [.caseInsensitive])
     }()
 
-    static func match(in frame: NativeTerminalFrame, column: Int, row: Int) -> NativeTerminalLinkMatch? {
+    /// Linear, non-backtracking candidate file-link pattern used only on local
+    /// terminal panes when opt-in file resolution is enabled. Every candidate
+    /// must still pass `WorkspaceFileLink.resolveLocal` (existence + host checks).
+    private static let filePattern: NSRegularExpression? = {
+        let boundary = #"(?<![\w.\-~/@])"#
+        let fileURL = #"file://[^\s<>\"'`\)\]}]+"#
+        let location = #"(?::\d+(?:-\d+)?(?::\d+(?:-\d+)?)?|\(\d+(?:,\d+)?\)|#L?\d+(?:(?:C|:)\d+)?(?:-L?\d+(?:(?:C|:)\d+)?)?)"#
+        let pathWithSlash = #"(?:~/|\.\.?/|/|[\w.\-]+/)[\w.\-+@%/]*"# + location + "?"
+        let fileWithExt = #"[\w.\-]+\.[A-Za-z][A-Za-z0-9]{0,11}"# + location + "?"
+        return try? NSRegularExpression(
+            pattern: boundary + "(?:" + fileURL + "|" + pathWithSlash + "|" + fileWithExt + ")" + #"(?<![.,])"#,
+            options: []
+        )
+    }()
+
+    static func match(
+        in frame: NativeTerminalFrame,
+        column: Int,
+        row: Int,
+        includeFileCandidates: Bool = false
+    ) -> NativeTerminalLinkMatch? {
         guard let target = frame.rows[row], target.cells.indices.contains(column) else { return nil }
         var column = column
         if target.cells[column].width == 0, column > 0, target.cells[column - 1].width == 2 { column -= 1 }
@@ -129,7 +153,49 @@ enum NativeTerminalLinkMatcher {
             guard NativeTerminalLink.url(uri) != nil else { return nil }
             return .init(uri: uri, isExplicit: false, ranges: ranges(selected[...]))
         }
+        guard includeFileCandidates, let filePattern else { return nil }
+        for result in filePattern.matches(in: text, range: NSRange(location: 0, length: units)) {
+            guard NSIntersectionRange(result.range, cells[hit].textRange).length > 0,
+                  let stringRange = Range(result.range, in: text) else { continue }
+            let selected = cells.filter { NSIntersectionRange(result.range, $0.textRange).length > 0 }
+            guard !selected.contains(where: { $0.value.hasExplicitHyperlink || $0.value.hyperlink != nil }),
+                  let start = selected.first, let end = selected.last,
+                  start.textRange.location == result.range.location,
+                  NSMaxRange(end.textRange) == NSMaxRange(result.range) else { return nil }
+            if result.range.location == 0, frame.rows[first]?.isWrapped == true { return nil }
+            if NSMaxRange(result.range) == units, last + 1 < frame.totalRows,
+               frame.rows[last + 1] == nil { return nil }
+            if isPrecededByNonFileScheme(text: text, matchStart: stringRange.lowerBound) { return nil }
+            let candidate = String(text[stringRange])
+            guard !candidate.isEmpty, candidate.utf8.count <= NativeTerminalLink.maximumBytes,
+                  !NativeTerminalLink.hasUnsafeScalars(candidate) else { return nil }
+            return .init(uri: candidate, isExplicit: false, ranges: ranges(selected[...]))
+        }
         return nil
+    }
+
+    private static func isPrecededByNonFileScheme(text: String, matchStart: String.Index) -> Bool {
+        guard matchStart > text.startIndex else { return false }
+        let before = text[..<matchStart]
+        if before.hasSuffix("://") { return true }
+        if before.last == ":" {
+            let withoutColon = before.dropLast()
+            var schemeStart = withoutColon.endIndex
+            while schemeStart > withoutColon.startIndex {
+                let prev = withoutColon.index(before: schemeStart)
+                let ch = withoutColon[prev]
+                if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "+" || ch == "-" || ch == ".") {
+                    schemeStart = prev
+                } else {
+                    break
+                }
+            }
+            let scheme = String(withoutColon[schemeStart...]).lowercased()
+            if ["http", "https", "mailto", "ssh", "ftp", "ftps", "javascript", "data", "tel", "urn", "santty"].contains(scheme) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func ranges(_ cells: ArraySlice<Cell>) -> [Int: Range<Int>] {

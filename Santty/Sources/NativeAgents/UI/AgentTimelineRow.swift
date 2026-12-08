@@ -54,16 +54,21 @@ enum AgentTimelineRow: Equatable {
         isExpanded: Bool,
         indentLevel: Int = 0
     )
-    case activityGroup(
+    case activityGroupHeader(
         id: String,
-        titleOverride: String? = nil,
-        steps: [AgentActivityStep],
-        approvedToolCallIDs: Set<String>,
-        isTurnActive: Bool,
-        isDefaultExpanded: Bool,
+        title: String,
+        isActive: Bool,
         isExpanded: Bool,
-        expandedStepIDs: Set<String>,
         indentLevel: Int = 0
+    )
+    case activityStep(
+        id: String,
+        groupID: String,
+        step: AgentActivityStep,
+        isApproved: Bool,
+        isExpanded: Bool,
+        indentLevel: Int = 0,
+        isDirect: Bool = false
     )
     case toolCall(id: String, call: AgentToolCallSnapshot, isExpanded: Bool)
     case approval(id: String, request: AgentApprovalRequest, resolution: AgentApprovalDecision?, indentLevel: Int = 0)
@@ -71,6 +76,7 @@ enum AgentTimelineRow: Equatable {
     case handoff(id: String, fromProvider: NativeAgentProviderID, toProvider: NativeAgentProviderID)
     case notice(id: String, text: String, isError: Bool, indentLevel: Int = 0)
     case turnStatus(id: String, status: AgentTurnStatus, usage: AgentTokenUsage?)
+    case turnChangesSummary(id: String, turnID: String, summary: AgentTurnChangesSummary)
 
     var id: String {
         switch self {
@@ -80,13 +86,15 @@ enum AgentTimelineRow: Equatable {
         case let .markdownTable(id, _, _, _): id
         case let .codeBlock(id, _, _, _, _): id
         case let .thinking(id, _, _, _, _, _): id
-        case let .activityGroup(id, _, _, _, _, _, _, _, _): id
+        case let .activityGroupHeader(id, _, _, _, _): id
+        case let .activityStep(id, _, _, _, _, _, _): id
         case let .toolCall(id, _, _): id
         case let .approval(id, _, _, _): id
         case let .plan(id, _, _): id
         case let .handoff(id, _, _): id
         case let .notice(id, _, _, _): id
         case let .turnStatus(id, _, _): id
+        case let .turnChangesSummary(id, _, _): id
         }
     }
 
@@ -105,8 +113,7 @@ enum AgentTimelineRow: Equatable {
 
     static func flatten(
         turns: [AgentTurn],
-        expandedRowIDs: Set<String>,
-        collapsedGroupIDs: Set<String> = []
+        expandedRowIDs: Set<String>
     ) -> [AgentTimelineRow] {
         var rows: [AgentTimelineRow] = []
         rows.reserveCapacity(turns.count * 4)
@@ -148,8 +155,11 @@ enum AgentTimelineRow: Equatable {
                 for item in turn.items {
                     appendStandaloneItem(item, indentLevel: 0, expandedRowIDs: expandedRowIDs, to: &rows)
                 }
-                if turn.status.isActive || turn.usage != nil {
+                if (turn.status.isActive && turn.items.isEmpty) || (!turn.status.isActive && turn.usage != nil) {
                     rows.append(.turnStatus(id: "status:\(turn.id)", status: turn.status, usage: turn.usage))
+                }
+                if !turn.status.isActive, let changesSummary = turn.changesSummary, !changesSummary.isEmpty {
+                    rows.append(.turnChangesSummary(id: "changes:\(turn.id)", turnID: turn.id, summary: changesSummary))
                 }
                 continue
             }
@@ -243,7 +253,6 @@ enum AgentTimelineRow: Equatable {
                 turn: turn,
                 hasTrailingAssistantText: hasTrailingAssistantText,
                 expandedRowIDs: expandedRowIDs,
-                collapsedGroupIDs: collapsedGroupIDs,
                 to: &rows
             )
 
@@ -252,8 +261,11 @@ enum AgentTimelineRow: Equatable {
                 appendStandaloneItem(item, indentLevel: 0, expandedRowIDs: expandedRowIDs, to: &rows)
             }
 
-            if turn.status.isActive || turn.usage != nil {
+            if !turn.status.isActive, turn.usage != nil {
                 rows.append(.turnStatus(id: "status:\(turn.id)", status: turn.status, usage: turn.usage))
+            }
+            if !turn.status.isActive, let changesSummary = turn.changesSummary, !changesSummary.isEmpty {
+                rows.append(.turnChangesSummary(id: "changes:\(turn.id)", turnID: turn.id, summary: changesSummary))
             }
         }
 
@@ -278,7 +290,6 @@ enum AgentTimelineRow: Equatable {
         turn: AgentTurn,
         hasTrailingAssistantText: Bool,
         expandedRowIDs: Set<String>,
-        collapsedGroupIDs: Set<String>,
         to rows: inout [AgentTimelineRow]
     ) {
         guard !workEntries.isEmpty else { return }
@@ -309,7 +320,6 @@ enum AgentTimelineRow: Equatable {
                     titleOverride: nil,
                     isTrailingActive: isTrailingActive,
                     expandedRowIDs: expandedRowIDs,
-                    collapsedGroupIDs: collapsedGroupIDs,
                     to: &rows
                 )
             }
@@ -332,7 +342,6 @@ enum AgentTimelineRow: Equatable {
                 titleOverride: workDurationTitle,
                 isTrailingActive: false,
                 expandedRowIDs: expandedRowIDs,
-                collapsedGroupIDs: collapsedGroupIDs,
                 to: &rows
             )
             return
@@ -353,7 +362,6 @@ enum AgentTimelineRow: Equatable {
                 titleOverride: nil,
                 isTrailingActive: false,
                 expandedRowIDs: expandedRowIDs,
-                collapsedGroupIDs: collapsedGroupIDs,
                 to: &rows
             )
         }
@@ -365,29 +373,64 @@ enum AgentTimelineRow: Equatable {
         titleOverride: String?,
         isTrailingActive: Bool,
         expandedRowIDs: Set<String>,
-        collapsedGroupIDs: Set<String>,
         to rows: inout [AgentTimelineRow]
     ) {
         switch entry {
         case let .activitySegment(id, steps, approvedToolCallIDs):
-            let relevantExpandedSteps = Set(
-                steps.map(\.id).filter { expandedRowIDs.contains($0) }
-            )
-            let isDefaultExpanded = isTrailingActive
-            let isExpanded = isDefaultExpanded
-                ? !collapsedGroupIDs.contains(id)
-                : expandedRowIDs.contains(id)
-            rows.append(.activityGroup(
-                id: id,
-                titleOverride: titleOverride,
-                steps: steps,
-                approvedToolCallIDs: approvedToolCallIDs,
+            if !isTrailingActive, titleOverride == nil, steps.count == 1, !steps[0].isActive {
+                let onlyStep = steps[0]
+                let isApproved: Bool
+                if case let .toolCall(call) = onlyStep {
+                    isApproved = approvedToolCallIDs.contains(call.id)
+                } else {
+                    isApproved = false
+                }
+                rows.append(.activityStep(
+                    id: id,
+                    groupID: id,
+                    step: onlyStep,
+                    isApproved: isApproved,
+                    isExpanded: expandedRowIDs.contains(id),
+                    indentLevel: indentLevel,
+                    isDirect: true
+                ))
+                return
+            }
+
+            let isExpanded = expandedRowIDs.contains(id)
+            let title = AgentToolCallPresentation.groupHeaderTitle(
+                forSteps: steps,
                 isTurnActive: isTrailingActive,
-                isDefaultExpanded: isDefaultExpanded,
                 isExpanded: isExpanded,
-                expandedStepIDs: relevantExpandedSteps,
+                titleOverride: titleOverride
+            )
+            let isActive = isTrailingActive || steps.contains(where: \.isActive)
+            rows.append(.activityGroupHeader(
+                id: id,
+                title: title,
+                isActive: isActive,
+                isExpanded: isExpanded,
                 indentLevel: indentLevel
             ))
+
+            guard isExpanded else { return }
+            for step in steps {
+                let isApproved: Bool
+                if case let .toolCall(call) = step {
+                    isApproved = approvedToolCallIDs.contains(call.id)
+                } else {
+                    isApproved = false
+                }
+                rows.append(.activityStep(
+                    id: "\(id)::\(step.id)",
+                    groupID: id,
+                    step: step,
+                    isApproved: isApproved,
+                    isExpanded: expandedRowIDs.contains(step.id),
+                    indentLevel: indentLevel,
+                    isDirect: false
+                ))
+            }
 
         case let .assistantText(itemID, text, isStreaming):
             appendMarkdownBlocks(itemID: itemID, text: text, isStreaming: isStreaming, indentLevel: indentLevel, to: &rows)

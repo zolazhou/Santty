@@ -26,7 +26,7 @@ enum LoginShellEnvironment {
 
     static let fallbackSearchDirectories: [String] = {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return [
+        var directories = [
             "\(home)/.local/bin",
             "\(home)/.local/share/mise/shims",
             "\(home)/.bun/bin",
@@ -38,7 +38,28 @@ enum LoginShellEnvironment {
             "/usr/bin",
             "/bin",
         ]
+        let helpersDir = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: helpersDir, isDirectory: &isDir), isDir.boolValue {
+            directories.append(helpersDir)
+        }
+        return directories
     }()
+
+    /// Exposes the local Santty CLI control socket to local native-agent child processes when
+    /// CLI access is enabled, enabling on-demand `santty thread read` lookups after handoffs.
+    static func applyingLocalCLIContext(
+        to environment: [String: String],
+        cliEnabled: Bool = UserDefaults.standard.bool(forKey: "cliAccessEnabled"),
+        socketPath: String = CLITransport.socketPath
+    ) -> [String: String] {
+        guard cliEnabled else { return environment }
+        var env = environment
+        if env["SANTTY_CONTROL_SOCKET"]?.isEmpty != false {
+            env["SANTTY_CONTROL_SOCKET"] = socketPath
+        }
+        return env
+    }
 
     /// Validates an explicitly configured absolute executable path.
     static func validateExplicitExecutable(_ path: String?) throws -> URL? {

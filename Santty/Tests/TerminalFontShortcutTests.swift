@@ -357,3 +357,92 @@ final class AgentPaneFontShortcutTests: XCTestCase {
         )
     }
 }
+
+@MainActor
+final class BrowserPaneZoomShortcutTests: XCTestCase {
+    private func fixture(zoomScale: CGFloat? = nil) -> (BrowserPaneController, BrowserPaneHostView, NSWindow) {
+        let controller = BrowserPaneController(zoomScale: zoomScale)
+        let hostView = controller.browserHostView
+        hostView.frame = NSRect(x: 0, y: 0, width: 720, height: 520)
+        let window = NSWindow(contentRect: hostView.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = hostView
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(hostView.webView))
+        XCTAssertTrue(hostView.canPerformZoom)
+        return (controller, hostView, window)
+    }
+
+    private func key(
+        _ text: String,
+        ignoring: String? = nil,
+        flags: NSEvent.ModifierFlags = .command,
+        code: UInt16,
+        window: NSWindow
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: flags,
+            timestamp: 1,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: text,
+            charactersIgnoringModifiers: ignoring ?? text,
+            isARepeat: false,
+            keyCode: code
+        ))
+    }
+
+    func testCmdEqualsMinusPlusAndZeroZoomBrowserPaneAndNotifyPersistence() throws {
+        let (controller, hostView, window) = fixture()
+        defer { window.contentView = nil }
+
+        var persistNotifications = 0
+        controller.onStatePersistChange = { _ in persistNotifications += 1 }
+
+        XCTAssertEqual(controller.zoomScale, 1.0, accuracy: 0.0001)
+        XCTAssertNil(controller.persistedZoomScale)
+
+        XCTAssertTrue(hostView.performKeyEquivalent(with: try key("=", code: 24, window: window)))
+        XCTAssertEqual(controller.zoomScale, 1.1, accuracy: 0.0001)
+        XCTAssertEqual(hostView.webView.pageZoom, 1.1, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(controller.persistedZoomScale), 1.1, accuracy: 0.0001)
+
+        XCTAssertTrue(hostView.performKeyEquivalent(with: try key("+", ignoring: "=", flags: [.command, .shift], code: 24, window: window)))
+        XCTAssertEqual(controller.zoomScale, 1.2, accuracy: 0.0001)
+
+        XCTAssertTrue(hostView.performKeyEquivalent(with: try key("-", code: 27, window: window)))
+        XCTAssertEqual(controller.zoomScale, 1.1, accuracy: 0.0001)
+
+        XCTAssertTrue(hostView.performKeyEquivalent(with: try key("0", code: 29, window: window)))
+        XCTAssertEqual(controller.zoomScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(hostView.webView.pageZoom, 1.0, accuracy: 0.0001)
+        XCTAssertNil(controller.persistedZoomScale)
+        XCTAssertEqual(persistNotifications, 4)
+
+        // Resetting again when already at 1.0 must not fire redundant persistence notifications.
+        XCTAssertTrue(hostView.performKeyEquivalent(with: try key("0", code: 29, window: window)))
+        XCTAssertEqual(persistNotifications, 4)
+    }
+
+    func testBrowserZoomClampsWithinBoundsAndRestoresInitialScale() {
+        let (controller, hostView, window) = fixture(zoomScale: 1.5)
+        defer { window.contentView = nil }
+
+        XCTAssertEqual(controller.zoomScale, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(hostView.webView.pageZoom, 1.5, accuracy: 0.0001)
+
+        for _ in 0..<40 {
+            XCTAssertTrue(controller.zoom(by: BrowserPaneController.zoomStep))
+        }
+        XCTAssertEqual(controller.zoomScale, BrowserPaneController.zoomScaleRange.upperBound, accuracy: 0.0001)
+
+        for _ in 0..<50 {
+            XCTAssertTrue(controller.zoom(by: -BrowserPaneController.zoomStep))
+        }
+        XCTAssertEqual(controller.zoomScale, BrowserPaneController.zoomScaleRange.lowerBound, accuracy: 0.0001)
+
+        XCTAssertTrue(controller.zoom(by: nil))
+        XCTAssertEqual(controller.zoomScale, 1.0, accuracy: 0.0001)
+    }
+}

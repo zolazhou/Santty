@@ -414,18 +414,122 @@ final class NativeAgentsPhase3Tests: XCTestCase {
     // MARK: - Factory & Notifications
 
     @MainActor
-    func testDefaultAdapterFactorySupportsAllThreePrimaryAgentsAndNotifierRoundTrip() {
+    func testDefaultAdapterFactorySupportsAllThreePrimaryAgentsAndNotifierRoundTrip() throws {
         XCTAssertNotNil(AgentSessionPaneController.defaultAdapterFactory(for: .antigravity))
         XCTAssertNotNil(AgentSessionPaneController.defaultAdapterFactory(for: .codex))
         XCTAssertNotNil(AgentSessionPaneController.defaultAdapterFactory(for: .pi))
 
         let paneID = UUID()
-        let request = AgentNotifier.shared.request(
-            forNativeAgentPaneID: paneID,
-            title: "Codex · Santty",
-            body: "Approval required: Run swift test"
+        let message = AgentMessage(
+            id: UUID().uuidString,
+            agent: .codex,
+            title: "Codex needs attention",
+            body: "Approval required: Run swift test",
+            context: AgentTerminalContext(paneName: "Codex · Santty", location: "Default › Tab 1"),
+            timestamp: Date(),
+            isUnread: true,
+            target: .nativePane(paneID),
+            recordID: AgentSessionStore.nativeKey(paneID),
+            revision: 1,
+            state: .waitingForUser
         )
+        let request = try XCTUnwrap(AgentNotifier.shared.request(for: message))
+        XCTAssertEqual(request.identifier, "native.agent." + message.id)
         XCTAssertEqual(AgentNotifier.nativeAgentPaneID(from: request.content.userInfo), paneID)
+        XCTAssertEqual(AgentNotifier.sessionTarget(from: request.content.userInfo), .nativePane(paneID))
         XCTAssertNil(AgentNotifier.target(from: request.content.userInfo), "Native pane notifications must not collide with Herdr bindings")
+    }
+
+    func testCodexPermissionModePolicySyncAndAutoEscalation() async throws {
+        let askPolicy = CodexAppServerProtocol.policyConfig(for: .ask)
+        XCTAssertEqual(askPolicy.approvalPolicy, .string("untrusted"))
+        XCTAssertEqual(askPolicy.approvalsReviewer, "user")
+        XCTAssertEqual(askPolicy.threadSandbox, "read-only")
+        XCTAssertEqual(askPolicy.turnSandboxPolicy, .object(["type": .string("readOnly")]))
+
+        let autoEditPolicy = CodexAppServerProtocol.policyConfig(for: .autoEdit)
+        XCTAssertEqual(autoEditPolicy.approvalPolicy, .string("on-request"))
+        XCTAssertEqual(autoEditPolicy.approvalsReviewer, "user")
+        XCTAssertEqual(autoEditPolicy.threadSandbox, "workspace-write")
+        XCTAssertEqual(autoEditPolicy.turnSandboxPolicy, .object(["type": .string("workspaceWrite")]))
+
+        let autoPolicy = CodexAppServerProtocol.policyConfig(for: .auto)
+        XCTAssertEqual(autoPolicy.approvalPolicy, .string("on-request"))
+        XCTAssertEqual(autoPolicy.approvalsReviewer, "auto_review")
+        XCTAssertEqual(autoPolicy.threadSandbox, "workspace-write")
+        XCTAssertEqual(autoPolicy.turnSandboxPolicy, .object(["type": .string("workspaceWrite")]))
+
+        let fullPolicy = CodexAppServerProtocol.policyConfig(for: .fullAccess)
+        XCTAssertEqual(fullPolicy.approvalPolicy["granular"]?["mcp_elicitations"]?.boolValue, true)
+        XCTAssertEqual(fullPolicy.approvalPolicy["granular"]?["sandbox_approval"]?.boolValue, false)
+        XCTAssertEqual(fullPolicy.approvalsReviewer, "user")
+        XCTAssertEqual(fullPolicy.threadSandbox, "danger-full-access")
+        XCTAssertEqual(fullPolicy.turnSandboxPolicy, .object(["type": .string("dangerFullAccess")]))
+
+        let transport = Phase3MockLineTransport()
+        let adapter = CodexAppServerAdapter { _ in transport }
+        let autoEscalated = expectation(description: "codex auto mode prompts on escalated approval")
+        let turnFinished = expectation(description: "turn finished")
+
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            if let method = obj["method"] as? String, let id = obj["id"] as? Int {
+                switch method {
+                case "initialize":
+                    try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["userAgent": "codex-cli/0.174.0"]])
+                case "model/list":
+                    try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
+                case "thread/start":
+                    try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["thread": ["id": "thr_pol"]]])
+                case "skills/list":
+                    try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
+                case "turn/start":
+                    try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["turn": ["id": "srv_turn_pol"]]])
+                    try? transport?.pushIncoming([
+                        "jsonrpc": "2.0",
+                        "id": 600,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": ["threadId": "thr_pol", "turnId": "srv_turn_pol", "itemId": "cmd_pol", "command": "rm -rf /tmp/x"],
+                    ])
+                default:
+                    break
+                }
+            } else if let responseID = obj["id"] as? Int, responseID == 600 {
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": ["turn": ["id": "srv_turn_pol", "status": "completed"]],
+                ])
+            }
+        }
+
+        let collector = Task {
+            for await event in adapter.events {
+                if case let .approvalRequested(req) = event, req.toolCallID == "cmd_pol" {
+                    autoEscalated.fulfill()
+                    try? await adapter.respondToApproval(requestID: req.id, decision: .selected(optionID: "accept"))
+                }
+                if case .turnCompleted = event {
+                    turnFinished.fulfill()
+                }
+            }
+        }
+
+        let start = try await adapter.startSession(.init(workingDirectory: "/tmp/repo", permissionMode: .ask))
+        XCTAssertEqual(start.capabilities.supportedPermissionModes, [.ask, .autoEdit, .auto, .fullAccess])
+
+        try await adapter.setPermissionMode(.auto)
+        try await adapter.sendPrompt(.init(turnID: "t-auto", text: "Check policy"))
+        await fulfillment(of: [autoEscalated, turnFinished], timeout: 3.0)
+
+        let sent = transport.recordedSentJSON()
+        let turnStartParams = sent.first(where: { ($0["method"] as? String) == "turn/start" })?["params"] as? [String: Any]
+        XCTAssertEqual(turnStartParams?["approvalPolicy"] as? String, "on-request")
+        XCTAssertEqual(turnStartParams?["approvalsReviewer"] as? String, "auto_review")
+        let sandboxPolicy = turnStartParams?["sandboxPolicy"] as? [String: Any]
+        XCTAssertEqual(sandboxPolicy?["type"] as? String, "workspaceWrite")
+
+        await adapter.stop()
+        _ = await collector.value
     }
 }

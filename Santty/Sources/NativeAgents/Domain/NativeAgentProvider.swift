@@ -24,15 +24,29 @@ enum NativeAgentProtocolKind: String, Codable, Sendable, Equatable {
 enum NativeAgentPermissionMode: String, Codable, Sendable, CaseIterable, Equatable {
     case ask
     case autoEdit
+    case auto
     case fullAccess
 
     var displayName: String {
         switch self {
         case .ask: "Ask"
         case .autoEdit: "Auto Edit"
+        case .auto: "Auto"
         case .fullAccess: "Full Access"
         }
     }
+
+    var subtitle: String {
+        switch self {
+        case .ask: "Confirm commands & edits"
+        case .autoEdit: "Auto-approve workspace edits, ask on shell"
+        case .auto: "Auto-approve routine actions, ask on risky ones"
+        case .fullAccess: "Run without prompting"
+        }
+    }
+
+    /// Standard permission modes for providers that do not advertise native Auto review.
+    static let standardWithoutAuto: [NativeAgentPermissionMode] = [.ask, .autoEdit, .fullAccess]
 }
 
 struct NativeAgentCapabilities: Sendable, Equatable {
@@ -41,8 +55,126 @@ struct NativeAgentCapabilities: Sendable, Equatable {
     var supportsImageInput: Bool = false
     var supportsModelSelection: Bool = false
     var supportsPermissionModes: Bool = false
+    var supportedPermissionModes: [NativeAgentPermissionMode] = []
     var supportsSteering: Bool = false
     var supportsSlashCommands: Bool = false
+
+    /// Ordered permission modes supported by this provider session.
+    var effectivePermissionModes: [NativeAgentPermissionMode] {
+        guard supportsPermissionModes else { return [] }
+        if !supportedPermissionModes.isEmpty {
+            return NativeAgentPermissionMode.allCases.filter { supportedPermissionModes.contains($0) }
+        }
+        return NativeAgentPermissionMode.standardWithoutAuto
+    }
+}
+
+/// Fail-closed workspace containment checks used by client-side `autoEdit` policies.
+/// Resolves existing ancestors via POSIX `realpath` so symlinks and `..` segments cannot escape `workingDirectory`.
+enum NativeAgentWorkspacePathPolicy {
+    static let maxCheckedPaths = 256
+
+    static func isCheckablePath(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !raw.contains("\0") else { return false }
+        if raw.hasPrefix("/") { return true }
+        if raw.hasPrefix("~") { return false }
+        if raw.contains("\\") { return false }
+        // Reject URL schemes or Windows drive prefixes (e.g. `file://...`, `C:...`)
+        if let colon = raw.firstIndex(of: ":"), colon > raw.startIndex {
+            let prefix = raw[..<colon]
+            if prefix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "." || $0 == "-") }),
+               prefix.first?.isLetter == true {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func isWithinWorkspace(path rawPath: String, workingDirectory: String) -> Bool {
+        guard isCheckablePath(rawPath),
+              !workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let canonicalRoot = canonicalPathForContainment(workingDirectory)
+        else {
+            return false
+        }
+
+        let resolved: String
+        if rawPath.hasPrefix("/") {
+            resolved = rawPath
+        } else {
+            let base = workingDirectory.hasSuffix("/") ? workingDirectory : workingDirectory + "/"
+            resolved = base + rawPath
+        }
+
+        guard let canonicalTarget = canonicalPathForContainment(resolved) else {
+            return false
+        }
+        if canonicalTarget == canonicalRoot { return true }
+        let rootPrefix = canonicalRoot == "/" ? "/" : canonicalRoot + "/"
+        return canonicalTarget.hasPrefix(rootPrefix)
+    }
+
+    static func allPathsWithinWorkspace(_ paths: [String], workingDirectory: String) -> Bool {
+        guard !paths.isEmpty, paths.count <= maxCheckedPaths else { return false }
+        return paths.allSatisfy { isWithinWorkspace(path: $0, workingDirectory: workingDirectory) }
+    }
+
+    /// Canonicalizes an existing path or the deepest existing ancestor for a new path, failing closed on I/O errors.
+    /// Does not collapse `..` lexically before `realpath`, so symlink + `..` traversal cannot escape `workingDirectory`.
+    static func canonicalPathForContainment(_ rawPath: String) -> String? {
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else { return nil }
+        var candidate = rawPath
+        while candidate.count > 1, candidate.hasSuffix("/") {
+            candidate.removeLast()
+        }
+        var missingSuffix: [String] = []
+
+        while true {
+            if let resolved = resolveRealpath(candidate) {
+                if missingSuffix.isEmpty {
+                    return resolved
+                }
+                var url = URL(fileURLWithPath: resolved)
+                for component in missingSuffix {
+                    url.appendPathComponent(component)
+                }
+                return url.path
+            }
+
+            var st = stat()
+            if lstat(candidate, &st) == 0 {
+                // Path exists (e.g. dangling symlink or unreadable target) but realpath failed -> fail closed.
+                return nil
+            }
+            if errno != ENOENT {
+                return nil
+            }
+
+            guard let slashIndex = candidate.lastIndex(of: "/") else {
+                return nil
+            }
+            let name = String(candidate[candidate.index(after: slashIndex)...])
+            if name.isEmpty || name == "." || name == ".." {
+                return nil
+            }
+            missingSuffix.insert(name, at: 0)
+            if slashIndex == candidate.startIndex {
+                candidate = "/"
+            } else {
+                candidate = String(candidate[..<slashIndex])
+                while candidate.count > 1, candidate.hasSuffix("/") {
+                    candidate.removeLast()
+                }
+            }
+        }
+    }
+
+    private static func resolveRealpath(_ path: String) -> String? {
+        guard let cResolved = realpath(path, nil) else { return nil }
+        defer { free(cResolved) }
+        return String(cString: cResolved)
+    }
 }
 
 struct NativeAgentReasoningOption: Codable, Sendable, Equatable, Hashable, Identifiable {

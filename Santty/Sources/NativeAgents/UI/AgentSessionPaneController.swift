@@ -10,13 +10,14 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     let nameBadge = PaneNameBadgeView()
     let headerView = AgentSessionHeaderView()
     let timelineView = AgentTimelineTableView()
-    let approvalPanelView = AgentApprovalPanelView()
     let composerView = AgentComposerView()
-    let completionPanelView = AgentComposerCompletionPanelView()
+    var approvalPanelView: AgentApprovalPanelView { composerView.approvalPanelView }
+    var completionPanelView: AgentComposerCompletionPanelView { composerView.completionPanelView }
 
     private(set) var typography: AgentPaneTypography = .default
     var onFocus: (() -> Void)?
     var onFocusComposerFallback: (() -> Void)?
+    var onTypographyChange: ((AgentPaneTypography) -> Void)?
     var isFocused = false
     var isFloating = false
 
@@ -42,13 +43,12 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         addSubview(vibrancyView)
         addSubview(timelineView)
         addSubview(headerView)
-        addSubview(approvalPanelView)
         addSubview(composerView)
-        addSubview(completionPanelView)
         addSubview(nameBadge)
         composerView.textView.onPerformFontKeyEquivalent = { [weak self] event in
             self?.performFontKeyEquivalent(event) ?? false
         }
+        registerForDraggedTypes(AgentComposerFileDrop.draggedTypes)
         updateAppearance()
     }
 
@@ -84,11 +84,10 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         typography = next
         headerView.applyTypography(next)
         timelineView.applyTypography(next)
-        approvalPanelView.applyTypography(next)
         composerView.applyTypography(next)
-        completionPanelView.applyTypography(next)
         needsLayout = true
         layoutSubtreeIfNeeded()
+        onTypographyChange?(next)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -120,10 +119,44 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
 
     override func mouseDown(with event: NSEvent) {
         onFocus?()
-        super.mouseDown(with: event)
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard AgentComposerFileDrop.canReadFileURLs(from: sender.draggingPasteboard) else {
+            composerView.setPaneFileDragActive(false)
+            return []
+        }
+        composerView.setPaneFileDragActive(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        draggingEntered(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        composerView.setPaneFileDragActive(false)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        composerView.setPaneFileDragActive(false)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        AgentComposerFileDrop.canReadFileURLs(from: sender.draggingPasteboard)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        composerView.setPaneFileDragActive(false)
+        let urls = AgentComposerFileDrop.extractFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        return composerView.handlePaneDroppedFileURLs(urls)
     }
 
     override func keyDown(with event: NSEvent) {
+        if composerView.isShowingEmbeddedApproval, approvalPanelView.handleKeyEvent(event) {
+            return
+        }
         let mods = event.modifierFlags
             .intersection(.deviceIndependentFlagsMask)
             .subtracting([.capsLock, .numericPad])
@@ -132,6 +165,20 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if superview != nil {
+            relayoutForContainerChange()
+        }
+    }
+
+    func relayoutForContainerChange() {
+        headerView.needsLayout = true
+        composerView.needsLayout = true
+        timelineView.invalidateLayoutForContainerChange()
+        needsLayout = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -158,27 +205,33 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
             max(minComposerH, composerView.restingPreferredHeight(forWidth: contentBounds.width)),
             max(minComposerH, floor(contentBounds.height * 0.50))
         )
+        let maxAvailableForComposer = max(restingComposerH, contentBounds.height - headerH - 8)
+        let maxApprovalH = max(120, floor((contentBounds.height - headerH - restingComposerH) * 0.62))
+        let dockedComposerH = min(
+            composerView.dockedPreferredHeight(forWidth: contentBounds.width, maxApprovalHeight: maxApprovalH),
+            maxAvailableForComposer
+        )
         let composerH: CGFloat
         if composerView.isCommandPaletteVisible {
-            let maxAvailableForComposer = max(restingComposerH, contentBounds.height - headerH - 8)
             let maxPaletteH = max(0, maxAvailableForComposer - restingComposerH)
             composerH = min(
                 composerView.preferredHeight(forWidth: contentBounds.width, maxPaletteHeight: maxPaletteH),
                 maxAvailableForComposer
             )
+        } else if composerView.isShowingEmbeddedCompletion {
+            let maxCompletionH = max(0, maxAvailableForComposer - restingComposerH)
+            composerH = min(
+                composerView.preferredHeight(forWidth: contentBounds.width, maxCompletionHeight: maxCompletionH),
+                maxAvailableForComposer
+            )
         } else {
-            composerH = restingComposerH
+            composerH = dockedComposerH
         }
 
-        let approvalH: CGFloat = approvalPanelView.hasPendingApproval
-            ? min(
-                approvalPanelView.preferredHeight(forWidth: contentBounds.width),
-                max(120, floor((contentBounds.height - headerH - restingComposerH) * 0.62))
-            )
-            : 0
         // Extend the timeline across the full pane height so scrolled content passes behind
-        // both the frosted top header bar and bottom Composer/Approval overlay; reserve
-        // clearance via top & bottom contentInsets.
+        // both the frosted top header bar and bottom Composer overlay (including any embedded
+        // permission approval, file picker, or command palette inside Composer's outer shell);
+        // reserve clearance via contentInsets.
         timelineView.frame = contentBounds
         composerView.frame = NSRect(
             x: contentBounds.minX,
@@ -186,26 +239,8 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
             width: contentBounds.width,
             height: composerH
         )
-        approvalPanelView.frame = NSRect(
-            x: contentBounds.minX,
-            y: composerView.frame.minY - approvalH,
-            width: contentBounds.width,
-            height: approvalH
-        )
         timelineView.setTopContentInset(headerH)
-        timelineView.setBottomContentInset(restingComposerH + approvalH)
-        if completionPanelView.isShown {
-            let col = AgentColumnMetrics.columnFrame(in: contentBounds.width, typography: typography)
-            let anchorTopY = (approvalPanelView.hasPendingApproval ? approvalPanelView.frame.minY : composerView.frame.minY) - 6
-            let availableAbove = max(44, anchorTopY - (contentBounds.minY + headerH + 8))
-            let panelH = min(completionPanelView.preferredHeight, availableAbove)
-            completionPanelView.frame = NSRect(
-                x: contentBounds.minX + col.x,
-                y: anchorTopY - panelH,
-                width: col.width,
-                height: panelH
-            )
-        }
+        timelineView.setBottomContentInset(dockedComposerH)
         nameBadge.layout(in: self)
     }
 
@@ -231,9 +266,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         }
         headerView.updateAppearance(isFloating: isFloating)
         timelineView.updateAppearance(isFloating: isFloating)
-        approvalPanelView.updateAppearance(isFloating: isFloating)
         composerView.updateAppearance(isFloating: isFloating)
-        completionPanelView.updateAppearance()
     }
 }
 
@@ -257,9 +290,12 @@ final class AgentSessionPaneController: PaneControlling {
     private var connectTaskID: UUID?
     private var promptTask: Task<Void, Never>?
     private var persistTask: Task<Void, Never>?
+    private var turnGitBaselines: [String: AgentTurnGitTracker.Baseline] = [:]
+    private var turnSummaryTasks: [String: Task<Void, Never>] = [:]
     private var modelPickerPopover: AgentModelPickerPopoverController?
     private var agentPickerPopover: AgentProviderPickerPopoverController?
     private var permissionPickerPopover: AgentPermissionPickerPopoverController?
+    private var diffReviewController: AgentTurnDiffReviewController?
     private let fileIndex = WorkspaceFileIndex()
     private var activeCompletionTrigger: AgentComposerTrigger?
     private var completionSearchTask: Task<Void, Never>?
@@ -270,6 +306,7 @@ final class AgentSessionPaneController: PaneControlling {
     private var startedOnce = false
     private var isClosed = false
     private var isFocusingComposer = false
+    private var lastPublishedAgentStatus: NativeAgentSessionUpdate?
 
     private(set) lazy var closeHandle: PaneCloseHandle = PaneCloseHandle(
         id: id,
@@ -284,6 +321,7 @@ final class AgentSessionPaneController: PaneControlling {
             self.closeAllPopovers()
             self.completionSearchTask?.cancel()
             self.persistTask?.cancel()
+            self.cancelTurnGitTracking()
             await self.persistCurrentThreadNow()
             await self.cancelAllAndShutdownAdapter()
         }
@@ -292,6 +330,11 @@ final class AgentSessionPaneController: PaneControlling {
     var hostView: NSView { container }
     var focusTargetView: NSView { container.composerView.textView }
     var fontSize: CGFloat { container.typography.baseFontSize }
+    var zoomScale: CGFloat { container.typography.scale }
+    var persistedZoomScale: CGFloat? {
+        let scale = container.typography.scale
+        return abs(scale - 1) < 0.0001 ? nil : scale
+    }
     var providerID: NativeAgentProviderID { state.providerID }
     var isLive: Bool {
         if case .ready = state.connectionState { return true }
@@ -302,21 +345,78 @@ final class AgentSessionPaneController: PaneControlling {
         let folder = URL(fileURLWithPath: state.workingDirectory).lastPathComponent
         return folder.isEmpty ? name : "\(name) · \(folder)"
     }
-    var name: String? { didSet { container.nameBadge.name = name } }
+    var name: String? {
+        didSet {
+            container.nameBadge.name = name
+            publishAgentStatusIfNeeded()
+        }
+    }
     var workingDirectory: String { state.workingDirectory }
+    var agentSessionTitle: String {
+        if let customName = name?.trimmingCharacters(in: .whitespacesAndNewlines), !customName.isEmpty {
+            return customName
+        }
+        return state.conversationTitle ?? displayTitle
+    }
+    var agentStatusUpdate: NativeAgentSessionUpdate {
+        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)
+        let agent = AgentKind(rawValue: state.providerID.rawValue, displayName: descriptor?.displayName)
+        let (displayState, statusMessage) = resolvedAgentStatus()
+        return NativeAgentSessionUpdate(
+            paneID: id,
+            agent: agent,
+            title: agentSessionTitle,
+            workingDirectory: state.workingDirectory,
+            state: displayState,
+            message: statusMessage,
+            updatedAt: state.updatedAt
+        )
+    }
+    var lastAssistantSummary: String? {
+        guard let lastTurn = state.turns.last else { return nil }
+        for item in lastTurn.items.reversed() {
+            if case let .assistantText(_, text, false) = item {
+                let singleLine = text.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                if !singleLine.isEmpty {
+                    return singleLine.count > 140 ? String(singleLine.prefix(137)) + "…" : singleLine
+                }
+            }
+        }
+        return nil
+    }
 
     var onFocusRequest: ((PaneID) -> Void)?
     var onTitleChange: ((PaneID) -> Void)?
     var onStatePersistChange: ((PaneID) -> Void)?
     var onProviderUsed: ((NativeAgentProviderID) -> Void)?
+    var onAgentStatusChange: ((PaneID, NativeAgentSessionUpdate) -> Void)?
     var onNotableTransition: ((PaneID, AgentNotableTransition) -> Void)?
+    var onOpenFileLink: ((PaneID, WorkspaceFileLink) -> Void)?
     var makeSessionsPalettePage: ((PaneID) -> CommandPalettePage)?
 
     var hasPresentedFloatingPicker: Bool {
         modelPickerPopover?.isShown == true
             || agentPickerPopover?.isShown == true
             || permissionPickerPopover?.isShown == true
+            || diffReviewController?.isShown == true
             || container.composerView.isCommandPaletteVisible
+    }
+
+    var activeDiffReviewController: AgentTurnDiffReviewController? {
+        diffReviewController
+    }
+
+    var isShowingPendingApproval: Bool {
+        container.composerView.isShowingEmbeddedApproval
+    }
+
+    @discardableResult
+    func handleApprovalKeyEvent(_ event: NSEvent) -> Bool {
+        guard isShowingPendingApproval else { return false }
+        return container.approvalPanelView.handleKeyEvent(event)
     }
 
     init(
@@ -328,6 +428,7 @@ final class AgentSessionPaneController: PaneControlling {
         modelID: String? = nil,
         reasoningEffort: String? = nil,
         permissionMode: NativeAgentPermissionMode = .ask,
+        zoomScale: CGFloat? = nil,
         threadStore: AgentThreadStore = .shared,
         adapterFactory: @escaping AdapterFactory = AgentSessionPaneController.defaultAdapterFactory
     ) {
@@ -345,6 +446,10 @@ final class AgentSessionPaneController: PaneControlling {
         self.pendingReasoningEffort = reasoningEffort
         self.adapterFactory = adapterFactory
 
+        let initialTypography = AgentPaneTypography.from(zoomScale: zoomScale)
+        if initialTypography != .default {
+            container.applyTypography(initialTypography)
+        }
         wireCallbacks()
         syncViews(immediate: true)
         updateAppearance()
@@ -372,6 +477,7 @@ final class AgentSessionPaneController: PaneControlling {
     }
 
     func fitToSize() {
+        container.relayoutForContainerChange()
         container.layoutSubtreeIfNeeded()
     }
 
@@ -402,6 +508,7 @@ final class AgentSessionPaneController: PaneControlling {
     }
 
     func updatePresentation(isFocused: Bool, isFloating: Bool) {
+        let floatingChanged = container.isFloating != isFloating
         container.isFocused = isFocused
         container.isFloating = isFloating
         container.nameBadge.isFocused = isFocused
@@ -409,6 +516,10 @@ final class AgentSessionPaneController: PaneControlling {
             dismissEmbeddedCommandPalette(restoreFocus: false)
         }
         updateAppearance()
+        if floatingChanged {
+            container.relayoutForContainerChange()
+            container.layoutSubtreeIfNeeded()
+        }
     }
 
     func updateAppearance() {
@@ -437,10 +548,16 @@ final class AgentSessionPaneController: PaneControlling {
         container.timelineView.scrollToBottom(animated: false)
 
         promptTask?.cancel()
+        let workingDir = state.workingDirectory
         promptTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            async let baselineSnapshot = AgentTurnGitTracker.captureBaseline(workingDirectory: workingDir)
             await self.ensureConnected()
+            let baseline = await baselineSnapshot
             guard !Task.isCancelled else { return }
+            if let baseline {
+                self.turnGitBaselines[turnID] = baseline
+            }
             guard let activeAdapter = self.adapter, case .ready = self.state.connectionState else {
                 let detail: String
                 if case let .failed(reason) = self.state.connectionState {
@@ -453,12 +570,14 @@ final class AgentSessionPaneController: PaneControlling {
             }
 
             let wireText: String
-            if let fromProvider = self.state.pendingHandoffFrom, !priorTurns.isEmpty {
+            if let handoff = self.state.pendingHandoff, !priorTurns.isEmpty {
                 wireText = AgentContextHandoffBuilder.buildWirePrompt(
                     priorTurns: priorTurns,
-                    fromProvider: fromProvider,
+                    fromProvider: handoff.fromProvider,
                     toProvider: self.state.providerID,
-                    newUserMessage: submission.wireText
+                    newUserMessage: submission.wireText,
+                    mode: handoff.builderMode,
+                    threadID: self.state.threadID
                 )
             } else {
                 wireText = submission.wireText
@@ -596,17 +715,21 @@ final class AgentSessionPaneController: PaneControlling {
     }
 
     func selectPermissionMode(_ mode: NativeAgentPermissionMode) {
-        state.updatePermissionMode(mode)
+        let allowed = state.availablePermissionModes
+        guard !allowed.isEmpty else { return }
+        let resolved = allowed.contains(mode) ? mode : (allowed.contains(.ask) ? .ask : allowed[0])
+        state.updatePermissionMode(resolved)
         onStatePersistChange?(id)
         if let adapter {
-            Task { try? await adapter.setPermissionMode(mode) }
+            Task { try? await adapter.setPermissionMode(resolved) }
         }
     }
 
     func cyclePermissionMode() {
-        let all = NativeAgentPermissionMode.allCases
-        let currentIdx = all.firstIndex(of: state.permissionMode) ?? 0
-        let next = all[(currentIdx + 1) % all.count]
+        let modes = state.availablePermissionModes
+        guard !modes.isEmpty else { return }
+        let currentIdx = modes.firstIndex(of: state.permissionMode) ?? 0
+        let next = modes[(currentIdx + 1) % modes.count]
         selectPermissionMode(next)
     }
 
@@ -706,6 +829,7 @@ final class AgentSessionPaneController: PaneControlling {
         return AgentComposerCommandsPalettePage.makePage(
             providerName: providerName,
             isBusy: state.isBusy,
+            supportsPermissionModes: !state.availablePermissionModes.isEmpty,
             availableCommands: state.availableCommands,
             makeSessionsPage: { [weak self] in
                 self?.resolveSessionsPalettePage() ?? AgentSessionsPalettePage.emptyPlaceholder()
@@ -767,9 +891,15 @@ final class AgentSessionPaneController: PaneControlling {
             existing.close()
             return
         }
+        let availableModes = state.availablePermissionModes
+        guard !availableModes.isEmpty else {
+            NSSound.beep()
+            return
+        }
         closeAllPopovers()
         let popover = AgentPermissionPickerPopoverController(
             currentMode: state.permissionMode,
+            availableModes: availableModes,
             previousFirstResponder: container.composerView.textView,
             onSelect: { [weak self] mode in
                 self?.selectPermissionMode(mode)
@@ -830,6 +960,7 @@ final class AgentSessionPaneController: PaneControlling {
         guard !isClosed else { return }
 
         needsInitialThreadLoad = false
+        cancelTurnGitTracking()
         let previousCWD = state.workingDirectory
         state.restore(from: persisted)
         if state.workingDirectory != previousCWD {
@@ -864,6 +995,7 @@ final class AgentSessionPaneController: PaneControlling {
         pendingModelID = nil
         pendingReasoningEffort = nil
         needsInitialThreadLoad = false
+        cancelTurnGitTracking()
         await cancelAllAndShutdownAdapter()
         guard !isClosed else { return }
         state.resetForNewThread()
@@ -874,10 +1006,64 @@ final class AgentSessionPaneController: PaneControlling {
         connect()
     }
 
+    private func cancelTurnGitTracking() {
+        for task in turnSummaryTasks.values {
+            task.cancel()
+        }
+        turnSummaryTasks.removeAll()
+        turnGitBaselines.removeAll()
+    }
+
+    private func computeTurnChangesSummaryIfNeeded(forTurnID turnID: String) {
+        guard let baseline = turnGitBaselines.removeValue(forKey: turnID) else { return }
+        turnSummaryTasks[turnID]?.cancel()
+        let currentThreadID = state.threadID
+        turnSummaryTasks[turnID] = Task { @MainActor [weak self] in
+            let summary = await AgentTurnGitTracker.computeSummary(from: baseline)
+            guard let self, !self.isClosed, !Task.isCancelled else { return }
+            self.turnSummaryTasks.removeValue(forKey: turnID)
+            guard self.state.threadID == currentThreadID, let summary, !summary.isEmpty else { return }
+            self.state.setTurnChangesSummary(summary, forTurnID: turnID)
+            self.schedulePersistCurrentThread()
+            self.onStatePersistChange?(self.id)
+        }
+    }
+
+    func openTurnDiffReview(summary: AgentTurnChangesSummary, initialFileIndex: Int = 0) {
+        guard !isClosed, !summary.isEmpty else { return }
+        closeAllPopovers()
+        let baseRoot = summary.repoRootPath ?? state.workingDirectory
+        let controller = AgentTurnDiffReviewController(
+            summary: summary,
+            initialFileIndex: initialFileIndex,
+            typography: container.typography,
+            previousFirstResponder: container.composerView.textView,
+            onOpenFile: { [weak self] fileChange in
+                guard let self else { return }
+                let fileURL = URL(fileURLWithPath: baseRoot)
+                    .appendingPathComponent(fileChange.path)
+                    .standardizedFileURL
+                let link = WorkspaceFileLink(fileURL: fileURL, line: nil, column: nil)
+                if let onOpenFileLink = self.onOpenFileLink {
+                    onOpenFileLink(self.id, link)
+                } else {
+                    NSWorkspace.shared.open(fileURL)
+                }
+            },
+            onClose: { [weak self] in
+                self?.diffReviewController = nil
+            }
+        )
+        diffReviewController = controller
+        controller.show(in: container.window)
+    }
+
     private func closeAllPopovers() {
         modelPickerPopover?.close()
         agentPickerPopover?.close()
         permissionPickerPopover?.close()
+        diffReviewController?.close(restoreFocus: false)
+        diffReviewController = nil
         dismissEmbeddedCommandPalette(restoreFocus: false)
         dismissCompletion()
     }
@@ -995,7 +1181,7 @@ final class AgentSessionPaneController: PaneControlling {
             ))
             pendingResumeSessionID = result.sessionID
             if result.didFallbackToNewSession, !state.turns.isEmpty {
-                state.markNeedsHandoff(from: state.providerID)
+                state.markNeedsHandoff(from: state.pendingHandoff?.fromProvider ?? state.providerID)
             }
             if let modelID = result.selectedModelID { pendingModelID = modelID }
             if let effort = result.selectedReasoningEffort { pendingReasoningEffort = effort }
@@ -1042,6 +1228,10 @@ final class AgentSessionPaneController: PaneControlling {
             self.onFocusRequest?(self.id)
             self.focusComposerInput(forceReactivate: true)
         }
+        container.onTypographyChange = { [weak self] _ in
+            guard let self else { return }
+            self.onStatePersistChange?(self.id)
+        }
 
         container.timelineView.onFocusRequest = { [weak self] in
             guard let self else { return }
@@ -1055,6 +1245,17 @@ final class AgentSessionPaneController: PaneControlling {
         }
         container.timelineView.onRetryConnection = { [weak self] in
             self?.connect()
+        }
+        container.timelineView.onOpenFileLink = { [weak self] link in
+            guard let self, let resolved = link.resolvedFileLink(relativeTo: self.state.workingDirectory) else { return }
+            if let onOpenFileLink = self.onOpenFileLink {
+                onOpenFileLink(self.id, resolved)
+            } else {
+                NSWorkspace.shared.open(resolved.fileURL)
+            }
+        }
+        container.timelineView.onOpenTurnReview = { [weak self] summary, fileIndex in
+            self?.openTurnDiffReview(summary: summary, initialFileIndex: fileIndex)
         }
 
         container.approvalPanelView.onFocusRequest = { [weak self] in
@@ -1136,18 +1337,18 @@ final class AgentSessionPaneController: PaneControlling {
         container.completionPanelView.onSelect = { [weak self] item in
             self?.applyCompletion(item)
         }
-        container.completionPanelView.onLayoutNeeded = { [weak self] in
-            self?.container.needsLayout = true
-        }
 
         container.composerView.textView.hasPendingApproval = { [weak self] in
-            self?.container.approvalPanelView.hasPendingApproval == true
+            self?.container.composerView.isShowingEmbeddedApproval == true
+        }
+        container.composerView.textView.onApprovalKeyEvent = { [weak self] event in
+            self?.handleApprovalKeyEvent(event) ?? false
         }
         container.composerView.textView.onApprovalMove = { [weak self] delta in
             self?.container.approvalPanelView.moveSelection(by: delta)
         }
         container.composerView.textView.onApprovalSelectNumber = { [weak self] number in
-            self?.container.approvalPanelView.selectOption(number: number) ?? false
+            self?.container.approvalPanelView.activateOption(number: number) ?? false
         }
         container.composerView.textView.onApprovalSubmit = { [weak self] in
             self?.container.approvalPanelView.submitSelected()
@@ -1176,9 +1377,16 @@ final class AgentSessionPaneController: PaneControlling {
             self?.syncViews(immediate: false)
         }
         state.onNotableTransition = { [weak self] transition in
-            guard let self else { return }
+            guard let self, !self.isClosed else { return }
             switch transition {
-            case .turnCompleted, .turnFailed:
+            case let .turnCompleted(turnID, _):
+                self.computeTurnChangesSummaryIfNeeded(forTurnID: turnID)
+                self.schedulePersistCurrentThread()
+                self.onStatePersistChange?(self.id)
+            case let .turnFailed(turnID, _):
+                if let turnID {
+                    self.computeTurnChangesSummaryIfNeeded(forTurnID: turnID)
+                }
                 self.schedulePersistCurrentThread()
                 self.onStatePersistChange?(self.id)
             case .waitingApproval:
@@ -1295,5 +1503,48 @@ final class AgentSessionPaneController: PaneControlling {
         container.composerView.update(state: state)
         container.timelineView.update(state: state, immediate: immediate)
         container.needsLayout = true
+        publishAgentStatusIfNeeded()
+    }
+
+    private func publishAgentStatusIfNeeded() {
+        guard !isClosed else { return }
+        let update = agentStatusUpdate
+        guard update != lastPublishedAgentStatus else { return }
+        lastPublishedAgentStatus = update
+        onAgentStatusChange?(id, update)
+    }
+
+    private func resolvedAgentStatus() -> (AgentSessionDisplayState, String?) {
+        if let pending = state.pendingApprovals.first {
+            let trimmed = pending.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (.waitingForUser, trimmed.isEmpty ? "Approval required" : "Approval required: \(trimmed)")
+        }
+        if let lastTurn = state.turns.last {
+            switch lastTurn.status {
+            case .waitingApproval:
+                return (.waitingForUser, "Approval required")
+            case .running:
+                let activeTool = lastTurn.items.reversed().compactMap { item -> String? in
+                    guard case let .toolCall(call) = item,
+                          call.status == .pending || call.status == .inProgress
+                    else { return nil }
+                    let trimmed = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : trimmed
+                }.first
+                return (.running, activeTool)
+            case let .failed(message):
+                return (.failed, message)
+            case .completed:
+                break
+            }
+        }
+        switch state.connectionState {
+        case let .failed(message):
+            return (.failed, message)
+        case .connecting:
+            return (.idle, "Connecting…")
+        case .idle, .ready, .closed:
+            return (.idle, lastAssistantSummary)
+        }
     }
 }

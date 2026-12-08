@@ -81,6 +81,11 @@ private final class WorkspaceFloatingPaneContainerView: NSView {
 
         return contentView
     }
+
+    override func mouseDown(with _: NSEvent) {}
+    override func rightMouseDown(with _: NSEvent) {}
+    override func otherMouseDown(with _: NSEvent) {}
+    override func scrollWheel(with _: NSEvent) {}
 }
 
 @MainActor
@@ -255,6 +260,7 @@ final class WorkspaceRootView: NSView {
     func finishFloatingPaneAnimation() {
         isFloatingPaneAnimating = false
         floatingPaneView?.frame = floatingPaneTargetFrame()
+        floatingPaneView?.layoutSubtreeIfNeeded()
     }
 
     func setFloatingPaneFrame(_ frame: NSRect) {
@@ -274,6 +280,10 @@ final class WorkspaceRootView: NSView {
                 context.duration = WorkspaceFloatingPaneConfiguration.animationDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 floatingPaneView.animator().frame = targetFrame
+            } completionHandler: { [weak floatingPaneView] in
+                Task { @MainActor in
+                    floatingPaneView?.layoutSubtreeIfNeeded()
+                }
             }
         }
     }

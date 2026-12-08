@@ -128,17 +128,72 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertTrue(showShield)
         XCTAssertTrue(showChevron)
 
-        // While turn is active, header shows present continuous of latest step
+        // While turn is active, group header shows present continuous summary of latest step
         XCTAssertEqual(
-            AgentToolCallPresentation.groupHeaderTitle(for: [cmdCall, readCall], isTurnActive: true, isExpanded: true),
+            AgentToolCallPresentation.groupHeaderTitle(
+                for: [cmdCall, readCall],
+                isTurnActive: true,
+                isExpanded: false
+            ),
             "Reading vitest.config.ts"
         )
+
+        // Multi-line command titles collapse cleanly to a single line
+        let multilineCmd = AgentToolCallSnapshot(
+            id: "c-multi",
+            title: "Run swift -e '\nimport AppKit\nprint(1)\n'",
+            kind: .execute,
+            status: .inProgress
+        )
+        let headline = AgentToolCallPresentation.presentContinuousHeadline(for: multilineCmd)
+        XCTAssertFalse(headline.contains("\n"))
+        XCTAssertFalse(headline.contains("\r"))
+        XCTAssertEqual(headline, "Running swift -e ' import AppKit print(1) '")
 
         // When turn completes and group is collapsed, header shows compact summary
         XCTAssertEqual(
             AgentToolCallPresentation.groupHeaderTitle(for: [cmdCall, readCall], isTurnActive: false, isExpanded: false),
             "Analyzed 1 file, ran 1 command"
         )
+
+        // Live summary tracks in-progress step and falls back to Working…
+        let emptyActiveTurn = AgentTurn(id: "t-empty", userText: "Hi", status: .running, items: [])
+        XCTAssertEqual(AgentToolCallPresentation.liveActivitySummary(for: emptyActiveTurn), "Working…")
+
+        let thinkingTurn = AgentTurn(
+            id: "t-think",
+            userText: "Hi",
+            status: .running,
+            items: [.thinking(id: "th-1", text: "Planning", isStreaming: true)]
+        )
+        XCTAssertEqual(AgentToolCallPresentation.liveActivitySummary(for: thinkingTurn), "Thinking…")
+
+        let toolTurn = AgentTurn(
+            id: "t-tool",
+            userText: "Hi",
+            status: .running,
+            items: [.toolCall(cmdCall), .toolCall(readCall)]
+        )
+        XCTAssertEqual(AgentToolCallPresentation.liveActivitySummary(for: toolTurn), "Reading vitest.config.ts")
+
+        let streamingReplyTurn = AgentTurn(
+            id: "t-prose",
+            userText: "Hi",
+            status: .running,
+            items: [
+                .toolCall(readCall),
+                .assistantText(id: "txt-1", text: "Here is the summary", isStreaming: true),
+            ]
+        )
+        XCTAssertEqual(AgentToolCallPresentation.liveActivitySummary(for: streamingReplyTurn), "Working…")
+
+        let doneTurn = AgentTurn(
+            id: "t-done",
+            userText: "Hi",
+            status: .completed(.endTurn),
+            items: [.toolCall(readCall)]
+        )
+        XCTAssertNil(AgentToolCallPresentation.liveActivitySummary(for: doneTurn))
     }
 
     // MARK: - Timeline Flattening & Grouping
@@ -168,47 +223,67 @@ final class AgentActivityTimelineTests: XCTestCase {
             ]
         )
 
-        let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [], collapsedGroupIDs: [])
-        let groups = rows.compactMap { row -> (String, [AgentActivityStep], Set<String>, Bool, Bool, Bool)? in
-            if case let .activityGroup(id, _, steps, approved, active, isDefaultExpanded, expanded, _, _) = row {
-                return (id, steps, approved, active, isDefaultExpanded, expanded)
+        let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
+        let hasTurnStatusRow = rows.contains {
+            if case .turnStatus = $0 { return true }
+            return false
+        }
+        XCTAssertFalse(hasTurnStatusRow, "Active turn with work items must not append a trailing Working… status row")
+
+        let headers = rows.compactMap { row -> (String, String, Bool, Bool, Int)? in
+            if case let .activityGroupHeader(id, title, isActive, isExpanded, indentLevel) = row {
+                return (id, title, isActive, isExpanded, indentLevel)
             }
             return nil
         }
 
-        XCTAssertEqual(groups.count, 2, "Only intermediate assistant text splits activity groups; thinking stays inside")
-        XCTAssertEqual(groups[0].0, "activity:turn-1:tc-1")
+        XCTAssertEqual(headers.count, 2, "Only intermediate assistant text splits activity groups; thinking stays inside")
+        XCTAssertEqual(headers[0].0, "activity:turn-1:tc-1")
+        XCTAssertEqual(headers[0].1, "Analyzed 2 files, ran 1 command")
+        XCTAssertFalse(headers[0].2, "Earlier group before prose is not active")
+        XCTAssertFalse(headers[0].3, "Earlier completed segment collapses by default")
+
+        XCTAssertEqual(headers[1].0, "activity:turn-1:tc-4")
+        XCTAssertEqual(headers[1].1, "Reading Dockerfile")
+        XCTAssertTrue(headers[1].2, "Trailing group in an active turn carries active state")
+        XCTAssertFalse(headers[1].3, "Active activity group defaults to collapsed")
+
+        // Expanding both groups flattens each step into its own virtualized `.activityStep` row
+        let expandedRows = AgentTimelineRow.flatten(
+            turns: [turn],
+            expandedRowIDs: ["activity:turn-1:tc-1", "activity:turn-1:tc-4"]
+        )
+        let firstGroupSteps = expandedRows.compactMap { row -> (String, Bool)? in
+            if case let .activityStep(_, groupID, step, isApproved, _, _, false) = row,
+               groupID == "activity:turn-1:tc-1" {
+                return (step.id, isApproved)
+            }
+            return nil
+        }
         XCTAssertEqual(
-            groups[0].1.map(\.id),
+            firstGroupSteps.map(\.0),
             ["tool:tc-1", "th-1", "tool:tc-2", "th-2", "tool:tc-3"],
             "Thinking steps and selected approval stay absorbed inside the contiguous segment"
         )
-        XCTAssertEqual(groups[0].2, ["tc-2"])
-        XCTAssertFalse(groups[0].3, "Earlier group before prose is not the trailing active group")
-        XCTAssertFalse(groups[0].4, "Earlier completed segment in an active turn collapses by default")
-        XCTAssertFalse(groups[0].5)
+        XCTAssertEqual(firstGroupSteps.filter(\.1).map(\.0), ["tool:tc-2"])
 
-        XCTAssertEqual(groups[1].0, "activity:turn-1:tc-4")
-        XCTAssertEqual(groups[1].1.map(\.id), ["tool:tc-4"])
-        XCTAssertTrue(groups[1].3, "Trailing group in an active turn carries active state")
-        XCTAssertTrue(groups[1].4, "Trailing active group expands by default")
-        XCTAssertTrue(groups[1].5)
-
-        // Collapsing the trailing active group via collapsedGroupIDs marks isExpanded = false
-        let collapsedRows = AgentTimelineRow.flatten(
-            turns: [turn],
-            expandedRowIDs: ["activity:turn-1:tc-1"],
-            collapsedGroupIDs: ["activity:turn-1:tc-4"]
-        )
-        if case let .activityGroup(_, _, _, _, _, _, isExpanded, _, _) = collapsedRows[1] {
-            XCTAssertTrue(isExpanded, "Earlier segment expands when listed in expandedRowIDs")
-        } else {
-            XCTFail("Expected first activity group at index 1")
+        let trailingSteps = expandedRows.compactMap { row -> String? in
+            if case let .activityStep(_, groupID, step, _, _, _, false) = row,
+               groupID == "activity:turn-1:tc-4" {
+                return step.id
+            }
+            return nil
         }
-        if case let .activityGroup(_, _, _, _, _, _, isExpanded, _, _) = collapsedRows[3] {
-            XCTAssertFalse(isExpanded, "Trailing active group collapses when listed in collapsedGroupIDs")
+        XCTAssertEqual(trailingSteps, ["tool:tc-4"])
+
+        // Pure empty active turn (just sent message, no items yet) shows Working… placeholder
+        let freshTurn = AgentTurn(id: "turn-fresh", userText: "Hello", status: .running, items: [])
+        let freshRows = AgentTimelineRow.flatten(turns: [freshTurn], expandedRowIDs: [])
+        XCTAssertEqual(freshRows.count, 2)
+        if case .turnStatus("status:turn-fresh", .running, nil) = freshRows[1] {
+            // expected
         } else {
-            XCTFail("Expected trailing activity group at index 3")
+            XCTFail("Expected Working… status row while awaiting first event")
         }
     }
 
@@ -253,12 +328,11 @@ final class AgentActivityTimelineTests: XCTestCase {
         guard case .turnWorkHeader("work:turn-multi", "Worked for 9m", true) = expanded[1] else {
             return XCTFail("Expected expanded turnWorkHeader")
         }
-        guard case let .activityGroup(seg1ID, seg1Override, seg1Steps, _, false, false, seg1Expanded, _, seg1Indent) = expanded[2] else {
-            return XCTFail("Expected first indented activity segment")
+        guard case let .activityGroupHeader(seg1ID, seg1Title, false, seg1Expanded, seg1Indent) = expanded[2] else {
+            return XCTFail("Expected first indented activity segment header")
         }
         XCTAssertEqual(seg1ID, "activity:turn-multi:th-1")
-        XCTAssertNil(seg1Override)
-        XCTAssertEqual(seg1Steps.map(\.id), ["th-1", "tool:tc-1", "tool:tc-2"])
+        XCTAssertEqual(seg1Title, "Analyzed 1 file, edited 1 file")
         XCTAssertFalse(seg1Expanded, "Inner segments start collapsed when outer group expands")
         XCTAssertEqual(seg1Indent, 1)
 
@@ -268,10 +342,11 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(midSource, "正在完成生产构建校验，构建完成后立即汇总结果。")
         XCTAssertEqual(midIndent, 1)
 
-        guard case let .activityGroup(_, _, seg2Steps, _, false, false, seg2Expanded, _, seg2Indent) = expanded[4] else {
-            return XCTFail("Expected second indented activity segment")
+        // Single completed step inside an expanded multi-segment turn renders directly as one `.activityStep`
+        guard case let .activityStep(_, _, seg2Step, _, seg2Expanded, seg2Indent, true) = expanded[4] else {
+            return XCTFail("Expected second indented direct activity step")
         }
-        XCTAssertEqual(seg2Steps.map(\.id), ["tool:tc-3"])
+        XCTAssertEqual(seg2Step.id, "tool:tc-3")
         XCTAssertFalse(seg2Expanded)
         XCTAssertEqual(seg2Indent, 1)
 
@@ -300,14 +375,22 @@ final class AgentActivityTimelineTests: XCTestCase {
 
         let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
         XCTAssertEqual(rows.count, 3, "Single-segment completed turn avoids redundant outer turnWorkHeader")
-        guard case let .activityGroup(groupID, titleOverride, steps, _, false, false, isExpanded, _, indentLevel) = rows[1] else {
-            return XCTFail("Expected single merged activityGroup")
+        guard case let .activityGroupHeader(groupID, title, false, isExpanded, indentLevel) = rows[1] else {
+            return XCTFail("Expected single merged activityGroupHeader")
         }
         XCTAssertEqual(groupID, "activity:turn-single:th-1")
-        XCTAssertEqual(titleOverride, "Worked for 42s")
-        XCTAssertEqual(steps.map(\.id), ["th-1", "tool:tc-1"])
+        XCTAssertEqual(title, "Worked for 42s")
         XCTAssertFalse(isExpanded)
         XCTAssertEqual(indentLevel, 0)
+
+        let expandedSingle = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [groupID])
+        let stepIDs = expandedSingle.compactMap { row -> String? in
+            if case let .activityStep(_, gID, step, _, _, _, false) = row, gID == groupID {
+                return step.id
+            }
+            return nil
+        }
+        XCTAssertEqual(stepIDs, ["th-1", "tool:tc-1"])
     }
 
     func testPureSingleThinkingTurnStaysLightweightThinkingRow() {
@@ -355,59 +438,89 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(decodedTimed, timed)
     }
 
-    // MARK: - Activity Group Cell Capped Viewport & Collapse Metrics
+    // MARK: - Virtualized Activity Rows, Sticky Header & Live Jump Pill
 
     @MainActor
-    func testActivityGroupCellCapsHeightForLongListsAndCollapsesCleanly() {
-        let steps: [AgentActivityStep] = [
-            .thinking(id: "th-0", text: "Scanning files first.", isStreaming: false, durationSeconds: 14),
-        ] + (1...20).map { i in
-            .toolCall(AgentToolCallSnapshot(
-                id: "tc-\(i)",
-                title: "Read file\(i).ts",
-                kind: .read,
-                status: .completed,
-                locations: ["/repo/src/file\(i).ts:1-\(i * 10)"]
+    func testVirtualizedActivityGroupStickyHeaderAndLiveJumpToBottomPill() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        hostWindow.contentView = host
+
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        state.beginUserTurn(turnID: "t-long", text: "Audit the whole codebase")
+        for i in 1...30 {
+            state.apply(.toolCallStarted(
+                turnID: "t-long",
+                call: AgentToolCallSnapshot(
+                    id: "tc-\(i)",
+                    title: "Read file\(i).swift",
+                    kind: .read,
+                    status: i == 30 ? .inProgress : .completed,
+                    locations: ["/repo/Sources/file\(i).swift:1-40"]
+                )
             ))
         }
 
-        let expandedH = AgentActivityGroupCellView.requiredHeight(
-            steps: steps,
-            isTurnActive: true,
-            isGroupExpanded: true,
-            expandedStepIDs: [],
-            width: 680,
-            typography: .default
-        )
-        let collapsedH = AgentActivityGroupCellView.requiredHeight(
-            steps: steps,
-            isTurnActive: true,
-            isGroupExpanded: false,
-            expandedStepIDs: [],
-            width: 680,
-            typography: .default
-        )
+        host.composerView.update(state: state)
+        host.timelineView.update(state: state, immediate: true)
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
 
-        XCTAssertLessThan(collapsedH, 40)
-        XCTAssertGreaterThan(expandedH, collapsedH + 200)
-        XCTAssertLessThanOrEqual(
-            expandedH,
-            AgentActivityGroupCellView.maxViewportHeight(for: .default) + 44,
-            "Expanded height must stay bounded by the rolling viewport cap"
+        // Default collapsed: 2 rows (userMessage + activityGroupHeader), no sticky header
+        let scrollView = try XCTUnwrap(
+            host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView
         )
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+        XCTAssertEqual(tableView.numberOfRows, 2)
+        XCTAssertFalse(host.timelineView.isStickyActivityHeaderVisible)
 
-        let cell = AgentActivityGroupCellView(frame: NSRect(x: 0, y: 0, width: 680, height: expandedH))
-        cell.configure(
-            groupID: "activity:t1:th-0",
-            steps: steps,
-            approvedToolCallIDs: [],
-            isTurnActive: true,
-            isGroupExpanded: true,
-            expandedStepIDs: [],
-            typography: .default
-        )
-        cell.layoutSubtreeIfNeeded()
-        XCTAssertEqual(cell.bounds.height, expandedH)
+        // Expand the activity group: all 30 steps become virtualized NSTableView rows
+        let groupID = "activity:t-long:tc-1"
+        host.timelineView.setRowExpanded(true, rowID: groupID)
+        host.timelineView.layoutSubtreeIfNeeded()
+        tableView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(tableView.numberOfRows, 32, "1 user row + 1 header row + 30 virtualized step rows")
+
+        // When scrolled to bottom inside the 30-step expanded group, header row is off-screen above
+        // so the sticky activity header locks below topDockInset with live summary
+        host.timelineView.scrollToBottom(animated: false)
+        XCTAssertTrue(host.timelineView.isStickyActivityHeaderVisible)
+        XCTAssertTrue(host.timelineView.stickyActivityHeaderUsesFrostedGlass)
+        XCTAssertEqual(host.timelineView.stickyActivityHeaderGroupID, groupID)
+        XCTAssertTrue(host.timelineView.stickyActivityHeaderTitle.hasPrefix("Reading file30.swift"))
+        XCTAssertEqual(host.timelineView.stickyActivityHeaderFrame.minY, host.timelineView.topDockInset, accuracy: 0.5)
+        XCTAssertFalse(host.timelineView.isJumpToBottomVisible)
+
+        // Scrolling back to the very top hides sticky header and shows live summary on jump-to-bottom pill
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: -host.timelineView.topDockInset))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertFalse(host.timelineView.isStickyActivityHeaderVisible)
+        XCTAssertTrue(host.timelineView.isJumpToBottomVisible)
+        XCTAssertEqual(host.timelineView.jumpToBottomTitle, "↓ Reading file30.swift")
+        XCTAssertTrue(host.timelineView.isJumpToBottomShimmerActive)
+
+        // Completing the turn switches jump-to-bottom pill back to static "↓ Latest"
+        state.apply(.toolCallUpdated(
+            turnID: "t-long",
+            callID: "tc-30",
+            title: nil,
+            kind: nil,
+            status: .completed,
+            locations: nil,
+            rawInput: nil,
+            outputText: nil,
+            diffs: nil
+        ))
+        state.apply(.turnCompleted(turnID: "t-long", stopReason: .endTurn, usage: nil))
+        host.timelineView.update(state: state, immediate: true)
+        XCTAssertEqual(host.timelineView.jumpToBottomTitle, "↓ Latest")
+        XCTAssertFalse(host.timelineView.isJumpToBottomShimmerActive)
     }
 
     // MARK: - User Message Image Thumbnails & Lightbox Preview
@@ -625,7 +738,8 @@ final class AgentActivityTimelineTests: XCTestCase {
         let centerCardPoint = NSPoint(x: host.bounds.midX, y: host.composerView.frame.midY)
         XCTAssertNotNil(host.composerView.hitTest(centerCardPoint))
 
-        // Docking an approval card above composer expands the bottom scroll inset accordingly
+        // Docking an approval card inside Composer's darker outer layer expands Composer and bottom scroll inset
+        let composerHeightBeforeApproval = host.composerView.frame.height
         let approval = AgentApprovalRequest(
             id: "req-glass",
             toolCallID: "tc-glass",
@@ -639,15 +753,18 @@ final class AgentActivityTimelineTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(host.timelineView.frame, expectedContent)
+        XCTAssertTrue(host.approvalPanelView.superview === host.composerView.outerCardAnchorView)
+        XCTAssertFalse(host.approvalPanelView.isHidden)
         XCTAssertGreaterThan(host.approvalPanelView.frame.height, 0)
-        XCTAssertEqual(host.approvalPanelView.frame.maxY, host.composerView.frame.minY)
+        XCTAssertLessThanOrEqual(host.approvalPanelView.frame.maxY, host.composerView.completionAnchorView.frame.minY)
+        XCTAssertGreaterThan(host.composerView.frame.height, composerHeightBeforeApproval)
         XCTAssertEqual(
             host.timelineView.bottomDockInset,
-            ceil(host.composerView.frame.height + host.approvalPanelView.frame.height)
+            ceil(host.composerView.frame.height)
         )
         XCTAssertEqual(
             host.timelineView.bottomContentInset,
-            ceil(host.composerView.frame.height + host.approvalPanelView.frame.height) + host.timelineView.bottomScrollPadding
+            ceil(host.composerView.frame.height) + host.timelineView.bottomScrollPadding
         )
     }
 
@@ -921,37 +1038,450 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertFalse(thinkingCell.isShimmerAnimating)
 
         // 3. Activity group summary header
-        let readCall = AgentToolCallSnapshot(
-            id: "sh-1",
-            title: "Read vitest.config.ts",
-            kind: .read,
-            status: .completed,
-            locations: ["/repo/vitest.config.ts:1-8"]
-        )
-        let groupCell = AgentActivityGroupCellView(frame: NSRect(x: 0, y: 0, width: 640, height: 80))
-        root.addSubview(groupCell)
-        groupCell.configure(
-            groupID: "activity:t1:sh-1",
-            steps: [.toolCall(readCall)],
-            approvedToolCallIDs: [],
-            isTurnActive: true,
-            isGroupExpanded: true,
-            expandedStepIDs: [],
+        let groupHeaderCell = AgentActivityGroupHeaderCellView(frame: NSRect(x: 0, y: 0, width: 640, height: 30))
+        root.addSubview(groupHeaderCell)
+        groupHeaderCell.configure(
+            title: "Reading vitest.config.ts",
+            isActive: true,
+            isExpanded: false,
             typography: .default
         )
-        groupCell.layoutSubtreeIfNeeded()
-        XCTAssertTrue(groupCell.isHeaderShimmerActive)
+        groupHeaderCell.layoutSubtreeIfNeeded()
+        XCTAssertTrue(groupHeaderCell.isHeaderShimmerActive)
 
-        groupCell.configure(
-            groupID: "activity:t1:sh-1",
-            steps: [.toolCall(readCall)],
-            approvedToolCallIDs: [],
-            isTurnActive: false,
-            isGroupExpanded: false,
-            expandedStepIDs: [],
+        groupHeaderCell.configure(
+            title: "Analyzed 1 file",
+            isActive: false,
+            isExpanded: false,
             typography: .default
         )
-        XCTAssertFalse(groupCell.isHeaderShimmerActive)
-        XCTAssertFalse(groupCell.isHeaderShimmerAnimating)
+        XCTAssertFalse(groupHeaderCell.isHeaderShimmerActive)
+        XCTAssertFalse(groupHeaderCell.isHeaderShimmerAnimating)
+    }
+
+    @MainActor
+    func testDisclosureChevronsUseCenteredRotatedIconAttachments() {
+        let font = NSFont.systemFont(ofSize: AgentPaneTypography.default.toolHeaderFontSize, weight: .regular)
+        let color = NSColor.white.withAlphaComponent(0.42)
+
+        let collapsed = AgentFileIconRenderer.disclosureChevronAttributedString(
+            isExpanded: false,
+            font: font,
+            color: color
+        )
+        let expanded = AgentFileIconRenderer.disclosureChevronAttributedString(
+            isExpanded: true,
+            font: font,
+            color: color
+        )
+
+        func extractAttachment(_ attributed: NSAttributedString) -> NSTextAttachment? {
+            var found: NSTextAttachment?
+            attributed.enumerateAttribute(.attachment, in: NSRange(location: 0, length: attributed.length)) { value, _, stop in
+                if let attachment = value as? NSTextAttachment {
+                    found = attachment
+                    stop.pointee = true
+                }
+            }
+            return found
+        }
+
+        let collapsedAttachment = try? XCTUnwrap(extractAttachment(collapsed))
+        let expandedAttachment = try? XCTUnwrap(extractAttachment(expanded))
+        XCTAssertNotNil(collapsedAttachment?.image)
+        XCTAssertNotNil(expandedAttachment?.image)
+        XCTAssertEqual(collapsedAttachment?.bounds, expandedAttachment?.bounds)
+        XCTAssertEqual(collapsedAttachment?.image?.size, expandedAttachment?.image?.size)
+
+        if let bounds = collapsedAttachment?.bounds {
+            XCTAssertEqual(bounds.width, bounds.height, accuracy: 0.01)
+            let centerY = bounds.origin.y + bounds.height * 0.5
+            let targetCenterY = (font.xHeight + font.capHeight) * 0.25
+            XCTAssertEqual(centerY, targetCenterY, accuracy: 0.5)
+        }
+
+        let thinkingCell = AgentThinkingCellView(frame: NSRect(x: 0, y: 0, width: 640, height: 28))
+        thinkingCell.configure(text: "Let me check", isStreaming: false, durationSeconds: 3, isExpanded: false)
+        let collapsedButton = thinkingCell.subviews.compactMap { $0 as? NSButton }.first
+        XCTAssertNotNil(collapsedButton)
+        if let attributed = collapsedButton?.attributedTitle {
+            XCTAssertFalse(attributed.string.contains("›"))
+            XCTAssertFalse(attributed.string.contains("⌄"))
+            XCTAssertNotNil(extractAttachment(attributed))
+        }
+
+        thinkingCell.configure(text: "Let me check", isStreaming: false, durationSeconds: 3, isExpanded: true)
+        if let attributed = collapsedButton?.attributedTitle {
+            XCTAssertFalse(attributed.string.contains("›"))
+            XCTAssertFalse(attributed.string.contains("⌄"))
+            XCTAssertNotNil(extractAttachment(attributed))
+        }
+    }
+
+    @MainActor
+    func testZoomedNativeAgentRelayoutsTimelineRowsAndChromeAcrossFloatingAndDockedSwitch() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
+        hostWindow.contentView = container
+
+        let controller = AgentSessionPaneController(
+            providerID: .codex,
+            workingDirectory: "/tmp/very-long-workspace-directory-name-for-header-overlap-test",
+            adapterFactory: { _ in nil }
+        )
+        let host = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        host.frame = NSRect(x: 0, y: 0, width: 1080, height: 700)
+        container.addSubview(host)
+
+        let longUserPrompt = String(
+            repeating: "Please verify that floating and docked layout switches recalculate wrapped line heights cleanly. ",
+            count: 4
+        )
+        let longAssistantReply = String(
+            repeating: "When the pane font is zoomed up and the pane switches between a wide floating panel and a narrower docked split, every timeline row must recalculate its height so text never overlaps adjacent rows. ",
+            count: 5
+        )
+        controller.state.beginUserTurn(turnID: "turn-relayout", text: longUserPrompt)
+        controller.state.apply(.textDelta(turnID: "turn-relayout", itemID: "reply-relayout", delta: longAssistantReply))
+        controller.state.apply(.turnCompleted(turnID: "turn-relayout", stopReason: .endTurn, usage: nil))
+        host.timelineView.update(state: controller.state, immediate: true)
+
+        // Start in wide floating mode and zoom font up to 22pt
+        controller.updatePresentation(isFocused: true, isFloating: true)
+        host.applyTypography(AgentPaneTypography(baseFontSize: 22))
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(
+            host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView
+        )
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+        XCTAssertGreaterThanOrEqual(tableView.numberOfRows, 2)
+
+        let floatingUserHeight = tableView.rect(ofRow: 0).height
+        let floatingReplyHeight = tableView.rect(ofRow: 1).height
+
+        // Switch from wide floating (1080pt) to narrower docked split (420pt)
+        host.frame = NSRect(x: 0, y: 0, width: 420, height: 640)
+        controller.updatePresentation(isFocused: true, isFloating: false)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let dockedUserRect = tableView.rect(ofRow: 0)
+        let dockedReplyRect = tableView.rect(ofRow: 1)
+
+        XCTAssertGreaterThan(
+            dockedUserRect.height,
+            floatingUserHeight + 20,
+            "User message row must grow when switching from wide floating to narrow docked at zoomed font"
+        )
+        XCTAssertGreaterThan(
+            dockedReplyRect.height,
+            floatingReplyHeight + 40,
+            "Assistant markdown row must grow when switching from wide floating to narrow docked at zoomed font"
+        )
+        XCTAssertLessThanOrEqual(
+            dockedUserRect.maxY,
+            dockedReplyRect.minY + 0.5,
+            "Adjacent timeline rows must never overlap after switching from floating to docked"
+        )
+
+        // Verify visible cell internal bubble fits inside its row height
+        if let userCell = tableView.view(atColumn: 0, row: 0, makeIfNecessary: false) as? AgentUserMessageCellView,
+           let bubble = userCell.subviews.first(where: { !$0.isHidden && $0.layer?.cornerRadius == 16 }) {
+            XCTAssertLessThanOrEqual(
+                bubble.frame.maxY,
+                userCell.bounds.height + 1,
+                "User message bubble must fit inside its recalculated row height"
+            )
+        }
+
+        // Verify header badge and title do not overlap even at narrow docked width with zoomed font
+        host.frame = NSRect(x: 0, y: 0, width: 260, height: 500)
+        controller.fitToSize()
+        hostWindow.layoutIfNeeded()
+
+        let headerBadge = host.headerView.agentPickerAnchorView
+        if let titleField = host.headerView.subviews.compactMap({ $0 as? NSTextField }).first, !titleField.isHidden {
+            XCTAssertLessThanOrEqual(
+                titleField.frame.maxX,
+                headerBadge.frame.minX,
+                "Header title must not overlap provider badge at narrow width with enlarged font"
+            )
+        }
+
+        // Switch back to wide floating (1080pt) and verify row heights shrink cleanly again
+        host.frame = NSRect(x: 0, y: 0, width: 1080, height: 700)
+        controller.updatePresentation(isFocused: true, isFloating: true)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let restoredFloatingUserHeight = tableView.rect(ofRow: 0).height
+        let restoredFloatingReplyHeight = tableView.rect(ofRow: 1).height
+        XCTAssertEqual(restoredFloatingUserHeight, floatingUserHeight, accuracy: 1.0)
+        XCTAssertEqual(restoredFloatingReplyHeight, floatingReplyHeight, accuracy: 1.0)
+    }
+
+    func testAgentTurnGitTrackerComputesNetDiffWithoutTouchingRealIndex() async throws {
+        let fm = FileManager.default
+        let nonGitDir = fm.temporaryDirectory.appendingPathComponent("santty-nongit-\(UUID().uuidString)")
+        try fm.createDirectory(at: nonGitDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: nonGitDir) }
+
+        let nonGitBaseline = await AgentTurnGitTracker.captureBaseline(workingDirectory: nonGitDir.path)
+        XCTAssertNil(nonGitBaseline, "Non-Git directory must return nil baseline")
+
+        let repoDir = fm.temporaryDirectory.appendingPathComponent("santty-git-turn-\(UUID().uuidString)")
+        try fm.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: repoDir) }
+
+        func runGit(_ args: [String]) throws -> String {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", repoDir.path] + args
+            var env = ProcessInfo.processInfo.environment
+            env["GIT_AUTHOR_NAME"] = "Test"
+            env["GIT_AUTHOR_EMAIL"] = "test@example.com"
+            env["GIT_COMMITTER_NAME"] = "Test"
+            env["GIT_COMMITTER_EMAIL"] = "test@example.com"
+            process.environment = env
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
+            return String(decoding: data, as: UTF8.self)
+        }
+
+        _ = try runGit(["init"])
+        try "line 1\nline 2\nline 3\n".write(to: repoDir.appendingPathComponent("existing.swift"), atomically: true, encoding: .utf8)
+        try "to delete\n".write(to: repoDir.appendingPathComponent("obsolete.txt"), atomically: true, encoding: .utf8)
+        try "unchanged\n".write(to: repoDir.appendingPathComponent("roundtrip.txt"), atomically: true, encoding: .utf8)
+        _ = try runGit(["add", "."])
+        _ = try runGit(["commit", "-m", "initial"])
+
+        // Pre-stage a user change before the turn starts; shadow index must NOT alter real staging.
+        try "user staged\n".write(to: repoDir.appendingPathComponent("staged.txt"), atomically: true, encoding: .utf8)
+        _ = try runGit(["add", "staged.txt"])
+        let stagedBefore = try runGit(["diff", "--cached", "--name-only"])
+        XCTAssertEqual(stagedBefore.trimmingCharacters(in: .whitespacesAndNewlines), "staged.txt")
+
+        let capturedBaseline = await AgentTurnGitTracker.captureBaseline(workingDirectory: repoDir.path)
+        let baseline = try XCTUnwrap(capturedBaseline)
+
+        // No changes yet -> nil summary
+        let emptySummary = await AgentTurnGitTracker.computeSummary(from: baseline)
+        XCTAssertNil(emptySummary)
+
+        // Simulate agent turn edits: modify, add untracked, delete, binary add, and round-trip revert
+        try "line 1\nline 2 edited\nline 3\nline 4\n".write(to: repoDir.appendingPathComponent("existing.swift"), atomically: true, encoding: .utf8)
+        let subDir = repoDir.appendingPathComponent("Sources")
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try "struct NewFeature {}\n".write(to: subDir.appendingPathComponent("Feature.swift"), atomically: true, encoding: .utf8)
+        try fm.removeItem(at: repoDir.appendingPathComponent("obsolete.txt"))
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02]).write(to: repoDir.appendingPathComponent("icon.bin"))
+
+        // Modify then revert roundtrip.txt within the same turn -> net zero diff
+        try "temporary edit\n".write(to: repoDir.appendingPathComponent("roundtrip.txt"), atomically: true, encoding: .utf8)
+        try "unchanged\n".write(to: repoDir.appendingPathComponent("roundtrip.txt"), atomically: true, encoding: .utf8)
+
+        let computedSummary = await AgentTurnGitTracker.computeSummary(from: baseline)
+        let summary = try XCTUnwrap(computedSummary)
+        XCTAssertEqual(summary.fileCount, 4)
+
+        let byPath = Dictionary(uniqueKeysWithValues: summary.files.map { ($0.path, $0) })
+        XCTAssertNil(byPath["roundtrip.txt"], "Reverted file must not appear in net turn summary")
+        XCTAssertNil(byPath["staged.txt"], "Pre-existing staged file must not appear in turn summary")
+
+        let modified = try XCTUnwrap(byPath["existing.swift"])
+        XCTAssertEqual(modified.kind, .modified)
+        XCTAssertEqual(modified.addedLines, 2)
+        XCTAssertEqual(modified.removedLines, 1)
+        XCTAssertFalse(modified.isBinary)
+        XCTAssertTrue(modified.unifiedPatch?.contains("+line 2 edited") == true)
+
+        let added = try XCTUnwrap(byPath["Sources/Feature.swift"])
+        XCTAssertEqual(added.kind, .added)
+        XCTAssertEqual(added.addedLines, 1)
+        XCTAssertEqual(added.removedLines, 0)
+        XCTAssertTrue(added.unifiedPatch?.contains("+struct NewFeature {}") == true)
+
+        let deleted = try XCTUnwrap(byPath["obsolete.txt"])
+        XCTAssertEqual(deleted.kind, .deleted)
+        XCTAssertEqual(deleted.addedLines, 0)
+        XCTAssertEqual(deleted.removedLines, 1)
+
+        let binary = try XCTUnwrap(byPath["icon.bin"])
+        XCTAssertEqual(binary.kind, .added)
+        XCTAssertTrue(binary.isBinary)
+        XCTAssertNil(binary.unifiedPatch)
+
+        XCTAssertEqual(summary.totalAddedLines, 3)
+        XCTAssertEqual(summary.totalRemovedLines, 2)
+
+        // Confirm real Git staging area was never polluted by shadow snapshots
+        let stagedAfter = try runGit(["diff", "--cached", "--name-only"])
+        XCTAssertEqual(stagedAfter, stagedBefore)
+    }
+
+    @MainActor
+    func testTurnChangesSummaryRendersLastPersistsAndOpensMultiFileDiffReviewPanel() throws {
+        let summary = AgentTurnChangesSummary(
+            files: [
+                AgentTurnFileChange(
+                    path: "Santty/Sources/Alpha.swift",
+                    kind: .modified,
+                    addedLines: 3,
+                    removedLines: 1,
+                    unifiedPatch: """
+                    diff --git a/Santty/Sources/Alpha.swift b/Santty/Sources/Alpha.swift
+                    --- a/Santty/Sources/Alpha.swift
+                    +++ b/Santty/Sources/Alpha.swift
+                    @@ -1,3 +1,5 @@
+                     let a = 1
+                    -let b = 2
+                    +let b = 20
+                    +let c = 30
+                    +let d = 40
+                     let z = 9
+                    """
+                ),
+                AgentTurnFileChange(
+                    path: "Santty/Sources/Beta.swift",
+                    kind: .added,
+                    addedLines: 2,
+                    removedLines: 0,
+                    unifiedPatch: """
+                    diff --git a/Santty/Sources/Beta.swift b/Santty/Sources/Beta.swift
+                    new file mode 100644
+                    --- /dev/null
+                    +++ b/Santty/Sources/Beta.swift
+                    @@ -0,0 +1,2 @@
+                    +struct Beta {}
+                    +let beta = Beta()
+                    """
+                ),
+                AgentTurnFileChange(
+                    path: "Santty/Resources/logo.png",
+                    kind: .modified,
+                    addedLines: 0,
+                    removedLines: 0,
+                    isBinary: true,
+                    unifiedPatch: nil
+                ),
+                AgentTurnFileChange(path: "Santty/Sources/C.swift", kind: .modified, addedLines: 1, removedLines: 0),
+                AgentTurnFileChange(path: "Santty/Sources/D.swift", kind: .modified, addedLines: 1, removedLines: 0),
+                AgentTurnFileChange(path: "Santty/Sources/E.swift", kind: .deleted, addedLines: 0, removedLines: 5),
+            ],
+            repoRootPath: "/tmp/repo"
+        )
+
+        // Running turn hides summary card until completion; completed turn places it strictly last.
+        let runningTurn = AgentTurn(
+            id: "turn-summary",
+            userText: "Update files",
+            status: .running,
+            items: [
+                .toolCall(AgentToolCallSnapshot(id: "tc-1", title: "Edit Alpha.swift", kind: .edit, status: .completed)),
+                .assistantText(id: "reply-1", text: "Done updating.", isStreaming: false),
+            ],
+            usage: AgentTokenUsage(inputTokens: 100, outputTokens: 50, cachedTokens: nil, costUSD: nil),
+            changesSummary: summary
+        )
+        let runningRows = AgentTimelineRow.flatten(turns: [runningTurn], expandedRowIDs: [])
+        XCTAssertFalse(runningRows.contains {
+            if case .turnChangesSummary = $0 { return true }
+            return false
+        })
+
+        var completedTurn = runningTurn
+        completedTurn.status = AgentTurnStatus.completed(.endTurn)
+        completedTurn.finishedAt = Date()
+        let completedRows = AgentTimelineRow.flatten(turns: [completedTurn], expandedRowIDs: [])
+        guard case let .turnChangesSummary(_, turnID, rowSummary) = completedRows.last else {
+            return XCTFail("Expected turnChangesSummary to be the very last row of the completed turn")
+        }
+        XCTAssertEqual(turnID, "turn-summary")
+        XCTAssertEqual(rowSummary, summary)
+
+        // Verify persistence round-trip preserves changesSummary
+        let persistedTurn = PersistedAgentTurn(from: completedTurn)
+        let encoded = try JSONEncoder().encode(persistedTurn)
+        let decoded = try JSONDecoder().decode(PersistedAgentTurn.self, from: encoded)
+        let restored = decoded.toDomain(defaultProviderID: .codex)
+        XCTAssertEqual(restored.changesSummary, summary)
+
+        // Verify summary cell renders header, max visible rows + overflow indicator, and opens Review panel
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let controller = AgentSessionPaneController(
+            providerID: .codex,
+            workingDirectory: "/tmp/repo",
+            adapterFactory: { _ in nil }
+        )
+        let host = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+        hostWindow.contentView = host
+
+        controller.state.beginUserTurn(turnID: "turn-ui", text: "Edit multiple files")
+        controller.state.apply(.textDelta(turnID: "turn-ui", itemID: "a-1", delta: "All edits complete."))
+        controller.state.apply(.turnCompleted(turnID: "turn-ui", stopReason: .endTurn, usage: nil))
+        controller.state.setTurnChangesSummary(summary, forTurnID: "turn-ui")
+        host.timelineView.update(state: controller.state, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView)
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+        let lastRowIndex = tableView.numberOfRows - 1
+        XCTAssertGreaterThanOrEqual(lastRowIndex, 2)
+        let summaryCell = try XCTUnwrap(
+            tableView.view(atColumn: 0, row: lastRowIndex, makeIfNecessary: true) as? AgentTurnChangesSummaryCellView
+        )
+        XCTAssertEqual(summaryCell.displayedHeaderTitle, "6 files changed")
+        XCTAssertEqual(summaryCell.visibleFileRowCount, AgentTurnChangesSummaryCellView.maxVisibleFileRows)
+        XCTAssertTrue(summaryCell.isOverflowButtonVisible)
+
+        // Trigger Review panel jumped straight to file index 1 (Beta.swift)
+        summaryCell.triggerReview(fileIndex: 1)
+        let review = try XCTUnwrap(controller.activeDiffReviewController)
+        XCTAssertTrue(review.isShown)
+        XCTAssertEqual(review.selectedFileIndex, 1)
+        XCTAssertTrue(review.contentView.isDiffViewerVisible)
+        XCTAssertFalse(review.contentView.isEmptyPlaceholderVisible)
+
+        // Step to binary file (index 2) -> shows placeholder cleanly
+        review.stepSelection(by: 1)
+        XCTAssertEqual(review.selectedFileIndex, 2)
+        XCTAssertFalse(review.contentView.isDiffViewerVisible)
+        XCTAssertTrue(review.contentView.isEmptyPlaceholderVisible)
+
+        // Step back to modified file (index 0) -> shows diff viewer
+        review.selectFile(at: 0)
+        XCTAssertEqual(review.selectedFileIndex, 0)
+        XCTAssertTrue(review.contentView.isDiffViewerVisible)
+
+        // Zoom works inside Review panel
+        let beforeFontSize = review.contentView.currentTypography.baseFontSize
+        review.zoom(by: 2)
+        XCTAssertEqual(review.contentView.currentTypography.baseFontSize, beforeFontSize + 2)
+        review.zoom(by: nil)
+        XCTAssertEqual(review.contentView.currentTypography.baseFontSize, AgentPaneTypography.defaultBaseFontSize)
+
+        // Closing panel cleans up controller state
+        review.close(restoreFocus: true)
+        XCTAssertFalse(review.isShown)
+        XCTAssertNil(controller.activeDiffReviewController)
     }
 }

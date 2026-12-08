@@ -2,6 +2,186 @@ import AppKit
 import Foundation
 import Markdown
 
+extension NSAttributedString.Key {
+    /// Marks a Markdown file-link Chip (`MarkdownFileLink`) so `SelectableDisplayTextView`
+    /// renders it without underline, draws a rounded Chip background on hover, shows a
+    /// pointing-hand cursor, and opens the target file on click.
+    static let santtyFileLink = NSAttributedString.Key("santty.markdown.fileLink")
+}
+
+/// Shared vertical and horizontal metrics so Markdown file-link Chips keep their icon,
+/// text, and hover pill optically centered without colliding with adjacent punctuation.
+enum MarkdownFileLinkChipMetrics {
+    static let leadingPadding: CGFloat = 4.0
+    static let trailingPadding: CGFloat = 5.5
+    static let borderClearance: CGFloat = 0.5
+
+    static func iconSize(for fontSize: CGFloat) -> CGFloat {
+        max(12, ceil(fontSize * 1.0))
+    }
+
+    static func topAboveBaseline(for font: NSFont) -> CGFloat {
+        font.capHeight + max(2.6, font.pointSize * 0.22)
+    }
+
+    static func bottomBelowBaseline(for font: NSFont) -> CGFloat {
+        abs(font.descender) + max(1.0, font.pointSize * 0.08)
+    }
+
+    static func iconBaselineOffset(for font: NSFont, iconSize: CGFloat) -> CGFloat {
+        let chipMidAboveBaseline = (topAboveBaseline(for: font) - bottomBelowBaseline(for: font)) * 0.5
+        return ((chipMidAboveBaseline - iconSize * 0.5) * 2).rounded() / 2
+    }
+}
+
+/// Parsed file-link target attached to inline Markdown file Chips.
+struct MarkdownFileLink: Sendable, Equatable, Hashable {
+    let destination: String
+    let filePath: String
+    let isAbsolutePath: Bool
+    let fragment: String?
+    let iconKind: AgentFileIconKind
+
+    private static let nonFileSchemes: Set<String> = [
+        "http", "https", "mailto", "tel", "sms", "facetime", "ftp", "ftps",
+        "ssh", "data", "javascript", "about", "urn", "conversation", "santty",
+    ]
+
+    private static let webTLDs: Set<String> = [
+        "com", "org", "net", "edu", "gov", "io", "co", "app", "dev", "ai",
+        "xyz", "me", "tv", "uk", "cn", "jp", "de", "fr", "ca", "au",
+    ]
+
+    static func parse(destination: String?) -> MarkdownFileLink? {
+        guard let rawDestination = destination?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawDestination.isEmpty,
+              !rawDestination.hasPrefix("#") else {
+            return nil
+        }
+
+        // Handle explicit scheme:// URLs first.
+        if let schemeRange = rawDestination.range(of: "://") {
+            let scheme = rawDestination[..<schemeRange.lowerBound].lowercased()
+            guard scheme == "file" else { return nil }
+            guard let url = URL(string: rawDestination), url.isFileURL else { return nil }
+            let rawPath = url.path
+            guard !rawPath.isEmpty else { return nil }
+            let isDir = rawDestination.components(separatedBy: "#").first?.hasSuffix("/") == true
+            let strippedPath = stripLineColumnSuffix(rawPath)
+            let iconInput = isDir && !strippedPath.hasSuffix("/") ? strippedPath + "/" : strippedPath
+            return MarkdownFileLink(
+                destination: rawDestination,
+                filePath: strippedPath,
+                isAbsolutePath: true,
+                fragment: url.fragment,
+                iconKind: AgentFileIconKind.resolve(for: iconInput)
+            )
+        }
+
+        // Reject protocol-relative web URLs (//example.com/...).
+        if rawDestination.hasPrefix("//") {
+            return nil
+        }
+
+        // Reject non-file URI schemes without "://" (e.g. mailto:, tel:, data:, javascript:).
+        if let colon = rawDestination.firstIndex(of: ":") {
+            let prefix = String(rawDestination[..<colon])
+            let suffix = String(rawDestination[rawDestination.index(after: colon)...])
+            if nonFileSchemes.contains(prefix.lowercased()) {
+                return nil
+            }
+            // If prefix looks like a pure URI scheme (letters/digits/+/- without dot or slash)
+            // and suffix is NOT a line number like ":42" or ":42:10", treat as non-file URI.
+            let isPureScheme = !prefix.isEmpty
+                && prefix.first?.isLetter == true
+                && prefix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-") }
+            if isPureScheme, !isLineSuffix(suffix) {
+                return nil
+            }
+        }
+
+        // Split off #fragment (e.g. #L10-L20).
+        let pathPart: String
+        let fragment: String?
+        if let hashIndex = rawDestination.firstIndex(of: "#") {
+            pathPart = String(rawDestination[..<hashIndex])
+            let frag = String(rawDestination[rawDestination.index(after: hashIndex)...])
+            fragment = frag.isEmpty ? nil : frag
+        } else {
+            pathPart = rawDestination
+            fragment = nil
+        }
+
+        let decodedPath = pathPart.removingPercentEncoding ?? pathPart
+        let strippedPath = stripLineColumnSuffix(decodedPath)
+        guard !strippedPath.isEmpty else { return nil }
+
+        let isAbsolute = strippedPath.hasPrefix("/") || strippedPath.hasPrefix("~/")
+        let isExplicitRelative = strippedPath.hasPrefix("./") || strippedPath.hasPrefix("../")
+        let iconKind = AgentFileIconKind.resolve(for: strippedPath)
+
+        if !isAbsolute && !isExplicitRelative && !strippedPath.contains("/") {
+            if iconKind == .generic {
+                let ext = (strippedPath as NSString).pathExtension.lowercased()
+                guard !ext.isEmpty, !webTLDs.contains(ext) else { return nil }
+            }
+        }
+
+        return MarkdownFileLink(
+            destination: rawDestination,
+            filePath: strippedPath,
+            isAbsolutePath: isAbsolute,
+            fragment: fragment,
+            iconKind: iconKind
+        )
+    }
+
+    func resolvedFileURL(relativeTo workingDirectory: String?) -> URL? {
+        if isAbsolutePath {
+            let expanded = (filePath as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+        guard let workingDirectory, !workingDirectory.isEmpty else { return nil }
+        return URL(fileURLWithPath: workingDirectory, isDirectory: true)
+            .appendingPathComponent(filePath)
+            .standardizedFileURL
+    }
+
+    func resolvedFileLink(relativeTo workingDirectory: String?) -> WorkspaceFileLink? {
+        guard let url = resolvedFileURL(relativeTo: workingDirectory) else { return nil }
+        let location = WorkspaceFileLink.parseLocation(fromDestination: destination, fragment: fragment)
+        return WorkspaceFileLink(fileURL: url, line: location.line, column: location.column)
+    }
+
+    private static func isLineSuffix(_ suffix: String) -> Bool {
+        let base = suffix.split(separator: "#", maxSplits: 1).first.map(String.init) ?? suffix
+        guard !base.isEmpty else { return false }
+        let parts = base.split(separator: ":")
+        guard !parts.isEmpty, parts.count <= 2 else { return false }
+        return parts.allSatisfy { part in
+            let segments = part.split(separator: "-")
+            return !segments.isEmpty && segments.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+        }
+    }
+
+    private static func stripLineColumnSuffix(_ path: String) -> String {
+        // Strip trailing :line or :line:col or :line-line suffixes.
+        var current = path
+        while let colon = current.lastIndex(of: ":") {
+            let tail = String(current[current.index(after: colon)...])
+            let rangeParts = tail.split(separator: "-")
+            let isNumeric = !tail.isEmpty
+                && !rangeParts.isEmpty
+                && rangeParts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+            guard isNumeric else { break }
+            let prefix = String(current[..<colon])
+            guard !prefix.isEmpty else { break }
+            current = prefix
+        }
+        return current
+    }
+}
+
 /// Rendered GFM table backed by TextKit 1 `NSTextTable` / `NSTextTableBlock`,
 /// pre-measured for exact `AgentMarkdownTableCellView` card sizing and horizontal scrolling.
 struct RenderedMarkdownTable {
@@ -168,10 +348,19 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     private var monoFont: NSFont { NSFont.monospacedSystemFont(ofSize: max(7, activeFontSize - 1), weight: .regular) }
     private var scale: CGFloat { baseFontSize / 13.0 }
 
-    private func bodyParagraphStyle(spacingAfter: CGFloat = 6, indent: CGFloat = 0) -> NSParagraphStyle {
+    private var bodyLineSpacing: CGFloat {
+        max(3, (5.5 * scale).rounded())
+    }
+
+    private func bodyParagraphStyle(
+        spacingBefore: CGFloat = 0,
+        spacingAfter: CGFloat = 12,
+        indent: CGFloat = 0
+    ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = max(2, (4 * scale).rounded())
-        style.paragraphSpacing = max(3, (spacingAfter * scale).rounded())
+        style.lineSpacing = bodyLineSpacing
+        style.paragraphSpacingBefore = spacingBefore > 0 ? max(2, (spacingBefore * scale).rounded()) : 0
+        style.paragraphSpacing = spacingAfter > 0 ? max(4, (spacingAfter * scale).rounded()) : 0
         style.headIndent = indent
         style.firstLineHeadIndent = indent
         return style
@@ -198,7 +387,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         for child in paragraph.children {
             output.append(visit(child))
         }
-        output.addAttribute(.paragraphStyle, value: bodyParagraphStyle(spacingAfter: 6), range: NSRange(location: 0, length: output.length))
+        output.addAttribute(.paragraphStyle, value: bodyParagraphStyle(spacingAfter: 12), range: NSRange(location: 0, length: output.length))
         output.append(NSAttributedString(string: "\n"))
         return output
     }
@@ -217,9 +406,9 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
             output.append(visit(child))
         }
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = max(2, (3 * scale).rounded())
-        style.paragraphSpacingBefore = max(3, (6 * scale).rounded())
-        style.paragraphSpacing = max(3, (5 * scale).rounded())
+        style.lineSpacing = max(3, (4 * scale).rounded())
+        style.paragraphSpacingBefore = max(6, (12 * scale).rounded())
+        style.paragraphSpacing = max(4, (8 * scale).rounded())
         let full = NSRange(location: 0, length: output.length)
         output.addAttributes([
             .font: font,
@@ -272,6 +461,9 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     mutating func visitLink(_ link: Link) -> NSMutableAttributedString {
+        if let fileLink = MarkdownFileLink.parse(destination: link.destination) {
+            return renderFileLinkChip(link: link, fileLink: fileLink)
+        }
         let output = defaultVisit(link)
         let full = NSRange(location: 0, length: output.length)
         output.addAttribute(.foregroundColor, value: linkColor, range: full)
@@ -282,20 +474,80 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         return output
     }
 
+    private func renderFileLinkChip(link: Link, fileLink: MarkdownFileLink) -> NSMutableAttributedString {
+        let chipFont = NSFont.systemFont(ofSize: activeFontSize, weight: .medium)
+        let chipAttrs: [NSAttributedString.Key: Any] = [
+            .font: chipFont,
+            .foregroundColor: primaryTextColor,
+            .santtyFileLink: fileLink,
+        ]
+
+        let iconSize = MarkdownFileLinkChipMetrics.iconSize(for: activeFontSize)
+        let leadingPad = MarkdownFileLinkChipMetrics.leadingPadding
+        let trailingPad = MarkdownFileLinkChipMetrics.trailingPadding
+        let iconImage = MainActor.assumeIsolated {
+            let rawIcon = AgentFileIconRenderer.image(for: fileLink.iconKind, pointSize: iconSize)
+            let padded = NSImage(size: NSSize(width: leadingPad + iconSize, height: iconSize), flipped: false) { _ in
+                rawIcon.draw(in: NSRect(x: leadingPad, y: 0, width: iconSize, height: iconSize))
+                return true
+            }
+            padded.isTemplate = false
+            return padded
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = iconImage
+        let yOffset = MarkdownFileLinkChipMetrics.iconBaselineOffset(for: chipFont, iconSize: iconSize)
+        attachment.bounds = NSRect(x: 0, y: yOffset, width: leadingPad + iconSize, height: iconSize)
+
+        let output = NSMutableAttributedString(attachment: attachment)
+        output.addAttributes(chipAttrs, range: NSRange(location: 0, length: output.length))
+
+        let extractedLabel = extractPlainText(from: link).trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayLabel = extractedLabel.isEmpty
+            ? (fileLink.filePath as NSString).lastPathComponent
+            : extractedLabel
+
+        output.append(NSAttributedString(string: "\u{00A0}" + displayLabel, attributes: chipAttrs))
+        if output.length > 0 {
+            output.addAttribute(.kern, value: trailingPad, range: NSRange(location: output.length - 1, length: 1))
+        }
+        return output
+    }
+
+    private func extractPlainText(from markup: any Markup) -> String {
+        if let text = markup as? Text {
+            return text.string
+        }
+        if let inlineCode = markup as? InlineCode {
+            return inlineCode.code
+        }
+        var result = ""
+        for child in markup.children {
+            result.append(extractPlainText(from: child))
+        }
+        return result
+    }
+
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> NSMutableAttributedString {
         let output = defaultVisit(blockQuote)
         let full = NSRange(location: 0, length: output.length)
         output.addAttribute(.foregroundColor, value: secondaryTextColor, range: full)
-        output.addAttribute(.paragraphStyle, value: bodyParagraphStyle(spacingAfter: 6, indent: 14), range: full)
+        shiftParagraphIndent(in: output, by: max(10, (14 * scale).rounded()))
         return output
     }
 
     mutating func visitUnorderedList(_ unorderedList: UnorderedList) -> NSMutableAttributedString {
         listDepth += 1
         defer { listDepth -= 1 }
+        let bullet: String
+        switch listDepth {
+        case 1: bullet = "•"
+        case 2: bullet = "◦"
+        default: bullet = "▪"
+        }
         let output = NSMutableAttributedString()
-        for item in unorderedList.listItems {
-            output.append(renderListItem(item, marker: "•"))
+        for (offset, item) in unorderedList.listItems.enumerated() {
+            output.append(renderListItem(item, marker: bullet, isFirstInList: offset == 0))
         }
         return output
     }
@@ -306,7 +558,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         let output = NSMutableAttributedString()
         for (offset, item) in orderedList.listItems.enumerated() {
             let number = Int(orderedList.startIndex) + offset
-            output.append(renderListItem(item, marker: "\(number)."))
+            output.append(renderListItem(item, marker: "\(number).", isFirstInList: offset == 0))
         }
         return output
     }
@@ -315,7 +567,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         NSMutableAttributedString(string: "──────────\n", attributes: [
             .font: monoFont,
             .foregroundColor: scheme.thematicBreak,
-            .paragraphStyle: bodyParagraphStyle(spacingAfter: 6),
+            .paragraphStyle: bodyParagraphStyle(spacingBefore: 4, spacingAfter: 10),
         ])
     }
 
@@ -631,28 +883,140 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         }
     }
 
-    private mutating func renderListItem(_ item: ListItem, marker: String) -> NSMutableAttributedString {
-        let indent = CGFloat(max(0, listDepth - 1)) * 16
-        let prefix: String
+    private mutating func renderListItem(_ item: ListItem, marker: String, isFirstInList: Bool) -> NSMutableAttributedString {
+        let baseIndent = max(2, (4 * scale).rounded())
+        let indentStep = max(16, (20 * scale).rounded())
+        let markerIndent = baseIndent + CGFloat(max(0, listDepth - 1)) * indentStep
+
+        let markerToken: String
         if let checkbox = item.checkbox {
-            prefix = checkbox == .checked ? "☑ " : "☐ "
+            markerToken = checkbox == .checked ? "☑" : "☐"
         } else {
-            prefix = "\(marker) "
+            markerToken = marker
         }
-        let result = NSMutableAttributedString(string: prefix, attributes: [
-            .font: NSFont.systemFont(ofSize: baseFontSize, weight: .medium),
+        let markerFont = NSFont.systemFont(ofSize: activeFontSize, weight: .medium)
+        let markerWidth = (markerToken as NSString).size(withAttributes: [.font: markerFont]).width
+        let minColumnWidth = max(14, (markerToken.hasSuffix(".") ? 20 : 16) * scale).rounded()
+        let markerColumnWidth = max(minColumnWidth, ceil(markerWidth + max(5, (7 * scale).rounded())))
+        let contentIndent = markerIndent + markerColumnWidth
+
+        let children = Array(item.children)
+        let hasNestedList = children.contains { $0 is UnorderedList || $0 is OrderedList }
+        let spacingBeforeTopLevel: CGFloat = (listDepth == 1 && !isFirstInList) ? max(5, (6 * scale).rounded()) : 0
+        let firstParaSpacingAfter: CGFloat = hasNestedList
+            ? max(4, (5 * scale).rounded())
+            : (listDepth == 1 ? max(6, (8 * scale).rounded()) : max(4, (6 * scale).rounded()))
+        let followParaSpacingAfter: CGFloat = listDepth == 1 ? max(6, (8 * scale).rounded()) : max(4, (6 * scale).rounded())
+
+        func makeMarkerParagraphStyle(spacingBefore: CGFloat, spacingAfter: CGFloat) -> NSParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = bodyLineSpacing
+            style.paragraphSpacingBefore = spacingBefore
+            style.paragraphSpacing = spacingAfter
+            style.firstLineHeadIndent = markerIndent
+            style.headIndent = contentIndent
+            style.tabStops = [NSTextTab(textAlignment: .left, location: contentIndent)]
+            return style
+        }
+
+        func makeContinuationParagraphStyle(spacingAfter: CGFloat) -> NSParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = bodyLineSpacing
+            style.paragraphSpacing = spacingAfter
+            style.firstLineHeadIndent = contentIndent
+            style.headIndent = contentIndent
+            return style
+        }
+
+        let prefixAttributed = NSAttributedString(string: "\(markerToken)\t", attributes: [
+            .font: markerFont,
             .foregroundColor: secondaryTextColor,
         ])
-        for child in item.children {
-            result.append(visit(child))
+
+        let result = NSMutableAttributedString()
+        var emittedMarker = false
+
+        for (childIdx, child) in children.enumerated() {
+            if let paragraph = child as? Paragraph {
+                let paraText = NSMutableAttributedString()
+                if !emittedMarker {
+                    paraText.append(prefixAttributed)
+                    emittedMarker = true
+                }
+                for inlineChild in paragraph.children {
+                    paraText.append(visit(inlineChild))
+                }
+                let isFirstParagraph = childIdx == 0
+                let style = isFirstParagraph
+                    ? makeMarkerParagraphStyle(spacingBefore: spacingBeforeTopLevel, spacingAfter: firstParaSpacingAfter)
+                    : makeContinuationParagraphStyle(spacingAfter: followParaSpacingAfter)
+                paraText.append(NSAttributedString(string: "\n", attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: primaryTextColor,
+                ]))
+                paraText.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: paraText.length))
+                result.append(paraText)
+            } else if child is UnorderedList || child is OrderedList {
+                if !emittedMarker {
+                    let markerOnly = NSMutableAttributedString(attributedString: prefixAttributed)
+                    markerOnly.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+                    markerOnly.addAttribute(
+                        .paragraphStyle,
+                        value: makeMarkerParagraphStyle(spacingBefore: spacingBeforeTopLevel, spacingAfter: firstParaSpacingAfter),
+                        range: NSRange(location: 0, length: markerOnly.length)
+                    )
+                    result.append(markerOnly)
+                    emittedMarker = true
+                }
+                // Preserve nested list's own deeper indentation without overwriting its paragraph styles.
+                result.append(visit(child))
+            } else {
+                if !emittedMarker {
+                    let markerOnly = NSMutableAttributedString(attributedString: prefixAttributed)
+                    markerOnly.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+                    markerOnly.addAttribute(
+                        .paragraphStyle,
+                        value: makeMarkerParagraphStyle(spacingBefore: spacingBeforeTopLevel, spacingAfter: firstParaSpacingAfter),
+                        range: NSRange(location: 0, length: markerOnly.length)
+                    )
+                    result.append(markerOnly)
+                    emittedMarker = true
+                }
+                let nestedBlock = visit(child)
+                shiftParagraphIndent(in: nestedBlock, by: contentIndent)
+                result.append(nestedBlock)
+            }
         }
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = max(2, (3 * scale).rounded())
-        style.paragraphSpacing = max(2, (4 * scale).rounded())
-        style.firstLineHeadIndent = indent
-        style.headIndent = indent + max(10, (14 * scale).rounded())
-        result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: result.length))
+
+        if !emittedMarker {
+            let markerOnly = NSMutableAttributedString(attributedString: prefixAttributed)
+            markerOnly.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+            markerOnly.addAttribute(
+                .paragraphStyle,
+                value: makeMarkerParagraphStyle(spacingBefore: spacingBeforeTopLevel, spacingAfter: firstParaSpacingAfter),
+                range: NSRange(location: 0, length: markerOnly.length)
+            )
+            result.append(markerOnly)
+        }
+
         return result
+    }
+
+    private func shiftParagraphIndent(in attributed: NSMutableAttributedString, by delta: CGFloat) {
+        guard delta > 0, attributed.length > 0 else { return }
+        let full = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttribute(.paragraphStyle, in: full, options: []) { value, range, _ in
+            let mutable = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+                ?? (bodyParagraphStyle(spacingAfter: 10).mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle())
+            mutable.firstLineHeadIndent += delta
+            mutable.headIndent += delta
+            if !mutable.tabStops.isEmpty {
+                mutable.tabStops = mutable.tabStops.map {
+                    NSTextTab(textAlignment: $0.alignment, location: $0.location + delta, options: $0.options)
+                }
+            }
+            attributed.addAttribute(.paragraphStyle, value: mutable, range: range)
+        }
     }
 
     private func applyTrait(_ trait: NSFontTraitMask, to attributed: NSMutableAttributedString) {

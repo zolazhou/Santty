@@ -385,4 +385,96 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         XCTAssertTrue(composer.attachments.isEmpty)
         XCTAssertEqual(composer.preferredHeight(forWidth: 640), baseHeight)
     }
+
+    @MainActor
+    func testSessionHostPaneAcceptsFileDropAnywhereAndHighlightsComposer() throws {
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 720, height: 520))
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(host.registeredDraggedTypes.contains(.fileURL))
+        XCTAssertFalse(host.composerView.isDropHighlighted)
+
+        // Decorative NSImageViews inside the pane should not register dragged types and steal file drops.
+        func collectImageViews(in view: NSView) -> [NSImageView] {
+            var result: [NSImageView] = []
+            if let imageView = view as? NSImageView { result.append(imageView) }
+            for sub in view.subviews { result.append(contentsOf: collectImageViews(in: sub)) }
+            return result
+        }
+        let imageViews = collectImageViews(in: host)
+        XCTAssertFalse(imageViews.isEmpty)
+        for imageView in imageViews {
+            XCTAssertTrue(
+                imageView.registeredDraggedTypes.isEmpty,
+                "Decorative NSImageView should unregister dragged types so pane-wide file drop is uninterrupted"
+            )
+        }
+
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-pane-drop-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let fileURL = root.appendingPathComponent("Notes.md")
+        try Data("# Notes\n".utf8).write(to: fileURL)
+
+        let filePasteboard = NSPasteboard(name: NSPasteboard.Name("santty-pane-drop-file-\(UUID().uuidString)"))
+        filePasteboard.clearContents()
+        filePasteboard.writeObjects([fileURL as NSURL])
+
+        let textPasteboard = NSPasteboard(name: NSPasteboard.Name("santty-pane-drop-text-\(UUID().uuidString)"))
+        textPasteboard.clearContents()
+        textPasteboard.setString("plain text", forType: .string)
+
+        final class MockPaneDraggingInfo: NSObject, NSDraggingInfo {
+            let pasteboard: NSPasteboard
+            init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard }
+            var draggingDestinationWindow: NSWindow? { nil }
+            var draggingSourceOperationMask: NSDragOperation { .copy }
+            var draggingLocation: NSPoint { .zero }
+            var draggedImageLocation: NSPoint { .zero }
+            var draggedImage: NSImage? { nil }
+            var draggingPasteboard: NSPasteboard { pasteboard }
+            var draggingSource: Any? { nil }
+            var draggingSequenceNumber: Int { 0 }
+            func slideDraggedImage(to screenPoint: NSPoint) {}
+            var draggingFormation: NSDraggingFormation { get { .default } set {} }
+            var animatesToDestination: Bool { get { false } set {} }
+            var numberOfValidItemsForDrop: Int { get { 1 } set {} }
+            func enumerateDraggingItems(
+                options enumOpts: NSDraggingItemEnumerationOptions,
+                for view: NSView?,
+                classes classArray: [AnyClass],
+                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+            ) {}
+            var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+            func resetSpringLoading() {}
+        }
+
+        let textDrag = MockPaneDraggingInfo(pasteboard: textPasteboard)
+        XCTAssertEqual(host.draggingEntered(textDrag), [])
+        XCTAssertFalse(host.composerView.isDropHighlighted)
+
+        let fileDrag = MockPaneDraggingInfo(pasteboard: filePasteboard)
+        XCTAssertEqual(host.draggingEntered(fileDrag), .copy)
+        XCTAssertTrue(host.composerView.isDropHighlighted)
+        XCTAssertEqual(host.composerView.outerCardAnchorView.layer?.borderWidth, 1)
+        XCTAssertEqual(host.composerView.completionAnchorView.layer?.borderWidth, 1.5)
+
+        host.draggingExited(fileDrag)
+        XCTAssertFalse(host.composerView.isDropHighlighted)
+        XCTAssertEqual(host.composerView.completionAnchorView.layer?.borderWidth, 1)
+
+        var focusRequested = false
+        host.composerView.onFocusRequest = { focusRequested = true }
+
+        XCTAssertEqual(host.draggingUpdated(fileDrag), .copy)
+        XCTAssertTrue(host.composerView.isDropHighlighted)
+        XCTAssertTrue(host.prepareForDragOperation(fileDrag))
+        XCTAssertTrue(host.performDragOperation(fileDrag))
+        XCTAssertFalse(host.composerView.isDropHighlighted)
+        XCTAssertTrue(focusRequested)
+        XCTAssertEqual(host.composerView.attachments.map(\.url), [fileURL.standardizedFileURL])
+    }
 }

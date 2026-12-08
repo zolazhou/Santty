@@ -140,6 +140,7 @@ enum AgentComposerCommandsPalettePage {
     static func makePage(
         providerName: String,
         isBusy: Bool,
+        supportsPermissionModes: Bool = true,
         availableCommands: [AgentSlashCommand],
         makeSessionsPage: @escaping @MainActor () -> CommandPalettePage,
         onOpenAgentPicker: @escaping @MainActor () -> Void,
@@ -185,7 +186,7 @@ enum AgentComposerCommandsPalettePage {
                 id: "composer.mode",
                 title: "mode",
                 shortcut: "⇧⌘L",
-                isEnabled: true,
+                isEnabled: supportsPermissionModes,
                 kind: .command,
                 subtitle: "Change tool and command approval permissions.",
                 symbol: "lock",

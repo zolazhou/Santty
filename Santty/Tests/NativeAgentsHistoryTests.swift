@@ -424,12 +424,14 @@ final class NativeAgentsHistoryTests: XCTestCase {
             ]
         ))
 
+        let sampleThreadID = UUID()
         let wire = AgentContextHandoffBuilder.buildWirePrompt(
             priorTurns: turns,
             fromProvider: .antigravity,
             toProvider: .codex,
             newUserMessage: "Continue from here",
-            maxCharacters: 3_000
+            threadID: sampleThreadID,
+            maxTokens: 700
         )
 
         XCTAssertTrue(wire.contains("<prior_conversation_handoff>"))
@@ -440,8 +442,129 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(wire.contains("LATEST_CONTEXT_QUESTION"))
         XCTAssertTrue(wire.contains("LATEST_ASSISTANT_ANSWER"))
         XCTAssertTrue(wire.contains("omitted for context budget"))
+        XCTAssertTrue(wire.contains("santty thread read \(sampleThreadID.uuidString) --start-turn 2 --end-turn"))
         XCTAssertFalse(wire.contains("SECRET_INTERNAL_CHAIN_OF_THOUGHT"))
         XCTAssertTrue(wire.hasSuffix("Continue from here"))
+    }
+
+    func testContextHandoffBuilderTokenEstimationHandlesCJKAndConfigurableCap() {
+        let ascii = String(repeating: "a", count: 350)
+        let cjk = String(repeating: "中", count: 350)
+        XCTAssertEqual(AgentContextHandoffBuilder.estimateTokens(""), 0)
+        XCTAssertEqual(AgentContextHandoffBuilder.estimateTokens(ascii), 100)
+        XCTAssertEqual(AgentContextHandoffBuilder.estimateTokens(cjk), 350)
+        XCTAssertGreaterThan(
+            AgentContextHandoffBuilder.estimateTokens(cjk),
+            AgentContextHandoffBuilder.estimateTokens(ascii) * 3
+        )
+
+        XCTAssertEqual(
+            AgentContextHandoffBuilder.configuredMaxTokens(environment: [:]),
+            AgentContextHandoffBuilder.defaultMaxTokens
+        )
+        XCTAssertEqual(
+            AgentContextHandoffBuilder.configuredMaxTokens(environment: [AgentContextHandoffBuilder.tokenCapEnvironmentKey: "200"]),
+            AgentContextHandoffBuilder.minimumConfigurableTokens
+        )
+        XCTAssertEqual(
+            AgentContextHandoffBuilder.configuredMaxTokens(environment: [AgentContextHandoffBuilder.tokenCapEnvironmentKey: "999999"]),
+            AgentContextHandoffBuilder.maximumConfigurableTokens
+        )
+        XCTAssertEqual(
+            AgentContextHandoffBuilder.configuredMaxTokens(environment: [AgentContextHandoffBuilder.tokenCapEnvironmentKey: "24000"]),
+            24_000
+        )
+
+        // Verify CJK history respects token budget while never truncating the new user prompt.
+        let turns = (1...8).map { idx in
+            AgentTurn(
+                id: "cjk-\(idx)",
+                providerID: .antigravity,
+                userText: "第\(idx)轮请求：" + String(repeating: "测试上下文预算", count: 25),
+                status: .completed(.endTurn),
+                items: [
+                    .assistantText(id: "a-\(idx)", text: "第\(idx)轮回复：" + String(repeating: "详细说明内容", count: 25), isStreaming: false),
+                ]
+            )
+        }
+        let longNewPrompt = "新问题必须完整保留：" + String(repeating: "关键指令", count: 120)
+        let wire = AgentContextHandoffBuilder.buildWirePrompt(
+            priorTurns: turns,
+            fromProvider: .antigravity,
+            toProvider: .codex,
+            newUserMessage: longNewPrompt,
+            maxTokens: 600
+        )
+        XCTAssertTrue(wire.contains("第1轮请求："))
+        XCTAssertTrue(wire.contains("omitted for context budget"))
+        XCTAssertTrue(wire.hasSuffix(longNewPrompt), "New user prompt must never be truncated")
+    }
+
+    func testContextHandoffBuilderPreservesToolOnlyImageOnlyAndInterruptedTurns() {
+        let turns = [
+            AgentTurn(
+                id: "img-tool-turn",
+                providerID: .codex,
+                userText: "",
+                userImages: ["/tmp/screenshots/crash.png"],
+                status: .completed(.cancelled),
+                items: [
+                    .toolCall(AgentToolCallSnapshot(
+                        id: "tc-1",
+                        title: "Patch Parser.swift",
+                        kind: .edit,
+                        status: .completed,
+                        diffs: [AgentFileDiff(path: "Sources/Parser.swift", oldText: "old", newText: "new")]
+                    )),
+                ]
+            ),
+            AgentTurn(
+                id: "failed-turn",
+                providerID: .codex,
+                userText: "Run swift test",
+                status: .failed("Transport reset"),
+                items: []
+            ),
+        ]
+
+        let wire = AgentContextHandoffBuilder.buildWirePrompt(
+            priorTurns: turns,
+            fromProvider: .codex,
+            toProvider: .antigravity,
+            newUserMessage: "Pick up from the interrupted edit",
+            threadID: UUID()
+        )
+
+        XCTAssertTrue(wire.contains("### Turn 1 (Codex) [interrupted]"))
+        XCTAssertTrue(wire.contains("crash.png"))
+        XCTAssertTrue(wire.contains("Sources/Parser.swift"))
+        XCTAssertTrue(wire.contains("### Turn 2 (Codex) [failed: Transport reset]"))
+        XCTAssertTrue(wire.contains("Run swift test"))
+        XCTAssertTrue(wire.contains("santty thread read "))
+        XCTAssertTrue(wire.hasSuffix("Pick up from the interrupted edit"))
+    }
+
+    func testLocalCLIContextEnvironmentHelper() {
+        let disabled = LoginShellEnvironment.applyingLocalCLIContext(
+            to: ["PATH": "/usr/bin"],
+            cliEnabled: false,
+            socketPath: "/tmp/santty-test/1.sock"
+        )
+        XCTAssertNil(disabled["SANTTY_CONTROL_SOCKET"])
+
+        let enabled = LoginShellEnvironment.applyingLocalCLIContext(
+            to: ["PATH": "/usr/bin"],
+            cliEnabled: true,
+            socketPath: "/tmp/santty-test/1.sock"
+        )
+        XCTAssertEqual(enabled["SANTTY_CONTROL_SOCKET"], "/tmp/santty-test/1.sock")
+
+        let preserved = LoginShellEnvironment.applyingLocalCLIContext(
+            to: ["SANTTY_CONTROL_SOCKET": "/tmp/custom.sock"],
+            cliEnabled: true,
+            socketPath: "/tmp/santty-test/1.sock"
+        )
+        XCTAssertEqual(preserved["SANTTY_CONTROL_SOCKET"], "/tmp/custom.sock")
     }
 
     // MARK: - End-to-End Cross-Agent Switch & Handoff
@@ -518,13 +641,143 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertEqual(codexPrompts2.count, 2)
         XCTAssertEqual(codexPrompts2[1].text, "Follow-up in Codex")
 
-        // Switching back to Antigravity after Codex added turns cannot reuse stale agy-1.
+        // Switching back to Antigravity after Codex added turns resumes `agy-1` with a delta handoff.
+        let initialTurnID = controller.state.turns[0].id
         await controller.switchProviderAsync(to: .antigravity)
         XCTAssertEqual(controller.providerID, .antigravity)
+        XCTAssertEqual(
+            controller.state.pendingHandoff,
+            .delta(fromProvider: .codex, sinceTurnID: initialTurnID)
+        )
         XCTAssertEqual(controller.state.pendingHandoffFrom, .codex)
         let agy2Starts = await agyAdapter2.startedRequests
         XCTAssertEqual(agy2Starts.count, 1)
-        XCTAssertNil(agy2Starts[0].resumeSessionID, "Stale provider binding must not be resumed directly")
+        XCTAssertEqual(agy2Starts[0].resumeSessionID, "agy-1", "Returning to a prior provider should resume its native session for delta handoff")
+        XCTAssertTrue(agy2Starts[0].suppressHistoryReplay)
+
+        // First prompt back to Antigravity sends ONLY Codex's incremental turns (delta), not turn 1.
+        controller.sendUserMessage("Back in Antigravity")
+        try await waitUntil {
+            controller.state.turns.count == 4 && !controller.state.isBusy
+        }
+        XCTAssertNil(controller.state.pendingHandoff, "Delta handoff flag must clear after successful turn")
+        let agy2Prompts1 = await agyAdapter2.sentPrompts
+        XCTAssertEqual(agy2Prompts1.count, 1)
+        XCTAssertTrue(agy2Prompts1[0].text.contains("<prior_conversation_handoff>"))
+        XCTAssertTrue(agy2Prompts1[0].text.contains("resuming your existing"))
+        XCTAssertTrue(agy2Prompts1[0].text.contains("Continue in Codex"))
+        XCTAssertTrue(agy2Prompts1[0].text.contains("Follow-up in Codex"))
+        XCTAssertFalse(agy2Prompts1[0].text.contains("Initial Antigravity question"), "Delta handoff must omit turns already seen by agy-1")
+        XCTAssertTrue(agy2Prompts1[0].text.hasSuffix("Back in Antigravity"))
+
+        // Second prompt to Antigravity must NOT repeat the delta handoff preamble.
+        controller.sendUserMessage("Second turn back in Antigravity")
+        try await waitUntil {
+            controller.state.turns.count == 5 && !controller.state.isBusy
+        }
+        let agy2Prompts2 = await agyAdapter2.sentPrompts
+        XCTAssertEqual(agy2Prompts2.count, 2)
+        XCTAssertEqual(agy2Prompts2[1].text, "Second turn back in Antigravity")
+
+        try await closeController(controller)
+    }
+
+    @MainActor
+    func testDeltaHandoffUpgradesToFullWhenNativeResumeFails() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("StoreDeltaFallback", isDirectory: true))
+        let agyAdapter1 = HistoryMockAdapter(providerID: .antigravity, sessionID: "agy-1")
+        let codexAdapter = HistoryMockAdapter(providerID: .codex, sessionID: "codex-1")
+        let agyAdapter2 = HistoryMockAdapter(
+            providerID: .antigravity,
+            sessionID: "agy-fresh",
+            simulateFallbackToNewSession: true
+        )
+        var agyFactoryCalls = 0
+
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            adapterFactory: { provider in
+                switch provider {
+                case .antigravity:
+                    agyFactoryCalls += 1
+                    return agyFactoryCalls == 1 ? agyAdapter1 : agyAdapter2
+                case .codex:
+                    return codexAdapter
+                default:
+                    return nil
+                }
+            }
+        )
+
+        controller.startIfNeeded()
+        controller.sendUserMessage("Original Antigravity goal")
+        try await waitUntil { controller.state.turns.count == 1 && !controller.state.isBusy }
+
+        await controller.switchProviderAsync(to: .codex)
+        controller.sendUserMessage("Codex review pass")
+        try await waitUntil { controller.state.turns.count == 2 && !controller.state.isBusy }
+
+        // Return to Antigravity whose old session expired: delta must upgrade to full handoff.
+        await controller.switchProviderAsync(to: .antigravity)
+        let agy2Starts = await agyAdapter2.startedRequests
+        XCTAssertEqual(agy2Starts.count, 1)
+        XCTAssertEqual(agy2Starts[0].resumeSessionID, "agy-1")
+        XCTAssertEqual(controller.state.pendingHandoff, .full(fromProvider: .codex))
+
+        controller.sendUserMessage("Continue after expiry")
+        try await waitUntil { controller.state.turns.count == 3 && !controller.state.isBusy }
+        let prompts = await agyAdapter2.sentPrompts
+        XCTAssertEqual(prompts.count, 1)
+        XCTAssertTrue(prompts[0].text.contains("Original Antigravity goal"))
+        XCTAssertTrue(prompts[0].text.contains("Codex review pass"))
+        XCTAssertTrue(prompts[0].text.hasSuffix("Continue after expiry"))
+
+        try await closeController(controller)
+    }
+
+    @MainActor
+    func testSwitchingBackWithoutNewTurnsResumesWithoutHandoff() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("StoreNoopBounce", isDirectory: true))
+        let agyAdapter1 = HistoryMockAdapter(providerID: .antigravity, sessionID: "agy-1")
+        let codexAdapter = HistoryMockAdapter(providerID: .codex, sessionID: "codex-1")
+        let agyAdapter2 = HistoryMockAdapter(providerID: .antigravity, sessionID: "agy-1")
+        var agyFactoryCalls = 0
+
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            adapterFactory: { provider in
+                switch provider {
+                case .antigravity:
+                    agyFactoryCalls += 1
+                    return agyFactoryCalls == 1 ? agyAdapter1 : agyAdapter2
+                case .codex:
+                    return codexAdapter
+                default:
+                    return nil
+                }
+            }
+        )
+
+        controller.startIfNeeded()
+        controller.sendUserMessage("Turn one in Antigravity")
+        try await waitUntil { controller.state.turns.count == 1 && !controller.state.isBusy }
+
+        // Switch to Codex without sending any prompt, then switch straight back to Antigravity.
+        await controller.switchProviderAsync(to: .codex)
+        await controller.switchProviderAsync(to: .antigravity)
+
+        XCTAssertNil(controller.state.pendingHandoff, "No new turns occurred, so native resume needs no handoff")
+        let starts = await agyAdapter2.startedRequests
+        XCTAssertEqual(starts.first?.resumeSessionID, "agy-1")
+
+        controller.sendUserMessage("Still in Antigravity")
+        try await waitUntil { controller.state.turns.count == 2 && !controller.state.isBusy }
+        let prompts = await agyAdapter2.sentPrompts
+        XCTAssertEqual(prompts.last?.text, "Still in Antigravity")
 
         try await closeController(controller)
     }
@@ -1248,11 +1501,80 @@ final class NativeAgentsHistoryTests: XCTestCase {
                 )
             }
 
+            // Blank margins outside Timeline text and Composer card must still hit inside the floating
+            // Agent pane (never passing through to underlying panes) and never drag the window.
+            let marginPoints: [(String, NSPoint)] = [
+                ("leftOfComposer", NSPoint(x: 8, y: composer.frame.midY)),
+                ("rightOfComposer", NSPoint(x: hostView.bounds.width - 8, y: composer.frame.midY)),
+                ("leftOfTimeline", NSPoint(x: 8, y: hostView.bounds.midY)),
+                ("rightOfTimeline", NSPoint(x: hostView.bounds.width - 8, y: hostView.bounds.midY)),
+                ("bottomGapBelowComposer", NSPoint(x: hostView.bounds.midX, y: hostView.bounds.height - 4)),
+            ]
+            for (name, ptInHost) in marginPoints {
+                let ptInParent = hostView.convert(ptInHost, to: parent)
+                let hit = try XCTUnwrap(rootView.hitTest(ptInParent), "Expected hit for \(name) (overlayOnly=\(overlayOnly))")
+                XCTAssertTrue(
+                    hit === hostView || hit.isDescendant(of: hostView),
+                    "Expected \(name) (overlayOnly=\(overlayOnly)) to stay inside floating AgentSessionHostView, got \(type(of: hit))"
+                )
+                XCTAssertFalse(
+                    hit.mouseDownCanMoveWindow,
+                    "Expected \(name) hit view \(type(of: hit)) not to allow window background dragging"
+                )
+            }
+
             rootView.removeFloatingPaneView()
             rootView.removeFromSuperview()
         }
 
         try await closeController(controller)
+    }
+
+    @MainActor
+    func testWindowLeftMouseDownMonitorRespectsFloatingPaneZOrderOverSidebarAndTiledAgentPane() throws {
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
+        workspace.view.frame = root.bounds
+        workspace.view.autoresizingMask = [.width, .height]
+        root.addSubview(workspace.view)
+        window.contentView = root
+        workspace.view.layoutSubtreeIfNeeded()
+
+        // Show sidebar + create two Agent panes in the main tab and float the second one on top.
+        workspace.toggleSidebar(nil)
+        workspace.newAgentSessionPane(nil)
+        let tiledAgentID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.newAgentSessionPane(nil)
+        let floatingAgentID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        XCTAssertNotEqual(tiledAgentID, floatingAgentID)
+
+        workspace.debugToggleFloatingPane()
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.debugActiveFloatingPaneState?.paneID, floatingAgentID)
+
+        let floatingAgent = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let floatingHost = try XCTUnwrap(floatingAgent.hostView as? AgentSessionHostView)
+
+        // Clicking the left/right blank margins of the floating Agent pane (even where it overlaps
+        // the sidebar or the underlying tiled Agent pane) must NOT dismiss the floating pane.
+        let clickPointsInHost: [NSPoint] = [
+            NSPoint(x: 10, y: floatingHost.bounds.midY),
+            NSPoint(x: 10, y: floatingHost.composerView.frame.midY),
+            NSPoint(x: floatingHost.bounds.width - 10, y: floatingHost.composerView.frame.midY),
+        ]
+        for ptInHost in clickPointsInHost {
+            let ptInWindow = floatingHost.convert(ptInHost, to: nil)
+            workspace.debugHandleWindowLeftMouseDown(at: ptInWindow)
+            XCTAssertEqual(workspace.debugActiveFloatingPaneState?.paneID, floatingAgentID)
+            XCTAssertEqual(workspace.debugFocusedPaneID, floatingAgentID)
+        }
     }
 
     func testLocalSkillNameIndexDiscoversFrontmatterSymlinksAndPlugins() throws {
@@ -1572,6 +1894,42 @@ final class NativeAgentsHistoryTests: XCTestCase {
         displayText.removeFromSuperview()
         otherEditable.removeFromSuperview()
         approvalPanel.removeFromSuperview()
+
+        // Pending approval number shortcuts work via WorkspaceViewController whether focus is on
+        // the empty Composer or a non-editable view, and never hijack typing when Composer has text.
+        let pendingReq = AgentApprovalRequest(
+            id: "req-ws-keys",
+            toolCallID: "tool-ws-keys",
+            title: "Allow git status",
+            detail: "git status",
+            kind: .execute,
+            options: [
+                AgentApprovalOption(id: "allow", label: "Allow", kind: .allowOnce),
+                AgentApprovalOption(id: "deny", label: "Deny", kind: .rejectOnce),
+            ]
+        )
+        pane.state.apply(.approvalRequested(pendingReq))
+        let key2 = try XCTUnwrap(Self.makeKeyEvent(keyCode: 19, characters: "2", modifiers: []))
+        let key1 = try XCTUnwrap(Self.makeKeyEvent(keyCode: 18, characters: "1", modifiers: []))
+
+        // Focus dropped to nil (non-composer): pressing 2 selects option 2.
+        window.makeFirstResponder(nil)
+        XCTAssertTrue(workspace.handleAgentPaneApprovalKeyEvent(key2))
+        let embeddedApproval = try XCTUnwrap(Self.findDescendant(ofType: AgentApprovalPanelView.self, in: pane.hostView))
+        XCTAssertEqual(embeddedApproval.selectedIndex, 1)
+
+        // Focus in empty Composer: pressing 1 selects option 1.
+        window.makeFirstResponder(composerTextView)
+        composerTextView.string = ""
+        XCTAssertTrue(workspace.handleAgentPaneApprovalKeyEvent(key1))
+        XCTAssertEqual(embeddedApproval.selectedIndex, 0)
+
+        // Focus in non-empty Composer: pressing 2 must NOT be intercepted.
+        composerTextView.string = "drafting message"
+        XCTAssertFalse(workspace.handleAgentPaneApprovalKeyEvent(key2))
+        XCTAssertEqual(embeddedApproval.selectedIndex, 0)
+        composerTextView.string = ""
+
         window.orderOut(nil)
     }
 
@@ -1742,6 +2100,61 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
         XCTAssertFalse(composer.isCommandPaletteVisible)
         XCTAssertTrue(composer.textView.string.contains("review"))
+
+        // Pending approval renders inside the same darker outer layer above the inner input card,
+        // yields temporarily when the embedded palette opens, and reappears when the palette closes.
+        composer.textView.string = ""
+        let approval = AgentApprovalRequest(
+            id: "req-embedded",
+            toolCallID: "tc-embedded",
+            title: "Allow git status",
+            detail: "git status",
+            kind: .execute,
+            options: [
+                AgentApprovalOption(id: "allow", label: "Allow", kind: .allowOnce),
+                AgentApprovalOption(id: "deny", label: "Deny", kind: .rejectOnce),
+            ]
+        )
+        hostView.approvalPanelView.update(pendingApprovals: [approval])
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isShowingEmbeddedApproval)
+        XCTAssertTrue(hostView.approvalPanelView.superview === composer.outerCardAnchorView)
+        XCTAssertFalse(hostView.approvalPanelView.isHidden)
+        XCTAssertLessThanOrEqual(hostView.approvalPanelView.frame.maxY, composer.completionAnchorView.frame.minY)
+
+        controller.openComposerCommandsPalette()
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertTrue(hostView.approvalPanelView.isHidden)
+
+        controller.dismissEmbeddedCommandPalette(restoreFocus: true)
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertFalse(hostView.approvalPanelView.isHidden)
+
+        hostView.approvalPanelView.update(pendingApprovals: [])
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isShowingEmbeddedApproval)
+        XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
+
+        // File mention picker (`@`) also renders inside the darker outer layer above the inner input card
+        // without jolting the timeline scroll inset.
+        hostView.completionPanelView.update(items: [
+            AgentCompletionItem(id: "file:README.md", title: "README.md", subtitle: nil, symbolName: "doc.text", action: .insertText("@README.md ")),
+            AgentCompletionItem(id: "file:AGENTS.md", title: "AGENTS.md", subtitle: nil, symbolName: "doc.text", action: .insertText("@AGENTS.md ")),
+        ])
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isShowingEmbeddedCompletion)
+        XCTAssertTrue(hostView.completionPanelView.superview === composer.outerCardAnchorView)
+        XCTAssertFalse(hostView.completionPanelView.isHidden)
+        XCTAssertGreaterThan(hostView.completionPanelView.frame.height, 0)
+        XCTAssertLessThanOrEqual(hostView.completionPanelView.frame.maxY, composer.completionAnchorView.frame.minY)
+        XCTAssertEqual(hostView.timelineView.bottomDockInset, restingBottomInset)
+
+        hostView.completionPanelView.close()
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isShowingEmbeddedCompletion)
+        XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
 
         hostWindow.orderOut(nil)
         try await closeController(controller)

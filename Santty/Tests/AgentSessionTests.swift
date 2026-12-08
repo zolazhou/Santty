@@ -57,7 +57,7 @@ final class AgentSessionTests: XCTestCase {
         let second = HerdrTerminalBinding(coreID: "core-b", address: "t1", remote: true)
         store.replaceSnapshot([(second, terminal("working"))])
         XCTAssertEqual(store.snapshots.count, 2)
-        XCTAssertFalse(try XCTUnwrap(store.snapshots.first { $0.binding.coreID == "core-a" }).backendStatusAvailable)
+        XCTAssertFalse(try XCTUnwrap(store.snapshots.first { $0.herdrBinding?.coreID == "core-a" }).backendStatusAvailable)
         store.apply(terminal("blocked", app: "opencode"), binding: second)
         XCTAssertEqual(notices, 2)
         XCTAssertEqual(store.snapshots.first?.agent.rawValue, "opencode")
@@ -336,7 +336,7 @@ final class AgentSessionTests: XCTestCase {
         var target: AgentSessionSnapshot?
         pane.managerView.onFocusPane = { target = $0 }
         XCTAssertTrue(row.accessibilityPerformPress())
-        XCTAssertEqual(target?.binding, binding)
+        XCTAssertEqual(target?.herdrBinding, binding)
         store.apply(terminal("working"), binding: binding)
         pane.update(sessions: store.snapshots, messages: store.messageSnapshots)
         XCTAssertTrue(descendants(pane.hostView).contains { $0 === trigger }, "Updates must preserve the message popover's anchor")
@@ -355,7 +355,7 @@ final class AgentSessionTests: XCTestCase {
             let messages = panel.messagesForAgent(agent.id)
             XCTAssertEqual(messages.count, 1)
             XCTAssertEqual(messages.first?.recordID, agent.id)
-            XCTAssertEqual(messages.first?.binding, agent.binding)
+            XCTAssertEqual(messages.first?.target, agent.target)
             XCTAssertTrue(messages.first?.isUnread == true)
         }
         let root = try XCTUnwrap(store.snapshots.first { $0.id == AgentSessionStore.key(binding) + "#" })
@@ -522,5 +522,184 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(client.agents.messages.count, 3)
         try await client.kill(binding)
         try await waitFor { client.agents.snapshots.isEmpty }
+    }
+
+    func testNativeAgentLifecycleTransitionsIsolationAndHerdrDisconnect() throws {
+        let store = AgentSessionStore()
+        var notices: [AgentMessage] = []
+        store.onNotification = { notices.append($0) }
+
+        let paneID = UUID()
+        let initial = NativeAgentSessionUpdate(
+            paneID: paneID,
+            agent: AgentKind(rawValue: "antigravity", displayName: "Antigravity"),
+            title: "Antigravity · Santty",
+            workingDirectory: "/tmp/santty",
+            state: .idle,
+            message: nil,
+            updatedAt: Date()
+        )
+        store.upsertNativeAgent(initial, baseline: true)
+        XCTAssertEqual(store.snapshots.count, 1)
+        XCTAssertEqual(store.snapshots.first?.target, .nativePane(paneID))
+        XCTAssertEqual(store.snapshots.first?.displayState, .idle)
+        XCTAssertTrue(store.messages.isEmpty)
+        XCTAssertTrue(notices.isEmpty)
+
+        // Herdr snapshots and disconnect notifications must never degrade or drop native agents.
+        store.apply(terminal("working"), binding: binding)
+        XCTAssertEqual(store.snapshots.count, 2)
+        store.markUnavailable()
+        XCTAssertFalse(try XCTUnwrap(store.snapshots.first { $0.herdrBinding == binding }).backendStatusAvailable)
+        XCTAssertTrue(try XCTUnwrap(store.snapshots.first { $0.nativePaneID == paneID }).backendStatusAvailable)
+        store.replaceSnapshot([])
+        XCTAssertTrue(try XCTUnwrap(store.snapshots.first { $0.nativePaneID == paneID }).backendStatusAvailable)
+
+        // Notable approval + completion transitions with deduplication.
+        let waiting = NativeAgentSessionUpdate(
+            paneID: paneID,
+            agent: AgentKind(rawValue: "antigravity", displayName: "Antigravity"),
+            title: "Fix NativeAgent panel",
+            workingDirectory: "/tmp/santty",
+            state: .waitingForUser,
+            message: "Approval required: Run tests",
+            updatedAt: Date()
+        )
+        let approvalEvent = NativeAgentNotableEvent(
+            deduplicationKey: "approval:req-1",
+            state: .waitingForUser,
+            verb: "needs attention",
+            body: "Approval required: Run tests"
+        )
+        store.upsertNativeAgent(waiting, notableEvent: approvalEvent)
+        store.upsertNativeAgent(waiting, notableEvent: approvalEvent)
+        XCTAssertEqual(notices.count, 1)
+        XCTAssertEqual(store.unreadCount, 1)
+        XCTAssertEqual(notices.first?.target, .nativePane(paneID))
+
+        let request = try XCTUnwrap(AgentNotifier.shared.request(for: try XCTUnwrap(notices.first)))
+        XCTAssertEqual(request.identifier, "native.agent." + notices[0].id)
+        XCTAssertEqual(AgentNotifier.messageID(fromNotificationIdentifier: request.identifier), notices[0].id)
+        XCTAssertEqual(AgentNotifier.sessionTarget(from: request.content.userInfo), .nativePane(paneID))
+        XCTAssertNil(AgentNotifier.target(from: request.content.userInfo))
+
+        let completed = NativeAgentSessionUpdate(
+            paneID: paneID,
+            agent: AgentKind(rawValue: "antigravity", displayName: "Antigravity"),
+            title: "Fix NativeAgent panel",
+            workingDirectory: "/tmp/santty",
+            state: .idle,
+            message: "All done",
+            updatedAt: Date()
+        )
+        store.upsertNativeAgent(
+            completed,
+            notableEvent: NativeAgentNotableEvent(
+                deduplicationKey: "completed:turn-1",
+                state: .turnCompleted,
+                verb: "finished",
+                body: "All done"
+            )
+        )
+        // A follow-up idle sync must keep turnCompleted visible until the user views/acknowledges it.
+        store.upsertNativeAgent(completed)
+        XCTAssertEqual(store.snapshots.first { $0.nativePaneID == paneID }?.displayState, .turnCompleted)
+        XCTAssertEqual(store.unreadCount, 2)
+
+        store.markViewed(store.snapshots.filter { $0.nativePaneID == paneID })
+        XCTAssertEqual(store.unreadCount, 0)
+        XCTAssertEqual(store.snapshots.first { $0.nativePaneID == paneID }?.displayState, .idle)
+
+        // Closing the native pane removes it from active snapshots without losing its messages.
+        store.removeNativeAgent(paneID)
+        XCTAssertNil(store.snapshots.first { $0.nativePaneID == paneID })
+        XCTAssertEqual(store.messages.filter { $0.nativePaneID == paneID }.count, 2)
+    }
+
+    func testNativeAgentsAppearInAgentsPanelAndCommandPaletteAndNavigateAcrossWorkspacesAndSidebar() throws {
+        let client = HerdrCoreClient()
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = client
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.debugLoadForTesting()
+
+        let firstWorkspace = workspace.debugSelectedWorkspace
+        workspace.newAgentsPane(nil)
+        workspace.newAgentSessionPane(nil)
+        let mainAgentID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let mainAgentPane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let mainAgentName = mainAgentPane.agentStatusUpdate.agent.displayName
+        mainAgentPane.state.beginUserTurn(turnID: "turn-1", text: "Integrate native agents")
+
+        XCTAssertTrue(client.agents.snapshots.contains { $0.nativePaneID == mainAgentID && $0.displayState == .running })
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let managers = descendants(workspace.view).compactMap { $0 as? AgentManagerView }
+        XCTAssertFalse(managers.isEmpty)
+        XCTAssertTrue(managers.allSatisfy { manager in
+            descendants(manager).contains { $0.accessibilityLabel()?.hasPrefix("\(mainAgentName), Running, Integrate native agents") == true }
+        })
+
+        // Switch to a second workspace and add a sidebar native agent too.
+        workspace.newWorkspace(nil)
+        let secondWorkspace = workspace.debugSelectedWorkspace
+        XCTAssertNotEqual(secondWorkspace, firstWorkspace)
+        workspace.addSidebarAgentSession(nil)
+        let sidebarAgentID = try XCTUnwrap(workspace.debugSidebarFocusedPaneID)
+        XCTAssertTrue(workspace.debugSidebarPane(sidebarAgentID) is AgentSessionPaneController)
+        XCTAssertTrue(client.agents.snapshots.contains { $0.nativePaneID == sidebarAgentID && $0.location == "Sidebar" })
+
+        // Complete the background native agent turn -> unread message + Turn Completed badge.
+        mainAgentPane.state.apply(.textDelta(turnID: "turn-1", itemID: "m1", delta: "Native agent integration ready"))
+        mainAgentPane.state.apply(.turnCompleted(turnID: "turn-1", stopReason: .endTurn, usage: nil))
+        XCTAssertEqual(client.agents.unreadCount, 1)
+        XCTAssertEqual(
+            client.agents.snapshots.first { $0.nativePaneID == mainAgentID }?.displayState,
+            .turnCompleted
+        )
+
+        // Cancelled turns must not create completion messages.
+        mainAgentPane.state.beginUserTurn(turnID: "turn-2", text: "Cancel me")
+        mainAgentPane.state.apply(.turnCompleted(turnID: "turn-2", stopReason: .cancelled, usage: nil))
+        XCTAssertEqual(client.agents.messages.count, 1)
+
+        // Command Palette Agent tab must list both native agents and navigate to each.
+        let agentCommands = workspace.paletteNavigationItems.filter { $0.kind == .agent }
+        let mainCommand = try XCTUnwrap(agentCommands.first { $0.id == "navigate.Agents." + AgentSessionStore.nativeKey(mainAgentID) })
+        let sidebarCommand = try XCTUnwrap(agentCommands.first { $0.id == "navigate.Agents." + AgentSessionStore.nativeKey(sidebarAgentID) })
+        XCTAssertEqual(mainCommand.title, mainAgentName)
+        XCTAssertTrue(mainCommand.subtitle?.contains("Integrate native agents") == true)
+        XCTAssertFalse(mainCommand.isInCurrentWorkspace)
+        XCTAssertTrue(sidebarCommand.isInCurrentWorkspace)
+
+        // Navigate back to Workspace 1's NativeAgent via Command Palette.
+        mainCommand.perform()
+        XCTAssertEqual(workspace.debugSelectedWorkspace, firstWorkspace)
+        XCTAssertEqual(workspace.debugFocusedPaneID, mainAgentID)
+        XCTAssertEqual(client.agents.unreadCount, 0)
+
+        // Collapse sidebar, then navigate to Sidebar NativeAgent via Command Palette.
+        workspace.toggleSidebar(nil)
+        XCTAssertFalse(workspace.debugSidebarVisible)
+        sidebarCommand.perform()
+        XCTAssertTrue(workspace.debugSidebarVisible)
+        XCTAssertTrue(workspace.debugSidebarFocused)
+        XCTAssertEqual(workspace.debugSidebarFocusedPaneID, sidebarAgentID)
+
+        // Persistence round-trip restores native agents into the shared store immediately.
+        let saved = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(workspace.savedWorkspace()))
+        let restoredClient = HerdrCoreClient()
+        let restored = WorkspaceViewController()
+        restored.herdrCoreClient = restoredClient
+        restored.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        restored.debugLoadForTesting()
+        try restored.restoreWorkspace(saved)
+        XCTAssertTrue(restoredClient.agents.snapshots.contains { $0.nativePaneID == mainAgentID })
+        XCTAssertTrue(restoredClient.agents.snapshots.contains { $0.nativePaneID == sidebarAgentID })
+        XCTAssertEqual(restored.paletteNavigationItems.filter { $0.kind == .agent }.count, 2)
+
+        // Closing the sidebar native agent removes it from active snapshots.
+        restored.debugPerformClosePane(withID: sidebarAgentID)
+        XCTAssertFalse(restoredClient.agents.snapshots.contains { $0.nativePaneID == sidebarAgentID })
+        XCTAssertTrue(restoredClient.agents.snapshots.contains { $0.nativePaneID == mainAgentID })
     }
 }

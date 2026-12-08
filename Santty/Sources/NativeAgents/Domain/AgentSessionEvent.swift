@@ -43,10 +43,26 @@ enum AgentToolCallStatus: String, Codable, Sendable, Equatable {
     }
 }
 
-struct AgentFileDiff: Sendable, Equatable {
+struct AgentFileDiff: Sendable, Equatable, Hashable {
     let path: String
     let oldText: String?
     let newText: String
+    let unifiedPatch: String?
+    let startLine: Int?
+
+    init(
+        path: String,
+        oldText: String?,
+        newText: String,
+        unifiedPatch: String? = nil,
+        startLine: Int? = nil
+    ) {
+        self.path = path
+        self.oldText = oldText
+        self.newText = newText
+        self.unifiedPatch = unifiedPatch
+        self.startLine = startLine
+    }
 }
 
 struct AgentToolCallSnapshot: Sendable, Equatable {
@@ -117,6 +133,7 @@ struct AgentApprovalRequest: Sendable, Equatable, Identifiable {
     let detail: String?
     let kind: AgentToolCallKind
     let options: [AgentApprovalOption]
+    let diffs: [AgentFileDiff]
 
     init(
         id: String,
@@ -125,7 +142,8 @@ struct AgentApprovalRequest: Sendable, Equatable, Identifiable {
         subtitle: String? = nil,
         detail: String?,
         kind: AgentToolCallKind,
-        options: [AgentApprovalOption]
+        options: [AgentApprovalOption],
+        diffs: [AgentFileDiff] = []
     ) {
         self.id = id
         self.toolCallID = toolCallID
@@ -134,6 +152,7 @@ struct AgentApprovalRequest: Sendable, Equatable, Identifiable {
         self.detail = detail
         self.kind = kind
         self.options = options
+        self.diffs = diffs
     }
 }
 
@@ -261,6 +280,7 @@ enum AgentSessionEvent: Sendable, Equatable {
         diffs: [AgentFileDiff]?
     )
     case approvalRequested(AgentApprovalRequest)
+    case approvalAutoApproved(AgentApprovalRequest, decision: AgentApprovalDecision)
     case approvalResolved(requestID: String, decision: AgentApprovalDecision)
     case planUpdated(turnID: String?, entries: [AgentPlanEntry])
     case turnCompleted(turnID: String?, stopReason: AgentStopReason, usage: AgentTokenUsage?)

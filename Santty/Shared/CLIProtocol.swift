@@ -33,6 +33,10 @@ struct CLIRequest: Codable, Sendable, Equatable {
     var text: String?
     var key: String?
     var requestID: String?
+    var threadID: UUID?
+    var startTurn: Int?
+    var endTurn: Int?
+    var includeTools: Bool?
 
     static let paneCommands = ["pane.new", "pane.split", "pane.close", "pane.focus", "pane.rename",
                                "pane.move", "pane.resize", "pane.equalize", "pane.send-text", "pane.send-key"]
@@ -49,10 +53,35 @@ struct CLIRequest: Codable, Sendable, Equatable {
               key == nil, requestID == nil else { throw CLIError("Pane options require a pane command.") }
         if command == "capabilities" {
             guard paneID == nil, tail == nil, startLine == nil, endLine == nil, query == nil,
-                  ignoreCase == nil, limit == nil, includeProcesses == nil else {
-                throw CLIError("capabilities does not accept pane or read options.")
+                  ignoreCase == nil, limit == nil, includeProcesses == nil,
+                  threadID == nil, startTurn == nil, endTurn == nil, includeTools == nil else {
+                throw CLIError("capabilities does not accept pane, read or thread options.")
             }
             return
+        }
+        if command == "thread.read" {
+            guard paneID == nil, tail == nil, startLine == nil, endLine == nil, query == nil,
+                  ignoreCase == nil, limit == nil, includeProcesses == nil else {
+                throw CLIError("thread read only accepts --start-turn, --end-turn and --include-tools.")
+            }
+            guard threadID != nil else {
+                throw CLIError("thread read requires a thread UUID.")
+            }
+            if let startTurn, startTurn < 1 {
+                throw CLIError("--start-turn must be at least 1.")
+            }
+            if let endTurn, endTurn < 1 {
+                throw CLIError("--end-turn must be at least 1.")
+            }
+            if let startTurn, let endTurn {
+                guard endTurn >= startTurn, endTurn - startTurn < 1_000 else {
+                    throw CLIError("Supply 1-based inclusive --start-turn and --end-turn covering at most 1000 turns.")
+                }
+            }
+            return
+        }
+        guard threadID == nil, startTurn == nil, endTurn == nil, includeTools == nil else {
+            throw CLIError("Thread options are only supported by thread read.")
         }
         guard ["list", "read", "search"].contains(command) else {
             throw CLIError("Unknown command: \(command)")
@@ -202,6 +231,11 @@ struct CLIResponse: Codable, Sendable {
     var workspaceID: UUID?
     var requestID: String?
     var status: String?
+    var threadID: UUID?
+    var title: String?
+    var startTurn: Int?
+    var endTurn: Int?
+    var totalTurns: Int?
 
     static func failure(_ error: any Error) -> CLIResponse {
         CLIResponse(error: error.localizedDescription,

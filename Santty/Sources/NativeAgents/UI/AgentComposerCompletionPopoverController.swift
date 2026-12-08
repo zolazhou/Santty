@@ -204,11 +204,17 @@ private final class NonFocusingCompletionTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
 }
 
-/// Inline Composer-width floating completion card rendered directly above the Composer
-/// (no popover arrow, no header bar, edge-to-edge highlight bar, inline bold name + muted description).
+/// Inline Composer-width completion list supporting both standalone floating presentation
+/// and embedded rendering inside `AgentComposerView`'s darker outer frosted-glass shell.
 /// Never steals first responder from the Composer's text view.
 @MainActor
 final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    enum PresentationMode: Equatable {
+        case standalone
+        case embedded
+    }
+
+    let presentationMode: PresentationMode
     private let scrollView = NSScrollView()
     private let tableView = NonFocusingCompletionTableView()
     private(set) var items: [AgentCompletionItem] = []
@@ -245,11 +251,12 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
         }
     }
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect = .zero, presentationMode: PresentationMode = .standalone) {
+        self.presentationMode = presentationMode
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.masksToBounds = true
+        layer?.cornerRadius = presentationMode == .embedded ? 0 : 14
+        layer?.masksToBounds = presentationMode != .embedded
         isHidden = true
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("completion"))
@@ -362,9 +369,15 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
 
     func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor(srgbRed: 0.085, green: 0.088, blue: 0.095, alpha: 0.97).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+            if presentationMode == .embedded {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            } else {
+                layer?.backgroundColor = NSColor(srgbRed: 0.085, green: 0.088, blue: 0.095, alpha: 0.97).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+            }
         }
     }
 
@@ -398,8 +411,10 @@ private final class AgentCompletionRowCell: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         bgView.wantsLayer = true
+        bgView.layer?.cornerRadius = 8
         addSubview(bgView)
 
+        iconView.unregisterDraggedTypes()
         iconView.imageScaling = .scaleProportionallyDown
         bgView.addSubview(iconView)
 
@@ -485,19 +500,19 @@ private final class AgentCompletionRowCell: NSTableCellView {
 
     override func layout() {
         super.layout()
-        bgView.frame = bounds
-        iconView.frame = NSRect(x: 14, y: floor((bounds.height - 14) / 2), width: 14, height: 14)
-        let textX: CGFloat = 38
+        bgView.frame = bounds.insetBy(dx: 6, dy: 1)
+        iconView.frame = NSRect(x: 10, y: floor((bgView.bounds.height - 14) / 2), width: 14, height: 14)
+        let textX: CGFloat = 32
         let labelH = max(18, ceil(textLabel.attributedStringValue.size().height) + 2)
-        var rightPadding: CGFloat = 14
+        var rightPadding: CGFloat = 10
         if !badgeContainerView.isHidden {
             badgeLabel.sizeToFit()
             let badgeW = ceil(badgeLabel.frame.width) + 14
             let badgeH: CGFloat = 18
-            let badgeX = max(textX + 48, bounds.width - badgeW - 14)
+            let badgeX = max(textX + 48, bgView.bounds.width - badgeW - 10)
             badgeContainerView.frame = NSRect(
                 x: badgeX,
-                y: floor((bounds.height - badgeH) / 2),
+                y: floor((bgView.bounds.height - badgeH) / 2),
                 width: badgeW,
                 height: badgeH
             )
@@ -508,12 +523,12 @@ private final class AgentCompletionRowCell: NSTableCellView {
                 width: badgeW - 14,
                 height: innerH
             )
-            rightPadding = badgeW + 24
+            rightPadding = badgeW + 20
         }
         textLabel.frame = NSRect(
             x: textX,
-            y: floor((bounds.height - labelH) / 2),
-            width: max(40, bounds.width - textX - rightPadding),
+            y: floor((bgView.bounds.height - labelH) / 2),
+            width: max(40, bgView.bounds.width - textX - rightPadding),
             height: labelH
         )
     }

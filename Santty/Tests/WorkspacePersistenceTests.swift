@@ -151,6 +151,30 @@ final class WorkspaceStoreTests: XCTestCase {
         try FileManager.default.createSymbolicLink(atPath: other.appendingPathExtension("lock").path, withDestinationPath: url.path)
         XCTAssertThrowsError(try WorkspaceStore(url: other))
     }
+
+    func testPaneZoomScaleValidationAndV10BackwardCompatibility() throws {
+        let base = document()
+        let encodedWithoutZoom = try JSONEncoder().encode(base)
+        let jsonString = try XCTUnwrap(String(data: encodedWithoutZoom, encoding: .utf8))
+        XCTAssertFalse(jsonString.contains("zoomScale"), "Default unzoomed panes should omit zoomScale for v10 compatibility")
+        let decodedLegacy = try JSONDecoder().decode(SavedWorkspace.self, from: encodedWithoutZoom)
+        try decodedLegacy.validate()
+        XCTAssertNil(decodedLegacy.tabs[0].panes[0].zoomScale)
+
+        for valid in [SavedWorkspace.Pane.zoomScaleRange.lowerBound, 1.0, 1.35, SavedWorkspace.Pane.zoomScaleRange.upperBound] {
+            var saved = document()
+            saved.tabs[0].panes[0].zoomScale = valid
+            try saved.validate()
+            let roundTripped = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(saved))
+            XCTAssertEqual(roundTripped.tabs[0].panes[0].zoomScale, valid)
+        }
+
+        for invalid in [CGFloat(-1), 0, 0.24, 4.01, .infinity, -.infinity, .nan] {
+            var saved = document()
+            saved.tabs[0].panes[0].zoomScale = invalid
+            XCTAssertThrowsError(try saved.validate(), "Expected invalid zoomScale \(invalid) to fail validation")
+        }
+    }
 }
 
 @MainActor
@@ -408,6 +432,185 @@ final class WorkspaceRestorationTests: XCTestCase {
         XCTAssertEqual(workspace.debugRestoredPlaceholderCount, 2)
         XCTAssertEqual(workspace.debugLayoutNode, saved.tabs[0].layout)
         XCTAssertEqual(try Data(contentsOf: url), invalid)
+    }
+
+    func testPerPaneZoomScalePersistsAndRestoresAcrossTerminalAgentAndBrowserPanes() async throws {
+        let originalFontSize = TerminalSettings.fontSize
+        TerminalSettings.fontSize = 13
+        defer { TerminalSettings.fontSize = originalFontSize }
+
+        let url = try location()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        var workspace: WorkspaceViewController? = WorkspaceViewController()
+        workspace!.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        await workspace!.prepareWorkspacePersistence(url: url)
+        workspace!.debugLoadForTesting()
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700),
+            styleMask: [],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = workspace!.view
+        defer { window.contentView = nil }
+        workspace!.view.layoutSubtreeIfNeeded()
+
+        func publishFrameForOffscreenTest(_ view: NativeTerminalScrollView, text: String) {
+            let output = view.renderer.output
+            view.renderer.output = nil
+            view.feed(text)
+            view.renderer.output = output
+        }
+
+        // Create 4 panes: zoomed terminal, default terminal, zoomed agent session, zoomed browser.
+        let zoomedTerminalID = try XCTUnwrap(workspace!.debugFocusedPaneID)
+        workspace!.debugSplitFocusedPane(along: .horizontal)
+        let defaultTerminalID = try XCTUnwrap(workspace!.debugFocusedPaneID)
+        workspace!.newAgentSessionPane(nil)
+        let agentPaneID = try XCTUnwrap(workspace!.debugFocusedPaneID)
+        workspace!.newBrowserPane(nil)
+        let browserPaneID = try XCTUnwrap(workspace!.debugFocusedPaneID)
+        workspace!.view.layoutSubtreeIfNeeded()
+
+        // Zoom the first terminal pane by +3pt (13 -> 16).
+        let zoomedTerminal = try XCTUnwrap(workspace!.debugPaneController(for: zoomedTerminalID) as? TerminalPaneController)
+        let terminalView = try XCTUnwrap(zoomedTerminal.terminalView)
+        publishFrameForOffscreenTest(terminalView, text: "zoom persistence test")
+        XCTAssertTrue(window.makeFirstResponder(terminalView.renderer))
+        XCTAssertTrue(terminalView.hostActions.canPerform(.zoom))
+        for _ in 0..<3 {
+            terminalView.renderer.increaseFontSize(nil)
+        }
+        XCTAssertEqual(terminalView.renderer.font.pointSize, 16)
+        XCTAssertEqual(try XCTUnwrap(zoomedTerminal.persistedZoomScale), 16.0 / 13.0, accuracy: 0.0001)
+
+        // Zoom the agent pane by +4pt (13 -> 17).
+        let agentPane = try XCTUnwrap(workspace!.debugPaneController(for: agentPaneID) as? AgentSessionPaneController)
+        XCTAssertTrue(window.makeFirstResponder(agentPane.focusTargetView))
+        for _ in 0..<4 {
+            XCTAssertTrue(agentPane.zoom(by: 1))
+        }
+        XCTAssertEqual(agentPane.fontSize, 17)
+        XCTAssertEqual(try XCTUnwrap(agentPane.persistedZoomScale), 17.0 / 13.0, accuracy: 0.0001)
+
+        // Zoom the browser pane by +0.2 (1.0 -> 1.2).
+        let browserPane = try XCTUnwrap(workspace!.debugPaneController(for: browserPaneID) as? BrowserPaneController)
+        XCTAssertTrue(window.makeFirstResponder(browserPane.focusTargetView))
+        XCTAssertTrue(browserPane.zoom(by: 0.1))
+        XCTAssertTrue(browserPane.zoom(by: 0.1))
+        XCTAssertEqual(browserPane.zoomScale, 1.2, accuracy: 0.0001)
+        XCTAssertEqual(browserPane.browserHostView.webView.pageZoom, 1.2, accuracy: 0.0001)
+
+        // Verify debounced autosave persists zoom scales to disk.
+        try await Task.sleep(for: .milliseconds(450))
+        let persisted = try JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: url))
+        let persistedPanes = Dictionary(uniqueKeysWithValues: persisted.tabs[0].panes.map { ($0.id, $0) })
+        XCTAssertEqual(try XCTUnwrap(persistedPanes[zoomedTerminalID]?.zoomScale), 16.0 / 13.0, accuracy: 0.0001)
+        XCTAssertNil(persistedPanes[defaultTerminalID]?.zoomScale)
+        XCTAssertEqual(try XCTUnwrap(persistedPanes[agentPaneID]?.zoomScale), 17.0 / 13.0, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(persistedPanes[browserPaneID]?.zoomScale), 1.2, accuracy: 0.0001)
+
+        // Simulate restart into a fresh WorkspaceViewController.
+        window.contentView = nil
+        workspace = nil
+
+        let restored = WorkspaceViewController()
+        restored.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        await restored.prepareWorkspacePersistence(url: url)
+        restored.debugLoadForTesting()
+        window.contentView = restored.view
+        restored.view.layoutSubtreeIfNeeded()
+
+        // 1. Local terminal starts as placeholder and preserves zoomScale before activation.
+        let placeholder = try XCTUnwrap(restored.debugPaneController(for: zoomedTerminalID) as? RestoredPanePlaceholderController)
+        XCTAssertEqual(try XCTUnwrap(placeholder.savedPane.zoomScale), 16.0 / 13.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            try XCTUnwrap(restored.savedWorkspace().tabs[0].panes.first { $0.id == zoomedTerminalID }?.zoomScale),
+            16.0 / 13.0,
+            accuracy: 0.0001
+        )
+
+        // Activating the placeholder restores the zoomed font size and keeps reset size at global 13pt.
+        placeholder.onActivate?()
+        let restoredTerminal = try XCTUnwrap(restored.debugPaneController(for: zoomedTerminalID) as? TerminalPaneController)
+        let restoredTerminalView = try XCTUnwrap(restoredTerminal.terminalView)
+        XCTAssertEqual(restoredTerminalView.renderer.font.pointSize, 16)
+        XCTAssertEqual(restoredTerminalView.hostActions.zoomResetSize, 13)
+        XCTAssertEqual(try XCTUnwrap(restoredTerminal.persistedZoomScale), 16.0 / 13.0, accuracy: 0.0001)
+
+        // Pressing Cmd+0 resets restored terminal back to global 13pt and clears persisted zoomScale.
+        restored.view.layoutSubtreeIfNeeded()
+        publishFrameForOffscreenTest(restoredTerminalView, text: "after restore")
+        XCTAssertTrue(window.makeFirstResponder(restoredTerminalView.renderer))
+        XCTAssertTrue(restoredTerminalView.hostActions.canPerform(.zoom))
+        restoredTerminalView.renderer.resetFontSize(nil)
+        XCTAssertEqual(restoredTerminalView.renderer.font.pointSize, 13)
+        XCTAssertNil(restoredTerminal.persistedZoomScale)
+        XCTAssertNil(restored.savedWorkspace().tabs[0].panes.first { $0.id == zoomedTerminalID }?.zoomScale)
+
+        // 2. Unzoomed local terminal stays at default.
+        let unzoomedPlaceholder = try XCTUnwrap(restored.debugPaneController(for: defaultTerminalID) as? RestoredPanePlaceholderController)
+        XCTAssertNil(unzoomedPlaceholder.savedPane.zoomScale)
+
+        // 3. Agent session pane restores its typography zoom immediately.
+        let restoredAgent = try XCTUnwrap(restored.debugPaneController(for: agentPaneID) as? AgentSessionPaneController)
+        XCTAssertEqual(restoredAgent.fontSize, 17)
+        XCTAssertEqual(try XCTUnwrap(restoredAgent.persistedZoomScale), 17.0 / 13.0, accuracy: 0.0001)
+
+        // 4. Browser pane restores its pageZoom immediately.
+        let restoredBrowser = try XCTUnwrap(restored.debugPaneController(for: browserPaneID) as? BrowserPaneController)
+        XCTAssertEqual(restoredBrowser.zoomScale, 1.2, accuracy: 0.0001)
+        XCTAssertEqual(restoredBrowser.browserHostView.webView.pageZoom, 1.2, accuracy: 0.0001)
+    }
+
+    func testHerdrTerminalZoomRestoresImmediatelyAndSurvivesSettingsChanges() throws {
+        let originalFontSize = TerminalSettings.fontSize
+        let originalPadding = TerminalSettings.padding
+        TerminalSettings.fontSize = 13
+        TerminalSettings.padding = 8
+        defer {
+            TerminalSettings.fontSize = originalFontSize
+            TerminalSettings.padding = originalPadding
+        }
+
+        let paneID = UUID()
+        let tabID = UUID()
+        let pane = SavedWorkspace.Pane(
+            id: paneID,
+            kind: .herdrTerminal,
+            title: "Herdr Shell",
+            herdr: .init(coreID: "core_1", address: "t1"),
+            zoomScale: 16.0 / 13.0
+        )
+        let tab = SavedWorkspace.Tab(
+            id: tabID,
+            layout: .panel(paneID),
+            panes: [pane],
+            focusedPaneID: paneID,
+            autoResize: [:],
+            detachedPaneIDs: [],
+            floatingSizes: [:]
+        )
+        var saved = SavedWorkspace(selectedTabID: tabID, tabs: [tab])
+        saved.workspaceKind = .herdr
+
+        let workspace = WorkspaceViewController()
+        workspace.debugLoadForTesting()
+        try workspace.restoreWorkspace(saved)
+
+        let restoredTerminal = try XCTUnwrap(workspace.debugPaneController(for: paneID) as? TerminalPaneController)
+        let terminalView = try XCTUnwrap(restoredTerminal.terminalView)
+        XCTAssertEqual(terminalView.renderer.font.pointSize, 16)
+        XCTAssertEqual(terminalView.hostActions.zoomResetSize, 13)
+        XCTAssertEqual(try XCTUnwrap(restoredTerminal.persistedZoomScale), 16.0 / 13.0, accuracy: 0.0001)
+
+        // Non-font settings updates must preserve the pane's restored zoom scale.
+        TerminalSettings.padding = 12
+        XCTAssertEqual(terminalView.settings?.padding, 12)
+        XCTAssertEqual(terminalView.renderer.font.pointSize, 16)
+        XCTAssertEqual(terminalView.hostActions.zoomResetSize, 13)
     }
 
 }

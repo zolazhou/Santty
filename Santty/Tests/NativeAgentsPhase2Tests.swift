@@ -538,7 +538,7 @@ final class NativeAgentsPhase2Tests: XCTestCase {
     }
 
     @MainActor
-    func testDockedApprovalPanelSubtitleInlineActionsAndShellHighlighting() {
+    func testDockedApprovalPanelSubtitleInlineActionsAndShellHighlighting() throws {
         let command = "PATH=\"/Users/zola/.local/share/mise/installs/node/24.21.0/bin:$PATH\" pnpm typecheck && PATH=\"/Users/zola/.local/share/mise/installs/node/24.21.0/bin:$PATH\" pnpm test"
         let requestWithSubtitle = AgentApprovalRequest(
             id: "req-align",
@@ -571,16 +571,25 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         let heightWithSubtitle = panel.preferredHeight(forWidth: 820)
         XCTAssertGreaterThan(heightWithSubtitle, heightWithoutSubtitle)
 
-        // Wide pane places Skip + Submit inline on the last option row.
+        // Both wide and narrow panes give every option row full width and place Skip + Submit
+        // in a dedicated footer row below the last option row.
         panel.frame = NSRect(x: 0, y: 0, width: 820, height: heightWithSubtitle)
         panel.layoutSubtreeIfNeeded()
-        XCTAssertTrue(panel.usesInlineActionsLayout)
+        XCTAssertEqual(panel.optionRowFrames.count, 4)
+        let firstWideRow = try XCTUnwrap(panel.optionRowFrames.first)
+        let lastWideRow = try XCTUnwrap(panel.optionRowFrames.last)
+        XCTAssertEqual(lastWideRow.width, firstWideRow.width, accuracy: 0.5)
+        XCTAssertGreaterThan(panel.skipButtonFrame.minY, lastWideRow.maxY)
+        XCTAssertGreaterThan(panel.submitButtonFrame.minY, lastWideRow.maxY)
 
-        // Narrow pane wraps Skip + Submit cleanly into a standalone footer row.
         let narrowHeight = panel.preferredHeight(forWidth: 320)
         panel.frame = NSRect(x: 0, y: 0, width: 320, height: narrowHeight)
         panel.layoutSubtreeIfNeeded()
-        XCTAssertFalse(panel.usesInlineActionsLayout)
+        let firstNarrowRow = try XCTUnwrap(panel.optionRowFrames.first)
+        let lastNarrowRow = try XCTUnwrap(panel.optionRowFrames.last)
+        XCTAssertEqual(lastNarrowRow.width, firstNarrowRow.width, accuracy: 0.5)
+        XCTAssertGreaterThan(panel.skipButtonFrame.minY, lastNarrowRow.maxY)
+        XCTAssertGreaterThan(panel.submitButtonFrame.minY, lastNarrowRow.maxY)
 
         // Shell command syntax highlighting distinguishes command/quoted literals from env names & args.
         let attributed = AgentApprovalPanelView.attributedDetail(command, kind: .execute)
@@ -597,6 +606,165 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         XCTAssertEqual(quotedColor, pnpmColor)
         XCTAssertEqual(pathColor, argColor)
         XCTAssertNotEqual(pathColor, pnpmColor)
+    }
+
+    @MainActor
+    func testApprovalOptionRowTextClickAndNumberKeyShortcuts() throws {
+        let request = AgentApprovalRequest(
+            id: "req-click",
+            toolCallID: "tc-click",
+            title: "Allow pnpm test",
+            detail: "pnpm test",
+            kind: .execute,
+            options: [
+                .init(id: "allow", label: "Allow", kind: .allowOnce),
+                .init(id: "deny", label: "Deny", kind: .rejectOnce),
+            ]
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let panel = AgentApprovalPanelView(frame: NSRect(x: 0, y: 0, width: 820, height: 280))
+        window.contentView = panel
+
+        var decisions: [(String, AgentApprovalDecision)] = []
+        panel.onDecision = { id, decision in decisions.append((id, decision)) }
+        panel.update(pendingApprovals: [request])
+        let desiredH = panel.preferredHeight(forWidth: 820)
+        panel.frame = NSRect(x: 0, y: 0, width: 820, height: desiredH)
+        panel.layoutSubtreeIfNeeded()
+
+        // No NSTextField inside the approval card should be selectable (prevents field-editor hijacking clicks/font shrink).
+        func allTextFields(in view: NSView) -> [NSTextField] {
+            var result: [NSTextField] = []
+            if let field = view as? NSTextField { result.append(field) }
+            for child in view.subviews { result.append(contentsOf: allTextFields(in: child)) }
+            return result
+        }
+        let textFields = allTextFields(in: panel)
+        XCTAssertFalse(textFields.isEmpty)
+        for field in textFields {
+            XCTAssertFalse(field.isSelectable, "Approval label '\(field.stringValue)' must not be selectable")
+        }
+
+        // Clicking on the "Deny" text area (to the right of the keycap) hits the option row and selects option 2.
+        let cardView = try XCTUnwrap(panel.subviews.first)
+        let denyRowFrameInCard = try XCTUnwrap(panel.optionRowFrames.last)
+        let denyTextPointInCard = NSPoint(x: denyRowFrameInCard.minX + 60, y: denyRowFrameInCard.midY)
+        let denyTextPointInSuperview = cardView.convert(denyTextPointInCard, to: panel.superview)
+        let denyTextPointInWindow = cardView.convert(denyTextPointInCard, to: nil)
+        let hitDeny = try XCTUnwrap(panel.hitTest(denyTextPointInSuperview))
+        XCTAssertFalse(hitDeny is NSTextField, "Clicking option label must hit option row, not NSTextField")
+        XCTAssertFalse(hitDeny is NSTextView, "Clicking option label must hit option row, not NSTextView")
+        guard !(hitDeny is NSTextView) else {
+            window.orderOut(nil)
+            return
+        }
+
+        let clickEvent = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: denyTextPointInWindow,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        hitDeny.mouseDown(with: clickEvent)
+        XCTAssertEqual(panel.selectedIndex, 1)
+        XCTAssertTrue(decisions.isEmpty)
+
+        // Clicking the already-selected "Deny" text area submits Deny.
+        hitDeny.mouseDown(with: clickEvent)
+        XCTAssertEqual(decisions.last?.0, "req-click")
+        XCTAssertEqual(decisions.last?.1, .selected(optionID: "deny"))
+
+        // Clicking the already-selected "Allow" text area immediately submits Allow.
+        decisions.removeAll()
+        panel.selectOption(number: 1)
+        let allowRowFrameInCard = try XCTUnwrap(panel.optionRowFrames.first)
+        let allowTextPointInCard = NSPoint(x: allowRowFrameInCard.minX + 60, y: allowRowFrameInCard.midY)
+        let hitAllow = try XCTUnwrap(panel.hitTest(cardView.convert(allowTextPointInCard, to: panel.superview)))
+        XCTAssertFalse(hitAllow is NSTextField, "Clicking Allow label must hit option row, not NSTextField")
+        XCTAssertFalse(hitAllow is NSTextView, "Clicking Allow label must hit option row, not NSTextView")
+        if !(hitAllow is NSTextView) {
+            let allowClickEvent = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: cardView.convert(allowTextPointInCard, to: nil),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 1
+            ))
+            hitAllow.mouseDown(with: allowClickEvent)
+            XCTAssertEqual(decisions.last?.0, "req-click")
+            XCTAssertEqual(decisions.last?.1, .selected(optionID: "allow"))
+        }
+
+        // Pressing number keys works even with CapsLock / NumericPad flags, and pressing the already-selected number submits.
+        decisions.removeAll()
+        panel.selectOption(number: 1)
+        XCTAssertEqual(panel.selectedIndex, 0)
+
+        let key2CapsLock = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.capsLock],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "2",
+            charactersIgnoringModifiers: "2",
+            isARepeat: false,
+            keyCode: 19
+        ))
+        XCTAssertTrue(panel.handleKeyEvent(key2CapsLock))
+        XCTAssertEqual(panel.selectedIndex, 1)
+        XCTAssertTrue(decisions.isEmpty)
+
+        let numpad2 = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.numericPad],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "2",
+            charactersIgnoringModifiers: "2",
+            isARepeat: false,
+            keyCode: 84
+        ))
+        XCTAssertTrue(panel.handleKeyEvent(numpad2))
+        XCTAssertEqual(decisions.last?.1, .selected(optionID: "deny"))
+
+        // Pressing 1 when 1 is already selected immediately submits Allow.
+        decisions.removeAll()
+        panel.selectOption(number: 1)
+        let key1 = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "1",
+            charactersIgnoringModifiers: "1",
+            isARepeat: false,
+            keyCode: 18
+        ))
+        XCTAssertTrue(panel.handleKeyEvent(key1))
+        XCTAssertEqual(decisions.last?.1, .selected(optionID: "allow"))
+
+        window.orderOut(nil)
     }
 
     func testApprovalParsingSeparatesSubtitleFromCommandDetail() {
@@ -632,5 +800,196 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         )
         XCTAssertEqual(codexRequest.subtitle, "Command requires approval outside sandbox")
         XCTAssertEqual(codexRequest.detail, "swift test")
+    }
+
+    @MainActor
+    func testMarkdownFileLinksRenderAsIconChipsWithoutUnderlineAndTrackHover() throws {
+        // Common file type icon resolution & rendering
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "App.vue"), .vue)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "Page.svelte"), .svelte)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "theme.scss"), .scss)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "config.yaml"), .yaml)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "Info.plist"), .xml)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "logo.svg"), .svg)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: ".gitignore"), .git)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "Gemfile"), .ruby)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "Main.java"), .java)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "App.kt"), .kotlin)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "index.php"), .php)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "Program.cs"), .csharp)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "schema.graphql"), .graphql)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "service.proto"), .proto)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "banner.png"), .image)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "spec.pdf"), .pdf)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "release.zip"), .archive)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "yarn.lock"), .lock)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "notes.txt"), .text)
+        XCTAssertEqual(AgentFileIconKind.resolve(for: "Sources/UI/"), .folder)
+
+        for kind in AgentFileIconKind.allCases {
+            let icon = AgentFileIconRenderer.image(for: kind, pointSize: 14)
+            XCTAssertGreaterThan(icon.size.width, 0, "Expected non-empty icon for \(kind)")
+            XCTAssertGreaterThan(icon.size.height, 0, "Expected non-empty icon for \(kind)")
+        }
+
+        // File link target parsing vs non-file URLs
+        let parsedFileURL = try XCTUnwrap(MarkdownFileLink.parse(destination: "file:///Users/zola/dev/workspace.tsx#L10-L20"))
+        XCTAssertEqual(parsedFileURL.filePath, "/Users/zola/dev/workspace.tsx")
+        XCTAssertTrue(parsedFileURL.isAbsolutePath)
+        XCTAssertEqual(parsedFileURL.fragment, "L10-L20")
+        XCTAssertEqual(parsedFileURL.iconKind, .react)
+
+        let parsedLineSuffix = try XCTUnwrap(MarkdownFileLink.parse(destination: "/Users/zola/dev/App.swift:42:8"))
+        XCTAssertEqual(parsedLineSuffix.filePath, "/Users/zola/dev/App.swift")
+        XCTAssertEqual(parsedLineSuffix.iconKind, .swift)
+
+        let parsedRelative = try XCTUnwrap(MarkdownFileLink.parse(destination: "src/components/workspace.tsx"))
+        XCTAssertFalse(parsedRelative.isAbsolutePath)
+        XCTAssertEqual(
+            parsedRelative.resolvedFileURL(relativeTo: "/Users/zola/project")?.path,
+            "/Users/zola/project/src/components/workspace.tsx"
+        )
+
+        XCTAssertNil(MarkdownFileLink.parse(destination: "https://example.com/workspace.tsx"))
+        XCTAssertNil(MarkdownFileLink.parse(destination: "mailto:hi@example.com"))
+        XCTAssertNil(MarkdownFileLink.parse(destination: "#section-title"))
+        XCTAssertNil(MarkdownFileLink.parse(destination: "conversation://1234"))
+
+        // Prose rendering: file links use icon + chip attribute without underline; web links keep underline.
+        let md = "已在 [`workspace.tsx`](file:///Users/zola/dev/workspace.tsx) 中更新，详见 [Docs](https://example.com)。"
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(md, baseFontSize: 13, cacheable: false)
+        let ns = rendered.string as NSString
+
+        let fileNameRange = ns.range(of: "workspace.tsx")
+        XCTAssertNotEqual(fileNameRange.location, NSNotFound)
+        var chipRange = NSRange(location: 0, length: 0)
+        let chipAttr = rendered.attribute(
+            .santtyFileLink,
+            at: fileNameRange.location,
+            longestEffectiveRange: &chipRange,
+            in: NSRange(location: 0, length: rendered.length)
+        ) as? MarkdownFileLink
+        XCTAssertEqual(chipAttr?.iconKind, .react)
+        XCTAssertNil(rendered.attribute(.underlineStyle, at: fileNameRange.location, effectiveRange: nil))
+        XCTAssertNil(rendered.attribute(.link, at: fileNameRange.location, effectiveRange: nil))
+        XCTAssertEqual(chipRange.length, fileNameRange.length + 2) // [attachment] + \u{00A0} + filename
+        let leadingAttachment = rendered.attribute(.attachment, at: chipRange.location, effectiveRange: nil) as? NSTextAttachment
+        XCTAssertNotNil(leadingAttachment?.image)
+
+        let webRange = ns.range(of: "Docs")
+        XCTAssertNotEqual(webRange.location, NSNotFound)
+        XCTAssertNil(rendered.attribute(.santtyFileLink, at: webRange.location, effectiveRange: nil))
+        XCTAssertNotNil(rendered.attribute(.link, at: webRange.location, effectiveRange: nil))
+        XCTAssertEqual(
+            rendered.attribute(.underlineStyle, at: webRange.location, effectiveRange: nil) as? Int,
+            NSUnderlineStyle.single.rawValue
+        )
+
+        // Hover tracking on SelectableDisplayTextView highlights the chip and clears outside it.
+        let textView = SelectableDisplayTextView()
+        textView.frame = NSRect(x: 0, y: 0, width: 520, height: 60)
+        textView.textContainer?.containerSize = NSSize(width: 520, height: CGFloat.greatestFiniteMagnitude)
+        textView.setAttributedContent(rendered)
+        let chipRects = textView.chipHighlightRects(for: chipRange)
+        XCTAssertFalse(chipRects.isEmpty)
+        let chipRect = chipRects[0]
+        let chipMid = NSPoint(x: chipRect.midX, y: chipRect.midY)
+
+        // Verify vertical optical centering around the text baseline (not shifted down by attachment bounds)
+        // and clean right clearance before adjacent punctuation.
+        if let layoutManager = textView.layoutManager,
+           let textContainer = textView.textContainer,
+           let chipFont = rendered.attribute(.font, at: fileNameRange.location, effectiveRange: nil) as? NSFont {
+            layoutManager.ensureLayout(for: textContainer)
+            let labelGlyphRange = layoutManager.glyphRange(forCharacterRange: fileNameRange, actualCharacterRange: nil)
+            let lineRect = layoutManager.lineFragmentRect(forGlyphAt: labelGlyphRange.location, effectiveRange: nil)
+            let textLoc = layoutManager.location(forGlyphAt: labelGlyphRange.location)
+            let baselineY = textView.textContainerOrigin.y + lineRect.minY + textLoc.y
+            let expectedMidY = baselineY - (MarkdownFileLinkChipMetrics.topAboveBaseline(for: chipFont) - MarkdownFileLinkChipMetrics.bottomBelowBaseline(for: chipFont)) * 0.5
+            XCTAssertEqual(chipRect.midY, expectedMidY, accuracy: 0.75)
+
+            let nextCharIndex = NSMaxRange(chipRange)
+            if nextCharIndex < rendered.length {
+                let nextGlyphIdx = layoutManager.glyphIndexForCharacter(at: nextCharIndex)
+                let nextGlyphX = textView.textContainerOrigin.x + layoutManager.location(forGlyphAt: nextGlyphIdx).x
+                XCTAssertLessThanOrEqual(chipRect.maxX, nextGlyphX, "Chip pill must not overlap following text or punctuation")
+            }
+        }
+
+        textView.updateFileLinkHover(at: chipMid)
+        XCTAssertEqual(textView.hoveredFileLinkRange, chipRange)
+        XCTAssertEqual(textView.hoveredFileLink, chipAttr)
+
+        textView.updateFileLinkHover(at: NSPoint(x: 500, y: chipMid.y))
+        XCTAssertNil(textView.hoveredFileLinkRange)
+        XCTAssertNil(textView.hoveredFileLink)
+    }
+
+    @MainActor
+    func testMarkdownNestedListsPreserveProgressiveIndentationAndParagraphSpacing() throws {
+        let md = """
+        Intro paragraph.
+
+        1. First top-level item
+           - Second-level bullet
+             - Third-level bullet
+        2. Second top-level item
+        """
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(md, baseFontSize: 13, cacheable: false)
+        let ns = rendered.string as NSString
+
+        let introStyle = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "Intro paragraph.").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        let level1Style = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "First top-level item").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        let level2Style = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "Second-level bullet").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        let level3Style = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "Third-level bullet").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        let secondTopLevelStyle = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "Second top-level item").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+
+        // Paragraph spacing and line spacing provide clear breathing room.
+        XCTAssertGreaterThanOrEqual(introStyle.paragraphSpacing, 10)
+        XCTAssertGreaterThanOrEqual(introStyle.lineSpacing, 5)
+        XCTAssertGreaterThan(secondTopLevelStyle.paragraphSpacingBefore, 0)
+
+        // Nested list levels must strictly increase indentation and keep hanging indents with tab stops.
+        XCTAssertLessThan(level1Style.firstLineHeadIndent, level2Style.firstLineHeadIndent)
+        XCTAssertLessThan(level2Style.firstLineHeadIndent, level3Style.firstLineHeadIndent)
+        XCTAssertGreaterThan(level1Style.headIndent, level1Style.firstLineHeadIndent)
+        XCTAssertGreaterThan(level2Style.headIndent, level2Style.firstLineHeadIndent)
+        XCTAssertGreaterThan(level3Style.headIndent, level3Style.firstLineHeadIndent)
+        XCTAssertEqual(level2Style.tabStops.first?.location, level2Style.headIndent)
+    }
+
+    @MainActor
+    func testStreamingBlockSplitterKeepsLooseNestedListAttached() throws {
+        let md = """
+        1. Parent item
+
+           - Indented child
+
+        2. Next top-level item
+        """
+        let blocks = StreamingBlockSplitter.split(md, isStreaming: false)
+        XCTAssertEqual(blocks.count, 2, "Loose nested child should stay attached to parent item while next top-level item splits")
+        guard case let .prose(_, firstSource, true) = blocks[0] else {
+            return XCTFail("Expected first block to be finalized prose")
+        }
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(firstSource, baseFontSize: 13, cacheable: false)
+        let ns = rendered.string as NSString
+        let parentStyle = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "Parent item").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        let childStyle = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ns.range(of: "Indented child").location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        XCTAssertGreaterThan(childStyle.firstLineHeadIndent, parentStyle.firstLineHeadIndent)
     }
 }
