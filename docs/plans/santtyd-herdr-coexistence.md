@@ -107,11 +107,11 @@ Client Connections (Santty macOS / Mobile / CLI)
 | 显式点击 Stop Turn（`/stop`） | `turn.cancel` | 中止当前 turn，保留会话 |
 | 显式删除 Thread | `session.stop` + `thread.delete` | 终止进程并删除记录 |
 
-### 3.3 单一持久化权威（SQLite）
+### 3.3 单一持久化权威（SQLite 与托管附件）
 
-为避免 Santty App 与 `santtyd` 双写 `~/Library/Application Support/Santty/AgentThreads/threads.sqlite` 造成锁冲突或状态分叉：
+为避免 Santty App 与 `santtyd` 双写 `~/Library/Application Support/Santty/AgentThreads/threads.sqlite` 及同目录下的 `attachments/` 造成锁冲突、引用计数失步或状态分叉：
 
-- **由 `santtyd` 独占打开并读写 `threads.sqlite`**（继续沿用 `WAL` + `FTS5` + `0700/0600` 权限）。
+- **由 `santtyd` 独占打开并读写 `threads.sqlite` 与 `AgentImageAttachmentStore` 托管目录**（继续沿用 `WAL` + `FTS5` + `0700/0600` 权限，以及删除线程时的孤儿附件引用计数清理）。
 - 在现有表结构（`threads`、`provider_bindings`、`turns`、`threads_fts`）上，通过 `PRAGMA user_version = 2` 增加：
   - `session_events(thread_id, epoch, seq, event_json, created_at)`：保留最近窗口内的结构化增量事件（支持按 `afterSeq` 精确补发；turn 完成持久化到 `turns` 后可按条数/容量安全裁剪旧事件）。
   - `runtime_state(thread_id, state_json, updated_at)`（可选）：记录异常退出前的未完成 turn 标记，便于 daemon 自身重启后向客户端展示明确的中断提示而非假死。
@@ -213,14 +213,41 @@ struct AgentSession: Codable, Sendable, Equatable {
 
 ---
 
-## 6. 技术栈选择与跨平台演进
+## 6. 技术栈选择与跨平台演进（macOS + Linux 统一 Swift 代码库）
 
-| 阶段 | `santtyd` 实现选择 | 理由 |
+### 6.1 全程单一 Swift 代码库 + Local Swift Package
+
+借助 Swift 6.x 的 **Static Linux SDK（基于 `musl`）** 与跨平台 **`swift-foundation`**，`santtyd` 可以**一套 Swift 代码同时交付 macOS 与 Linux 远端静态单二进制**，无需为了 Linux 重写 `ACPAdapter`、`CodexAppServerAdapter`、`PiRPCAdapter` 三套协议适配层：
+
+- **仓库组织（Local SwiftPM 包）**：将共享运行时与 daemon 抽成仓库内独立 Swift Package（如 `Packages/SanttyAgentRuntime/`），包含：
+  - `CSQLite`（C target，内嵌 SQLite amalgamation 并开启 `-DSQLITE_ENABLE_FTS5`，避免依赖宿主机 `libsqlite3`，并确保可静态编入 `musl` 二进制）；
+  - `SanttyAgentRuntime`（跨平台库：协议模型、`AgentSessionEvent`、`ACPAdapter`/`CodexAppServerAdapter`/`PiRPCAdapter`、`JSONRPCClient`、`StdioLineTransport`、`AgentThreadStore`、`AgentImageAttachmentStore`、`RuntimeSession`）；
+  - `santtyd`（可执行 target，提供 Unix Socket / WebSocket JSON-RPC 服务）。
+- **双轨构建方式**：
+  - **macOS App 集成**：`Project.swift` 通过 `.local(path: "Packages/SanttyAgentRuntime")` 引入（与现有 `SwiftTerm` 相同），将 `santtyd` 编入 `Santty.app/Contents/Helpers/santtyd`。
+  - **Linux 远端二进制**：在 macOS 本机使用 `swiftly` 管理的匹配版本开源 Swift 工具链 + 官方 Static Linux SDK 直接交叉编译零依赖单二进制（目标机无需安装 Swift 或特定 `glibc`）：
+    ```bash
+    swift build -c release --swift-sdk x86_64-swift-linux-musl
+    swift build -c release --swift-sdk aarch64-swift-linux-musl
+    ```
+
+### 6.2 现有代码的跨 Linux 依赖清理清单
+
+当前 `Santty/Sources/NativeAgents/` 的核心协议与状态机层已基本纯 `Foundation`，剥离 Apple 专有依赖的改动面很小：
+
+| 现有文件 | Apple 专有依赖 | 跨平台替代方案 |
 | --- | --- | --- |
-| **Phase 1–2（macOS 本机 + 移动端接入）** | **Swift**（从现有仓库抽取无 AppKit 依赖的 `SanttyAgentRuntime` 模块） | 直接复用现有 `ACPAdapter`、`CodexAppServerAdapter`、`PiRPCAdapter`、`JSONRPCClient`、`StdioLineTransport`、`AgentThreadState`、`AgentThreadStore`，避免重写三套协议逻辑；开发和联调速度最快 |
-| **Phase 3（可选：Linux 远端开发机部署）** | **协议不变，服务端可替换**：<br>方案 A：将 `SanttyAgentRuntime` 适配为 Swift Linux 可执行文件<br>方案 B：按同一份 JSON-RPC / WebSocket 协议规范用 Rust/Go 实现远端 `santtyd` | 因为 UI 和移动端只依赖稳定的 Wire 协议，服务端语言演进不会波及客户端 |
+| `StdioLineTransport.swift`、`NativeAgentProvider.swift` | `Darwin`（`read`/`kill`/`lstat`/`realpath`） | 条件编译 `#if canImport(Darwin) / #elseif canImport(Glibc) / #elseif canImport(Musl)`；子进程管理可按需演进至官方跨平台 `swift-subprocess` |
+| `AgentProviderAdapter.swift` | `UniformTypeIdentifiers`（仅用于按扩展名识别图片与 MIME） | 替换为纯 Swift 扩展名到 MIME 的轻量映射表 |
+| `AgentImageAttachmentStore.swift`、`AgentThreadStore.swift` | `CryptoKit`、`OSLog` | `CryptoKit` 换 `swift-crypto`（或纯 Swift SHA-256）；`OSLog` 换 `swift-log` |
+| `SQLiteDatabase.swift` | 系统模块 `SQLite3` | 切换至包内 `CSQLite` C target（统一开启 FTS5，天然支持静态链接） |
+| `WorkspaceFileIndex.swift`（`CoreServices`）、`NativeAgentSettingsStore.swift`（`Combine`）、`BrandIcon` | 桌面 App / UI 专有 | 留在 `Santty` macOS App 层，不进入 `SanttyAgentRuntime` |
 
-**关键工程原则**：从 Phase 0 开始严格隔离 `AppKit` / `UniformTypeIdentifiers` 等 macOS UI 框架依赖，保证协议模型、事件序列化和运行时代码全部只依赖 `Foundation` + POSIX + `sqlite3`。
+### 6.3 Static Linux SDK 运维注意事项
+
+- **工具链版本锁定**：Static Linux SDK 与 Swift 编译器小版本强绑定，需通过 `swiftly` 和构建脚本固定开源工具链与 SDK bundle 版本，不混用 Xcode 内置 toolchain。
+- **`musl` 静态构建约束**：所有引入的 C target 需兼容 `musl`（SQLite amalgamation 兼容良好），避免引入依赖 `glibc` 专有扩展的第三方 C 库；网络请求/连接池（如 `swift-nio` / `Hummingbird`）显式配置超时以规避 `musl` 下 DNS 查询的阻塞差异。
+- **体积与回退保留**：静态单二进制体积约 20–40 MB（含 Swift runtime、Foundation、NIO、SQLite），对开发机/服务器部署可接受；同时因为 Wire 协议独立于语言，未来如确有极低体积诉求，仍可无痛替换服务端实现。
 
 ---
 
@@ -241,8 +268,11 @@ struct AgentSession: Codable, Sendable, Equatable {
 
 ### 7.2 跨设备附件与路径隔离
 
-- 本地 Mac 上发送的图片/文件附件目前使用本地文件路径（`AgentPromptAttachment`）。
-- 为兼容移动端查看与上传，Phase 2 在 `santtyd` 增加内容寻址的附件接口（`attachment.upload` / `attachment.get`），将附件落在 `santtyd` 托管目录中，避免移动端无法访问 Mac 绝对路径。
+- **现状（已实现本地图片托管）**：当前代码已通过 `AgentImageAttachmentStore`（`Santty/Sources/NativeAgents/History/AgentImageAttachmentStore.swift`）实现图片附件的内容寻址本地托管——用户附加或内联引用的图片会被原子归档至 `~/Library/Application Support/Santty/AgentThreads/attachments/<sha256-prefix>.<ext>`（`0700/0600` 权限、单文件上限 25 MiB），并由 `AgentThreadStore` 在删除线程时基于引用计数自动清理孤儿文件。
+- **Phase 1 迁移**：`AgentImageAttachmentStore` 随 `AgentThreadStore` 一并迁入 `santtyd` 独占管理，由 daemon 负责归档与孤儿清理。
+- **Phase 2 跨设备补齐**：
+  - 目前 `turns.user_images_json` 仍保存指向 `attachments/` 的 Mac 本地绝对路径，且非图片文件附件（`nonImageAttachments`）仍直接引用原始工作区/本机路径。
+  - 面向移动端接入时，直接复用现有 `AgentImageAttachmentStore` 内容寻址存储：在协议层用稳定的内容 ID（如 `attachmentID = "<digest>.<ext>"`，本机由 `santtyd` 解析回托管目录路径）替代裸绝对路径，并在 `santtyd` 上暴露 `attachment.upload` / `attachment.get`（按需扩展至非图片附件），使移动端无需依赖 Mac 文件路径即可上传与预览附件。
 
 ### 7.3 安全边界
 
@@ -257,18 +287,19 @@ struct AgentSession: Codable, Sendable, Equatable {
 ### Phase 0：进程内解耦（无新进程，低风险重构）
 
 - **改动**：
-  1. 将 `Santty/Sources/NativeAgents/` 拆分为清晰的两层：`NativeAgentsRuntime`（无 AppKit 依赖：Domain、Transport、Adapters、History）与 `NativeAgentsUI`（AppKit 视图与控制器）。
+  1. 将 `Santty/Sources/NativeAgents/` 拆分为清晰的两层：跨平台 Local Swift Package `Packages/SanttyAgentRuntime/`（按 6.2 清单剥离 `AppKit`/`UniformTypeIdentifiers`/`OSLog`/`CryptoKit`/系统 `SQLite3` 等 Apple 专有依赖）与 `NativeAgentsUI`（保留在 macOS App target 中的 AppKit 视图、FSEvents 文件索引与设置绑定）。
   2. 为 `AgentSessionEvent`、`AgentThreadSnapshot` 补齐 `Codable` 与版本化序列化测试。
   3. 引入 `AgentSessionService` 抽象接口，`AgentSessionPaneController` 不再直接构造和持有 `AgentProviderAdapter`。
   4. 引入进程内 `InProcessAgentSessionManager`：App 运行期内切换 workspace、关闭窗口仅 `.detach`，不再误杀正在运行的 Agent。
 - **验收**：
   - 现有全部单元测试通过；
+  - `Packages/SanttyAgentRuntime/` 可通过 `swift test` 独立构建测试（为后续 Linux 交叉编译打好基础）；
   - 关闭含运行中 NativeAgent 的窗口（不退出 App）再重开，对话流继续进行不中断。
 
 ### Phase 1：本地 `santtyd` 落地（跨重启 / 崩溃 / 升级不中断）
 
 - **改动**：
-  1. 在 `Project.swift` 新增 `SanttyDaemon`（`santtyd`）CLI target，打包进 `Contents/Helpers/santtyd`。
+  1. 在 `Packages/SanttyAgentRuntime/` 中新增 `santtyd` 可执行 target，并在 `Project.swift` 打包进 `Contents/Helpers/santtyd`。
   2. 实现 `santtyd` 核心：单实例锁、Unix Socket JSON-RPC 服务、`RuntimeSession` 管理器、`seq` 事件缓冲、Pending Approval 托管、`AgentThreadStore` v2（新增 `session_events`）。
   3. 在 Santty App 中实现 `SanttyDaemonClient` 对接 `AgentSessionService`（含自动拉起、断线重连、`afterSeq` 增量补发与 snapshot resync）。
   4. 完善 Pane 关闭策略（空闲 detach / 运行中让用户选择后台运行或中止）与 Settings 中的 daemon 状态/诊断展示。
@@ -283,14 +314,15 @@ struct AgentSession: Codable, Sendable, Equatable {
 - **改动**：
   1. 为 `santtyd` 增加 WebSocket 远程接入层与设备配对鉴权。
   2. 实现离线通知通道（`waitingApproval` / `turnCompleted` / `turnFailed`）。
-  3. 增加附件上传/读取端点。
+  3. 基于现有 `AgentImageAttachmentStore` 补齐协议层的 `attachmentID` 抽象与远程 `attachment.upload` / `attachment.get` 端点。
   4. 增加 `HerdrBridge`，将 `herdr-core` 终端列表、PTY 流与 OSC 7501 状态统一汇总至 `santtyd` 协议，供移动端统一消费。
 - **验收**：
   - 手机端（PWA / 原生 iOS）通过 Tailscale 或 SSH 隧道连接 Mac 上运行的 `santtyd`：能查看 Mac 上正在进行的 NativeAgent 会话、实时看流式输出、远程审批工具调用、发起新 turn，并在需要时切到 `herdr-core` 终端视图。
 
 ### Phase 3（可选）：远端 Linux NativeAgent 与终端层再评估
 
-- 放开远程 workspace 的 NativeAgent 创建限制（当前受 `SavedWorkspace.swift` 与 `WorkspaceViewController.swift` 中 `remote == nil` 约束），支持连接远端开发机上的 `santtyd`。
+- 基于 `Packages/SanttyAgentRuntime/` + Static Linux SDK 产出 `x86_64` / `aarch64` 零依赖静态 `santtyd` 二进制，部署到远端 Linux 开发机（配合 `swiftly` 与构建脚本固化工具链版本）。
+- 放开远程 workspace 的 NativeAgent 创建限制（当前受 `SavedWorkspace.swift` 与 `WorkspaceViewController.swift` 中 `remote == nil` 约束），支持通过 SSH 转发或网络隧道连接远端开发机上的 `santtyd`。
 - 届时再根据真实痛点决定是否保留 `HerdrBridge → herdr-core`，或将 `santtyd` 内部的终端引擎替换为自研实现——此时桌面端与移动端协议均无需大改。
 
 ---
