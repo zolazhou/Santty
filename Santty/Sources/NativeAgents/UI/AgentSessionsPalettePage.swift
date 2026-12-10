@@ -143,7 +143,6 @@ enum AgentComposerCommandsPalettePage {
         supportsPermissionModes: Bool = true,
         availableCommands: [AgentSlashCommand],
         makeSessionsPage: @escaping @MainActor () -> CommandPalettePage,
-        onOpenAgentPicker: @escaping @MainActor () -> Void,
         onOpenModelPicker: @escaping @MainActor () -> Void,
         onOpenPermissionPicker: @escaping @MainActor () -> Void,
         onNewSession: @escaping @MainActor () -> Void,
@@ -163,22 +162,12 @@ enum AgentComposerCommandsPalettePage {
                 perform: {}
             ),
             AppCommand(
-                id: "composer.agent",
-                title: "agent",
-                shortcut: "⇧⌘A",
-                isEnabled: !isBusy,
-                kind: .command,
-                subtitle: "Switch agent in this pane while carrying over context.",
-                symbol: "arrow.triangle.2.circlepath",
-                perform: onOpenAgentPicker
-            ),
-            AppCommand(
                 id: "composer.model",
                 title: "model",
                 shortcut: "⌘/",
                 isEnabled: true,
                 kind: .command,
-                subtitle: "Choose the active model and reasoning effort.",
+                subtitle: "Choose agent, model, and thinking level.",
                 symbol: "cpu",
                 perform: onOpenModelPicker
             ),

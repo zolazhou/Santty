@@ -66,11 +66,11 @@ private final class AgentTurnSummaryFileRowView: NSView {
         let parentDir = nsPath.deletingLastPathComponent
 
         let fontSize = typography.toolHeaderSuffixFontSize
-        nameLabel.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .medium)
+        nameLabel.font = typography.codeFont(ofSize: fontSize, weight: .medium)
         nameLabel.textColor = scheme.primaryText.withAlphaComponent(0.92)
         nameLabel.stringValue = fileName.isEmpty ? file.path : fileName
 
-        dirLabel.font = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 1), weight: .regular)
+        dirLabel.font = typography.codeFont(ofSize: max(10, fontSize - 1), weight: .regular)
         dirLabel.textColor = ListPaneStyle.tertiaryTextColor
         if file.kind == .renamed, let previousPath = file.previousPath, !previousPath.isEmpty {
             let prevName = (previousPath as NSString).lastPathComponent
@@ -84,7 +84,7 @@ private final class AgentTurnSummaryFileRowView: NSView {
             dirLabel.isHidden = true
         }
 
-        kindBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .semibold)
+        kindBadgeLabel.font = typography.codeFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .semibold)
         kindBadgeLabel.stringValue = file.kind.shortBadge
         kindBadgeLabel.textColor = Self.color(for: file.kind, scheme: scheme)
 
@@ -92,7 +92,7 @@ private final class AgentTurnSummaryFileRowView: NSView {
             statsLabel.attributedStringValue = NSAttributedString(
                 string: "Binary",
                 attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: typography.codeHeaderFontSize, weight: .medium),
+                    .font: typography.codeFont(ofSize: typography.codeHeaderFontSize, weight: .medium),
                     .foregroundColor: ListPaneStyle.tertiaryTextColor,
                 ]
             )
@@ -100,6 +100,7 @@ private final class AgentTurnSummaryFileRowView: NSView {
             statsLabel.attributedStringValue = AgentDiffViewerView.attributedStats(
                 file.stats,
                 fontSize: typography.codeHeaderFontSize,
+                typography: typography,
                 scheme: scheme
             )
         }
@@ -195,9 +196,10 @@ private final class AgentTurnSummaryFileRowView: NSView {
         let textRightLimit = max(textStartX, kindBadgeLabel.frame.minX - 8)
         let availableTextW = max(0, textRightLimit - textStartX)
 
-        let nameSize = nameLabel.attributedStringValue.size()
-        let nameH = max(15, ceil(nameSize.height) + 2)
-        let naturalNameW = ceil(nameSize.width) + 2
+        // The text cell includes drawing insets that the label's intrinsic size omits.
+        let nameSize = nameLabel.cell?.cellSize ?? nameLabel.intrinsicContentSize
+        let nameH = max(15, ceil(nameSize.height))
+        let naturalNameW = ceil(nameSize.width)
 
         if dirLabel.isHidden || availableTextW <= naturalNameW + 18 {
             nameLabel.frame = NSRect(
@@ -266,7 +268,7 @@ private final class AgentTurnReviewPillButton: NSControl {
 
     func applyTypography(_ typography: AgentPaneTypography) {
         self.typography = typography
-        titleLabel.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .semibold)
+        titleLabel.font = typography.bodyFont(ofSize: typography.codeHeaderFontSize, weight: .semibold)
         needsLayout = true
     }
 
@@ -422,13 +424,14 @@ final class AgentTurnChangesSummaryCellView: NSTableCellView {
         let scheme = MarkdownColorScheme.current
 
         let count = summary.fileCount
-        titleLabel.font = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .medium)
+        titleLabel.font = typography.bodyFont(ofSize: typography.toolHeaderFontSize, weight: .medium)
         titleLabel.textColor = scheme.primaryText.withAlphaComponent(0.92)
         titleLabel.stringValue = count == 1 ? "1 file changed" : "\(count) files changed"
 
         statsLabel.attributedStringValue = AgentDiffViewerView.attributedStats(
             summary.stats,
             fontSize: typography.codeHeaderFontSize,
+            typography: typography,
             scheme: scheme
         )
         reviewButton.applyTypography(typography)
@@ -456,7 +459,7 @@ final class AgentTurnChangesSummaryCellView: NSTableCellView {
         let remaining = summary.files.count - visibleFiles.count
         if remaining > 0 {
             overflowButton.isHidden = false
-            overflowButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
+            overflowButton.font = typography.bodyFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
             overflowButton.title = remaining == 1
                 ? "+ 1 more file · Review all"
                 : "+ \(remaining) more files · Review all"
@@ -520,9 +523,9 @@ final class AgentTurnChangesSummaryCellView: NSTableCellView {
         let statsSize = statsLabel.attributedStringValue.size()
         let statsW = statsSize.width > 0 ? ceil(statsSize.width) + 4 : 0
         let statsH = max(14, ceil(statsSize.height) + 2)
-        let titleSize = titleLabel.attributedStringValue.size()
-        let titleH = max(16, ceil(titleSize.height) + 2)
-        let naturalTitleW = ceil(titleSize.width) + 2
+        let titleSize = titleLabel.cell?.cellSize ?? titleLabel.intrinsicContentSize
+        let titleH = max(16, ceil(titleSize.height))
+        let naturalTitleW = ceil(titleSize.width)
 
         let maxTitleW = max(20, rightLimit - titleX - (statsW > 0 ? statsW + 8 : 0))
         let titleW = min(naturalTitleW, maxTitleW)

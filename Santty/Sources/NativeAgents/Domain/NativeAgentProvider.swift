@@ -352,6 +352,53 @@ struct NativeAgentModelInfo: Codable, Sendable, Equatable, Hashable, Identifiabl
 
         return (models, selectedModelID, selectedReasoningID)
     }
+
+    /// Resolves a requested `(modelID, reasoningEffort)` against an available model list.
+    /// Returns `nil` when `models` is non-empty and the requested model is no longer available.
+    static func resolveSelection(
+        requestedModelID: String?,
+        requestedReasoningEffort: String?,
+        in models: [NativeAgentModelInfo]
+    ) -> (modelID: String, reasoningEffort: String?)? {
+        guard let rawModelID = requestedModelID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawModelID.isEmpty
+        else {
+            return nil
+        }
+        let normalizedEffort: String? = {
+            let trimmed = requestedReasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }()
+        guard !models.isEmpty else {
+            return (rawModelID, normalizedEffort)
+        }
+
+        if let matched = models.first(where: { $0.id == rawModelID }) {
+            let resolvedReasoning: String?
+            if matched.reasoningOptions.isEmpty {
+                resolvedReasoning = nil
+            } else if let normalizedEffort,
+                      let option = matched.reasoningOptions.first(where: {
+                          $0.id.lowercased() == normalizedEffort.lowercased()
+                      }) {
+                resolvedReasoning = option.id
+            } else {
+                resolvedReasoning = matched.defaultReasoningID ?? matched.reasoningOptions.first?.id
+            }
+            return (matched.id, resolvedReasoning)
+        }
+
+        for model in models {
+            if let variantOption = model.reasoningOptions.first(where: { $0.variantModelID == rawModelID }) {
+                let resolvedReasoning = normalizedEffort.flatMap { effort in
+                    model.reasoningOptions.first(where: { $0.id.lowercased() == effort.lowercased() })?.id
+                } ?? variantOption.id
+                return (model.id, resolvedReasoning)
+            }
+        }
+
+        return nil
+    }
 }
 
 struct NativeAgentProviderDescriptor: Sendable, Equatable {

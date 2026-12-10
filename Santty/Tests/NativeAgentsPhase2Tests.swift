@@ -239,6 +239,37 @@ final class NativeAgentsPhase2Tests: XCTestCase {
     }
 
     @MainActor
+    func testMarkdownTableHeightEndsAtLastRow() {
+        let markdown = """
+        | 文件 | 保存的内容 |
+        | --- | --- |
+        | `statev2.sqlite` | 每轮更新进入 `orchestration_events`，并按轮次 ID 写入 SQLite。 |
+        """
+        let rendered = MarkdownAttributedRenderer.shared.renderTable(
+            markdown, baseFontSize: 16, availableWidth: 320, cacheable: false
+        )
+        let storage = NSTextStorage(attributedString: rendered.attributedString)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+
+        guard rendered.attributedString.string.hasSuffix("\n") else {
+            return XCTFail("Expected a paragraph break after the final table cell")
+        }
+        let lastCharacter = rendered.attributedString.length - 1
+        let lastStyle = rendered.attributedString.attribute(.paragraphStyle, at: lastCharacter, effectiveRange: nil) as? NSParagraphStyle
+        guard let lastBlock = lastStyle?.textBlocks.last as? NSTextTableBlock else {
+            return XCTFail("Expected a table block at the end of the rendered text")
+        }
+        let lastGlyph = layout.glyphIndexForCharacter(at: lastCharacter)
+        let lastRow = layout.boundsRect(for: lastBlock, at: lastGlyph, effectiveRange: nil)
+        XCTAssertEqual(rendered.contentHeight, ceil(lastRow.maxY))
+    }
+
+    @MainActor
     func testMarkdownColorSchemeControlsLinksIndependentlyOfAccentColorAndSwitchesCleanly() {
         let originalSchemeID = MarkdownColorScheme.currentID
         let originalAccent = AppAppearanceSettings.accentColor
@@ -475,25 +506,29 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         XCTAssertEqual(grouped.models[0].reasoningOptions.map(\.id), ["low", "medium", "high", "xhigh"])
         XCTAssertEqual(grouped.models[0].wireModelID(forReasoning: "xhigh"), "gemini-4-neon-xhigh")
 
-        var committed: (String, String?)?
+        var committed: (NativeAgentProviderID, String?, String?)?
         let picker = AgentModelPickerView(
-            models: grouped.models,
-            selectedModelID: grouped.selectedModelID,
-            selectedReasoningEffort: grouped.selectedReasoningID
+            providers: [.antigravity],
+            activeProviderID: .antigravity,
+            activeModelID: grouped.selectedModelID,
+            activeReasoningEffort: grouped.selectedReasoningID,
+            modelsByProvider: [.antigravity: grouped.models]
         )
-        picker.onCommit = { modelID, reasoning in committed = (modelID, reasoning) }
+        picker.onCommit = { providerID, modelID, reasoning in committed = (providerID, modelID, reasoning) }
 
         // Cycle reasoning forward on highlighted Neon ("high" -> "xhigh") via keyboard helper
         picker.cycleReasoning(by: 1)
         picker.commitSelection()
-        XCTAssertEqual(committed?.0, "gemini-4-neon")
-        XCTAssertEqual(committed?.1, "xhigh")
+        XCTAssertEqual(committed?.0, .antigravity)
+        XCTAssertEqual(committed?.1, "gemini-4-neon")
+        XCTAssertEqual(committed?.2, "xhigh")
 
         // Search filter to "carbon" and commit via keyboard
         picker.applySearchFilter("carbon")
         picker.commitSelection()
-        XCTAssertEqual(committed?.0, "gemini-4-carbon")
-        XCTAssertEqual(committed?.1, "medium")
+        XCTAssertEqual(committed?.0, .antigravity)
+        XCTAssertEqual(committed?.1, "gemini-4-carbon")
+        XCTAssertEqual(committed?.2, "medium")
     }
 
     @MainActor
@@ -991,5 +1026,420 @@ final class NativeAgentsPhase2Tests: XCTestCase {
             rendered.attribute(.paragraphStyle, at: ns.range(of: "Indented child").location, effectiveRange: nil) as? NSParagraphStyle
         )
         XCTAssertGreaterThan(childStyle.firstLineHeadIndent, parentStyle.firstLineHeadIndent)
+    }
+
+    func testStreamingBlockSplitterSplitsThematicBreaksAndPreservesSetextHeadings() {
+        let md = """
+        4. Popover / 浮层公共样式抽取
+           - overrides.css 抽离样式
+
+        ---
+
+        ### 三、待确认 / 剩余事项
+
+        * * *
+
+        ___
+
+        Trailing paragraph.
+        """
+        let blocks = StreamingBlockSplitter.split(md, isStreaming: false)
+        XCTAssertEqual(blocks.count, 6)
+        XCTAssertEqual(blocks[1], .thematicBreak(index: 1, isFinal: true))
+        XCTAssertEqual(blocks[3], .thematicBreak(index: 3, isFinal: true))
+        XCTAssertEqual(blocks[4], .thematicBreak(index: 4, isFinal: true))
+        XCTAssertEqual(blocks[5], .prose(index: 5, source: "Trailing paragraph.", isFinal: true))
+
+        // Setext H2 underline must stay attached to its heading paragraph, never become a divider.
+        let setext = """
+        Heading Title
+        ---
+        Body text.
+        """
+        let setextBlocks = StreamingBlockSplitter.split(setext, isStreaming: false)
+        XCTAssertEqual(setextBlocks, [.prose(index: 0, source: setext, isFinal: true)])
+
+        // `---` immediately after ATX heading, list item, or blockquote cannot be a setext underline.
+        let afterATX = "## Title\n---\nNext"
+        let afterATXBlocks = StreamingBlockSplitter.split(afterATX, isStreaming: false)
+        XCTAssertEqual(afterATXBlocks, [
+            .prose(index: 0, source: "## Title", isFinal: true),
+            .thematicBreak(index: 1, isFinal: true),
+            .prose(index: 2, source: "Next", isFinal: true),
+        ])
+
+        let afterList = "- Item\n---\nNext"
+        let afterListBlocks = StreamingBlockSplitter.split(afterList, isStreaming: false)
+        XCTAssertEqual(afterListBlocks, [
+            .prose(index: 0, source: "- Item", isFinal: true),
+            .thematicBreak(index: 1, isFinal: true),
+            .prose(index: 2, source: "Next", isFinal: true),
+        ])
+
+        // 4+ leading spaces is indented code, not a thematic break.
+        let indented = "    ---"
+        XCTAssertEqual(
+            StreamingBlockSplitter.split(indented, isStreaming: false),
+            [.prose(index: 0, source: "---", isFinal: true)]
+        )
+
+        // Streaming trailing `---` stays non-final until a newline arrives.
+        let streamingTrailing = "Above\n\n---"
+        XCTAssertEqual(StreamingBlockSplitter.split(streamingTrailing, isStreaming: true), [
+            .prose(index: 0, source: "Above", isFinal: true),
+            .thematicBreak(index: 1, isFinal: false),
+        ])
+        XCTAssertEqual(StreamingBlockSplitter.split(streamingTrailing + "\n", isStreaming: true), [
+            .prose(index: 0, source: "Above", isFinal: true),
+            .thematicBreak(index: 1, isFinal: true),
+        ])
+    }
+
+    @MainActor
+    func testMarkdownDividerUsesNativeNSBoxCellAndNestedThematicBreakAvoidsDashGlyphs() throws {
+        let previousScheme = MarkdownColorScheme.currentID
+        defer { MarkdownColorScheme.currentID = previousScheme }
+        MarkdownColorScheme.currentID = .santtyDark
+
+        let turn = AgentTurn(
+            id: "turn-hr",
+            providerID: .codex,
+            userText: "summarize",
+            status: .completed(.endTurn),
+            items: [
+                .assistantText(id: "msg-1", text: "Section A\n\n---\n\nSection B", isStreaming: false),
+            ]
+        )
+        let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
+        XCTAssertEqual(rows.count, 5)
+        guard case let .markdownDivider(dividerID, indentLevel) = rows[2] else {
+            return XCTFail("Expected native .markdownDivider row between prose rows, got \(rows)")
+        }
+        XCTAssertEqual(dividerID, "msg-1:hr:1")
+        XCTAssertEqual(indentLevel, 0)
+
+        let width: CGFloat = 680
+        let defaultHeight = AgentMarkdownDividerCellView.requiredHeight(typography: .default)
+        let zoomedHeight = AgentMarkdownDividerCellView.requiredHeight(typography: AgentPaneTypography(baseFontSize: 18))
+        XCTAssertGreaterThan(zoomedHeight, defaultHeight)
+
+        let cell = AgentMarkdownDividerCellView(frame: NSRect(x: 0, y: 0, width: width, height: defaultHeight))
+        cell.configure(typography: .default, indentLevel: 0)
+        cell.layoutSubtreeIfNeeded()
+
+        let expectedCol = AgentColumnMetrics.timelineColumnFrame(in: width, typography: .default, indentLevel: 0)
+        XCTAssertEqual(cell.separatorBox.boxType, .custom)
+        XCTAssertEqual(cell.separatorBox.frame.minX, expectedCol.x, accuracy: 0.5)
+        XCTAssertEqual(cell.separatorBox.frame.width, expectedCol.width, accuracy: 0.5)
+        XCTAssertEqual(cell.separatorBox.frame.height, 1, accuracy: 0.01)
+        XCTAssertEqual(cell.separatorBox.fillColor, MarkdownColorScheme.santtyDark.thematicBreak)
+
+        MarkdownColorScheme.currentID = .tokyoNight
+        cell.configure(typography: .default, indentLevel: 1)
+        cell.layoutSubtreeIfNeeded()
+        let indentedCol = AgentColumnMetrics.timelineColumnFrame(in: width, typography: .default, indentLevel: 1)
+        XCTAssertEqual(cell.separatorBox.frame.minX, indentedCol.x, accuracy: 0.5)
+        XCTAssertEqual(cell.separatorBox.frame.width, indentedCol.width, accuracy: 0.5)
+        XCTAssertEqual(cell.separatorBox.fillColor, MarkdownColorScheme.tokyoNight.thematicBreak)
+
+        // Nested thematic break inside a blockquote must also avoid literal Unicode dash text
+        // and emit `.santtyThematicBreak` with a valid NSLayoutManager line fragment.
+        let nestedMD = "> Part 1\n>\n> ---\n>\n> Part 2"
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(nestedMD, baseFontSize: 13, cacheable: false)
+        XCTAssertFalse(rendered.string.contains("──"), "Thematic break must not render as dash characters")
+
+        var foundRuleRange: NSRange?
+        var foundColor: NSColor?
+        rendered.enumerateAttribute(
+            .santtyThematicBreak,
+            in: NSRange(location: 0, length: rendered.length),
+            options: []
+        ) { value, range, _ in
+            if let color = value as? NSColor {
+                foundRuleRange = range
+                foundColor = color
+            }
+        }
+        let ruleRange = try XCTUnwrap(foundRuleRange, "Nested thematic break should carry .santtyThematicBreak")
+        XCTAssertEqual(foundColor, MarkdownColorScheme.tokyoNight.thematicBreak)
+
+        let style = try XCTUnwrap(
+            rendered.attribute(.paragraphStyle, at: ruleRange.location, effectiveRange: nil) as? NSParagraphStyle
+        )
+        XCTAssertGreaterThan(style.firstLineHeadIndent, 0, "Blockquote thematic break should retain blockquote indent")
+
+        let storage = NSTextStorage(attributedString: rendered)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 480, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: ruleRange, actualCharacterRange: nil)
+        XCTAssertGreaterThan(glyphRange.length, 0)
+        let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
+        XCTAssertGreaterThanOrEqual(lineRect.height, 12)
+    }
+
+    @MainActor
+    func testUnifiedModelPickerRailGlobalSearchCmdDigitsAndBusyLock() throws {
+        let neonAG = NativeAgentModelInfo(
+            id: "gemini-4-neon",
+            displayName: "Gemini 4 Neon",
+            reasoningOptions: [.init(id: "low"), .init(id: "medium"), .init(id: "high"), .init(id: "xhigh")],
+            defaultReasoningID: "high"
+        )
+        let carbonAG = NativeAgentModelInfo(
+            id: "gemini-4-carbon",
+            displayName: "Gemini 4 Carbon",
+            reasoningOptions: [.init(id: "medium")],
+            defaultReasoningID: "medium"
+        )
+        let neonPi = NativeAgentModelInfo(
+            id: "gemini-4-neon",
+            displayName: "Gemini 4 Neon",
+            detail: "github-copilot",
+            reasoningOptions: [.init(id: "low"), .init(id: "high")],
+            defaultReasoningID: "low"
+        )
+        let gptCodex = NativeAgentModelInfo(
+            id: "gpt-5.4",
+            displayName: "GPT-5.4",
+            reasoningOptions: [.init(id: "medium"), .init(id: "high")],
+            defaultReasoningID: "medium"
+        )
+
+        var probedProviders: [NativeAgentProviderID] = []
+        var committed: (NativeAgentProviderID, String?, String?)?
+
+        let picker = AgentModelPickerView(
+            providers: [.antigravity, .codex, .pi],
+            activeProviderID: .antigravity,
+            activeModelID: "gemini-4-neon",
+            activeReasoningEffort: "high",
+            modelsByProvider: [
+                .antigravity: [neonAG, carbonAG],
+                .pi: [neonPi],
+            ]
+        )
+        picker.onRequestProbeProvider = { probedProviders.append($0) }
+        picker.onCommit = { p, m, r in committed = (p, m, r) }
+
+        // Starts on active provider with rail visible
+        XCTAssertFalse(picker.isGlobalSearchActive)
+        XCTAssertEqual(picker.selectedProviderID, .antigravity)
+        XCTAssertEqual(picker.displayedEntries.map(\.model.id), ["gemini-4-neon", "gemini-4-carbon"])
+        XCTAssertEqual(AgentModelPickerView.shortModelLabel(for: "Gemini 4 Neon"), "4 Neon")
+        XCTAssertEqual(AgentModelPickerView.shortModelLabel(for: "GPT-5.4"), "GPT-5.4")
+
+        // Switching to uncached Codex triggers on-demand probe once; updateModels populates immediately
+        picker.selectProvider(.codex)
+        XCTAssertEqual(probedProviders, [.codex])
+        XCTAssertTrue(picker.displayedEntries.isEmpty)
+        picker.updateModels([gptCodex], for: .codex)
+        XCTAssertEqual(picker.displayedEntries.map(\.model.id), ["gpt-5.4"])
+
+        // Selecting Pi keeps its own reasoning state separate from Antigravity's same model ID
+        picker.selectProvider(.pi)
+        XCTAssertEqual(picker.displayedEntries.count, 1)
+        picker.cycleReasoning(by: 1) // Pi neon: low -> high
+        picker.selectProvider(.antigravity)
+        // Antigravity neon should still be "high", cycling +1 goes to "xhigh"
+        picker.cycleReasoning(by: 1)
+        picker.commitSelection()
+        XCTAssertEqual(committed?.0, .antigravity)
+        XCTAssertEqual(committed?.1, "gemini-4-neon")
+        XCTAssertEqual(committed?.2, "xhigh")
+
+        // Global search across all cached providers hides rail and returns matching models from both Antigravity & Pi
+        picker.applySearchFilter("neo")
+        XCTAssertTrue(picker.isGlobalSearchActive)
+        XCTAssertEqual(picker.displayedEntries.count, 2)
+        XCTAssertEqual(picker.displayedEntries[0].provider.id, .antigravity)
+        XCTAssertEqual(picker.displayedEntries[1].provider.id, .pi)
+
+        // ⌘2 quick-commit selects the 2nd visible row (Pi's Gemini 4 Neon with reasoning "high")
+        let cmd2 = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "2",
+            charactersIgnoringModifiers: "2",
+            isARepeat: false,
+            keyCode: 19
+        ))
+        XCTAssertTrue(picker.handleKeyDown(cmd2))
+        XCTAssertEqual(committed?.0, .pi)
+        XCTAssertEqual(committed?.1, "gemini-4-neon")
+        XCTAssertEqual(committed?.2, "high")
+
+        // Busy mode locks switching to other providers and restricts global search to active provider
+        let busyPicker = AgentModelPickerView(
+            providers: [.antigravity, .pi],
+            activeProviderID: .antigravity,
+            activeModelID: "gemini-4-neon",
+            activeReasoningEffort: "high",
+            modelsByProvider: [
+                .antigravity: [neonAG],
+                .pi: [neonPi],
+            ],
+            isBusy: true
+        )
+        busyPicker.selectProvider(.pi)
+        XCTAssertEqual(busyPicker.selectedProviderID, .antigravity)
+        busyPicker.applySearchFilter("neo")
+        XCTAssertEqual(busyPicker.displayedEntries.map(\.provider.id), [.antigravity])
+    }
+
+    @MainActor
+    func testSettingsStorePersistsCachedModelsByProvider() {
+        let suiteName = "NativeAgentSettingsStoreCacheTest.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let models = [
+            NativeAgentModelInfo(
+                id: "gpt-5.4",
+                displayName: "GPT-5.4",
+                detail: "openai",
+                reasoningOptions: [.init(id: "medium"), .init(id: "high")],
+                defaultReasoningID: "medium"
+            ),
+        ]
+
+        let store1 = NativeAgentSettingsStore(defaults: defaults)
+        store1.cacheModels(models, for: .codex)
+        XCTAssertEqual(store1.cachedModels(for: .codex), models)
+
+        let store2 = NativeAgentSettingsStore(defaults: defaults)
+        XCTAssertEqual(store2.cachedModels(for: .codex), models)
+    }
+
+    @MainActor
+    func testUnifiedModelCommandReplacesAgentCommandAndSwitchesProviderWithModel() async throws {
+        final class StubProviderAdapter: AgentProviderAdapter, @unchecked Sendable {
+            let providerID: NativeAgentProviderID
+            let models: [NativeAgentModelInfo]
+            let events: AsyncStream<AgentSessionEvent>
+            private let continuation: AsyncStream<AgentSessionEvent>.Continuation
+            private(set) var receivedStartRequest: AgentSessionStartRequest?
+            private(set) var stopCount = 0
+
+            init(providerID: NativeAgentProviderID, models: [NativeAgentModelInfo]) {
+                self.providerID = providerID
+                self.models = models
+                var cont: AsyncStream<AgentSessionEvent>.Continuation!
+                self.events = AsyncStream { cont = $0 }
+                self.continuation = cont
+            }
+
+            func startSession(_ request: AgentSessionStartRequest) async throws -> AgentSessionStartResult {
+                receivedStartRequest = request
+                let resolved = NativeAgentModelInfo.resolveSelection(
+                    requestedModelID: request.modelID,
+                    requestedReasoningEffort: request.reasoningEffort,
+                    in: models
+                )
+                let modelID = resolved?.modelID ?? models.first?.id
+                let effort = resolved?.reasoningEffort ?? models.first?.defaultReasoningID
+                let result = AgentSessionStartResult(
+                    sessionID: "sess-\(providerID.rawValue)",
+                    serverName: providerID.rawValue,
+                    serverVersion: "1.0",
+                    capabilities: NativeAgentCapabilities(supportsModelSelection: true),
+                    models: models,
+                    selectedModelID: modelID,
+                    selectedReasoningEffort: effort
+                )
+                continuation.yield(.sessionReady(
+                    sessionID: result.sessionID,
+                    serverName: result.serverName,
+                    serverVersion: result.serverVersion,
+                    capabilities: result.capabilities,
+                    models: result.models,
+                    selectedModelID: result.selectedModelID,
+                    selectedReasoningEffort: result.selectedReasoningEffort
+                ))
+                return result
+            }
+
+            func sendPrompt(_ request: AgentPromptRequest) async throws {}
+            func cancelTurn() async throws {}
+            func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {}
+            func setModel(_ modelID: String, reasoningEffort: String?) async throws {}
+            func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {}
+            func stop() async {
+                stopCount += 1
+                continuation.finish()
+            }
+        }
+
+        let suiteName = "UnifiedModelPaneTest.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settingsStore = NativeAgentSettingsStore(defaults: defaults)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UnifiedModelPane-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let codexModels = [
+            NativeAgentModelInfo(
+                id: "gpt-5.4",
+                displayName: "GPT-5.4",
+                reasoningOptions: [.init(id: "low"), .init(id: "high")],
+                defaultReasoningID: "low"
+            ),
+        ]
+        var createdCodexAdapters: [StubProviderAdapter] = []
+
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("threads", isDirectory: true)),
+            settingsStore: settingsStore,
+            adapterFactory: { providerID in
+                if providerID == .codex {
+                    let adapter = StubProviderAdapter(providerID: .codex, models: codexModels)
+                    createdCodexAdapters.append(adapter)
+                    return adapter
+                }
+                return StubProviderAdapter(
+                    providerID: providerID,
+                    models: [NativeAgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon")]
+                )
+            }
+        )
+
+        // Commands palette includes /model and excludes removed /agent
+        let commandsPage = controller.makeCommandsPalettePage()
+        let items = await commandsPage.loadItems("", 0)
+        XCTAssertTrue(items.contains { $0.id == "composer.model" })
+        XCTAssertFalse(items.contains { $0.id == "composer.agent" })
+
+        // Cross-provider switch applies exact chosen model & reasoning effort in one step and caches models
+        await controller.switchProviderAsync(to: .codex, modelID: "gpt-5.4", reasoningEffort: "high")
+        XCTAssertEqual(controller.providerID, .codex)
+        XCTAssertEqual(controller.state.selectedModelID, "gpt-5.4")
+        XCTAssertEqual(controller.state.selectedReasoningEffort, "high")
+        XCTAssertEqual(createdCodexAdapters.last?.receivedStartRequest?.modelID, "gpt-5.4")
+        XCTAssertEqual(createdCodexAdapters.last?.receivedStartRequest?.reasoningEffort, "high")
+        XCTAssertEqual(settingsStore.cachedModels(for: .codex), codexModels)
+        XCTAssertEqual(settingsStore.lastUsedModelSelection(for: .codex)?.modelID, "gpt-5.4")
+        XCTAssertEqual(settingsStore.lastUsedModelSelection(for: .codex)?.reasoningEffort, "high")
+
+        let target = PaneCloseTarget(
+            id: controller.id,
+            owner: controller,
+            validate: { try controller.closeHandle.validate($0) },
+            begin: { try controller.closeHandle.begin($0) },
+            finish: { try await controller.closeHandle.finish($0) },
+            isCurrent: { true }
+        )
+        try await PaneCloseTransaction.perform([target], intent: .terminate) {}
     }
 }

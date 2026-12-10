@@ -43,12 +43,22 @@ final class CommandPaletteView: NSView {
     private let vibrancyView = AppAppearanceDefaults.makeVibrancyView()
     private let searchContainerView: CommandPaletteSearchContainerView
     private let scrollView = NSScrollView()
+    private let viewportFadeMaskLayer = CAGradientLayer()
     private let tableView = CommandPaletteTableView()
     private let tableColumn = NSTableColumn(identifier: .commandPaletteCommand)
     private let searchField = NSTextField()
     private let kindPicker = NSSegmentedControl(
         labels: ["All"] + PaletteItemKind.allCases.map(\.rawValue), trackingMode: .selectOne,
         target: nil, action: nil)
+
+    static let viewportFadeHeight: CGFloat = 24
+    static let viewportFadeRange: CGFloat = 24
+    static let viewportFadeEdgeAlpha: CGFloat = 0.0
+    static let viewportFadeOuterAlpha: CGFloat = 0.28
+    static let viewportFadeMidAlpha: CGFloat = 0.65
+
+    private(set) var topFadeOpacity: CGFloat = 0
+    private(set) var bottomFadeOpacity: CGFloat = 0
 
     // Sub-page chrome (breadcrumb header + scope filter + empty state)
     private let subpageHeaderView = NSView()
@@ -90,6 +100,15 @@ final class CommandPaletteView: NSView {
         }
         return false
     }
+    var isViewportFadeMaskActive: Bool {
+        scrollView.contentView.layer?.mask === viewportFadeMaskLayer
+    }
+    var viewportFadeMaskColors: [CGColor] {
+        (viewportFadeMaskLayer.colors as? [CGColor]) ?? []
+    }
+    var viewportFadeMaskLocations: [Double] {
+        (viewportFadeMaskLayer.locations ?? []).map(\.doubleValue)
+    }
 
     init(
         commands: [AppCommand] = [],
@@ -121,6 +140,7 @@ final class CommandPaletteView: NSView {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         if let embeddedKeyMonitor {
             NSEvent.removeMonitor(embeddedKeyMonitor)
         }
@@ -148,11 +168,13 @@ final class CommandPaletteView: NSView {
         } else if window != nil, isEmbeddedSessionActive {
             installEmbeddedMonitorsIfNeeded()
         }
+        updateViewportFadeMask()
     }
 
     override func layout() {
         super.layout()
         tableColumn.width = scrollView.contentSize.width
+        updateViewportFadeMask()
     }
 
     func focusSearchField(moveCaretToEnd: Bool = false) {
@@ -319,8 +341,9 @@ final class CommandPaletteView: NSView {
                let idx = filteredCommands.firstIndex(where: { $0.id == rootSavedSelectedID }) {
                 selectedIndex = idx
                 updateTableSelection()
-                tableView.scrollRowToVisible(idx)
+                scrollRowToVisibleClearingFade(idx)
             }
+            updateViewportFadeMask()
         }
         return true
     }
@@ -353,11 +376,14 @@ final class CommandPaletteView: NSView {
                 ?? loaded.firstIndex(where: \.isEnabled)
                 ?? loaded.indices.first
             self.tableView.reloadData()
+            // Settle the clip bounds before scrolling and computing the first fade for these rows.
+            self.layoutSubtreeIfNeeded()
             self.updateTableSelection()
             if let idx = self.selectedIndex {
-                self.tableView.scrollRowToVisible(idx)
+                self.scrollRowToVisibleClearingFade(idx)
             }
             self.updateSubpageEmptyState(for: current, query: query, filterIndex: filterIndex)
+            self.updateViewportFadeMask()
         }
     }
 
@@ -511,6 +537,17 @@ final class CommandPaletteView: NSView {
             right: 0
         )
         scrollView.documentView = tableView
+        scrollView.contentView.drawsBackground = false
+        scrollView.contentView.wantsLayer = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        viewportFadeMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        viewportFadeMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(scrollBoundsChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
         panelView.addSubview(scrollView, positioned: .below, relativeTo: searchContainerView)
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -705,6 +742,7 @@ final class CommandPaletteView: NSView {
             ?? filteredCommands.indices.first
         tableView.reloadData()
         updateTableSelection()
+        updateViewportFadeMask()
     }
 
     private func moveSelection(by direction: Int) {
@@ -727,7 +765,121 @@ final class CommandPaletteView: NSView {
             (currentEnabledPosition + direction + enabledIndices.count) % enabledIndices.count
         self.selectedIndex = enabledIndices[nextPosition]
         updateTableSelection()
-        tableView.scrollRowToVisible(enabledIndices[nextPosition])
+        scrollRowToVisibleClearingFade(enabledIndices[nextPosition])
+    }
+
+    private func scrollRowToVisibleClearingFade(_ row: Int) {
+        let rowCount = tableView.numberOfRows
+        guard row >= 0, row < rowCount else { return }
+        let rowRect = tableView.rect(ofRow: row)
+        let clipHeight = scrollView.contentView.bounds.height
+        guard clipHeight > rowRect.height else {
+            tableView.scrollRowToVisible(row)
+            updateViewportFadeMask()
+            return
+        }
+        let maxMargin = max(0, min(Self.viewportFadeHeight, (clipHeight - rowRect.height) * 0.5))
+        let minY = row > 0 ? rowRect.minY - maxMargin : 0
+        let maxY = row < rowCount - 1 ? rowRect.maxY + maxMargin : tableView.bounds.maxY
+        let expandedRect = NSRect(
+            x: rowRect.origin.x,
+            y: minY,
+            width: rowRect.width,
+            height: max(rowRect.height, maxY - minY)
+        ).intersection(tableView.bounds)
+        if !expandedRect.isNull, !expandedRect.isEmpty {
+            tableView.scrollToVisible(expandedRect)
+        } else {
+            tableView.scrollRowToVisible(row)
+        }
+        updateViewportFadeMask()
+    }
+
+    @objc private func scrollBoundsChanged() {
+        updateViewportFadeMask()
+    }
+
+    private func updateViewportFadeMask() {
+        let clipView = scrollView.contentView
+        let clipBounds = clipView.bounds
+        let rowCount = tableView.numberOfRows
+        guard clipBounds.height > 1,
+              !filteredCommands.isEmpty,
+              rowCount > 0 else {
+            topFadeOpacity = 0
+            bottomFadeOpacity = 0
+            if clipView.layer?.mask != nil {
+                clipView.layer?.mask = nil
+            }
+            return
+        }
+
+        let firstRowMinY = tableView.rect(ofRow: 0).minY
+        let lastRowMaxY = tableView.rect(ofRow: rowCount - 1).maxY
+
+        let topOverlap = max(0, clipBounds.minY - firstRowMinY)
+        let bottomOverlap = max(0, lastRowMaxY - clipBounds.maxY)
+
+        let topProgress = min(1, topOverlap / Self.viewportFadeRange)
+        let bottomProgress = min(1, bottomOverlap / Self.viewportFadeRange)
+        let nextTopOpacity = topProgress * topProgress * (3 - 2 * topProgress)
+        let nextBottomOpacity = bottomProgress * bottomProgress * (3 - 2 * bottomProgress)
+
+        guard nextTopOpacity > 0.001 || nextBottomOpacity > 0.001 else {
+            topFadeOpacity = 0
+            bottomFadeOpacity = 0
+            if clipView.layer?.mask != nil {
+                clipView.layer?.mask = nil
+            }
+            return
+        }
+
+        topFadeOpacity = nextTopOpacity
+        bottomFadeOpacity = nextBottomOpacity
+
+        let totalH = clipBounds.height
+        let fadeH = min(Self.viewportFadeHeight, totalH * 0.45)
+
+        let topOuterLoc = max(0, min(1, (fadeH * 0.35) / totalH))
+        let topMidLoc = max(topOuterLoc, min(1, (fadeH * 0.70) / totalH))
+        let topEndLoc = max(topMidLoc, min(1, fadeH / totalH))
+
+        let bottomStartLoc = max(topEndLoc, min(1, (totalH - fadeH) / totalH))
+        let bottomMidLoc = max(bottomStartLoc, min(1, (totalH - fadeH * 0.70) / totalH))
+        let bottomOuterLoc = max(bottomMidLoc, min(1, (totalH - fadeH * 0.35) / totalH))
+
+        func maskedColor(opacity: CGFloat, targetResidualAlpha: CGFloat) -> CGColor {
+            let alpha = 1.0 - opacity * (1.0 - targetResidualAlpha)
+            return NSColor.black.withAlphaComponent(alpha).cgColor
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        viewportFadeMaskLayer.frame = clipBounds
+        viewportFadeMaskLayer.locations = [
+            NSNumber(value: 0.0),
+            NSNumber(value: Double(topOuterLoc)),
+            NSNumber(value: Double(topMidLoc)),
+            NSNumber(value: Double(topEndLoc)),
+            NSNumber(value: Double(bottomStartLoc)),
+            NSNumber(value: Double(bottomMidLoc)),
+            NSNumber(value: Double(bottomOuterLoc)),
+            NSNumber(value: 1.0),
+        ]
+        viewportFadeMaskLayer.colors = [
+            maskedColor(opacity: nextTopOpacity, targetResidualAlpha: Self.viewportFadeEdgeAlpha),
+            maskedColor(opacity: nextTopOpacity, targetResidualAlpha: Self.viewportFadeOuterAlpha),
+            maskedColor(opacity: nextTopOpacity, targetResidualAlpha: Self.viewportFadeMidAlpha),
+            NSColor.black.cgColor,
+            NSColor.black.cgColor,
+            maskedColor(opacity: nextBottomOpacity, targetResidualAlpha: Self.viewportFadeMidAlpha),
+            maskedColor(opacity: nextBottomOpacity, targetResidualAlpha: Self.viewportFadeOuterAlpha),
+            maskedColor(opacity: nextBottomOpacity, targetResidualAlpha: Self.viewportFadeEdgeAlpha),
+        ]
+        if clipView.layer?.mask !== viewportFadeMaskLayer {
+            clipView.layer?.mask = viewportFadeMaskLayer
+        }
+        CATransaction.commit()
     }
 
     private func updateTableSelection() {

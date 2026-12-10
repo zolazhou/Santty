@@ -55,7 +55,6 @@ struct AgentCompletionItem: Equatable, Sendable {
     enum Action: Equatable, Sendable {
         case insertText(String)
         case builtInSessionsPicker
-        case builtInAgentPicker
         case builtInNewSession
         case builtInModelPicker
         case builtInPermissionPicker
@@ -86,116 +85,6 @@ struct AgentCompletionItem: Equatable, Sendable {
         self.badge = badge
         self.isSkill = isSkill
         self.action = action
-    }
-}
-
-/// Fast off-MainActor local directory indexer for `@` file mentions (skips build & VCS directories).
-actor WorkspaceFileIndex {
-    private static let skippedDirectoryNames: Set<String> = [
-        ".git", ".hg", ".svn", "node_modules", ".build", "Derived", "DerivedData",
-        "Pods", "target", ".venv", "__pycache__", ".swiftpm", "dist", ".next",
-    ]
-
-    private var cachedDirectory: String?
-    private var cachedFiles: [String] = []
-    private var cachedAt: Date?
-
-    func search(in directory: String, query: String, limit: Int = 20) async -> [String] {
-        let files = await loadFiles(in: directory)
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return Array(files.prefix(limit))
-        }
-        let lowerQuery = trimmed.lowercased()
-        var scored: [(rank: Int, path: String)] = []
-        scored.reserveCapacity(min(files.count, 128))
-
-        for path in files {
-            let lowerPath = path.lowercased()
-            let fileName = (path as NSString).lastPathComponent.lowercased()
-            if fileName == lowerQuery {
-                scored.append((0, path))
-            } else if fileName.hasPrefix(lowerQuery) {
-                scored.append((1, path))
-            } else if fileName.contains(lowerQuery) {
-                scored.append((2, path))
-            } else if lowerPath.contains(lowerQuery) {
-                scored.append((3, path))
-            } else if fuzzySubsequenceMatch(query: lowerQuery, in: lowerPath) {
-                scored.append((4, path))
-            }
-        }
-
-        scored.sort { lhs, rhs in
-            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-            if lhs.path.count != rhs.path.count { return lhs.path.count < rhs.path.count }
-            return lhs.path < rhs.path
-        }
-        return Array(scored.prefix(limit).map(\.path))
-    }
-
-    func invalidate() {
-        cachedDirectory = nil
-        cachedFiles = []
-        cachedAt = nil
-    }
-
-    private func loadFiles(in directory: String) async -> [String] {
-        if cachedDirectory == directory,
-           let cachedAt,
-           Date().timeIntervalSince(cachedAt) < 30,
-           !cachedFiles.isEmpty {
-            return cachedFiles
-        }
-
-        let scanned = await Task.detached(priority: .utility) { () -> [String] in
-            Self.scanDirectory(directory, maxFiles: 4_000, maxDepth: 7)
-        }.value
-        cachedDirectory = directory
-        cachedFiles = scanned
-        cachedAt = Date()
-        return scanned
-    }
-
-    private static func scanDirectory(_ directory: String, maxFiles: Int, maxDepth: Int) -> [String] {
-        let rootURL = URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL
-        let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: rootURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        var results: [String] = []
-        results.reserveCapacity(256)
-
-        for case let fileURL as URL in enumerator {
-            if results.count >= maxFiles { break }
-            let name = fileURL.lastPathComponent
-            let values = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-            if values?.isDirectory == true {
-                if skippedDirectoryNames.contains(name) || enumerator.level >= maxDepth {
-                    enumerator.skipDescendants()
-                }
-                continue
-            }
-            guard values?.isRegularFile == true else { continue }
-            let fullPath = fileURL.standardizedFileURL.path
-            if fullPath.hasPrefix(rootPrefix) {
-                results.append(String(fullPath.dropFirst(rootPrefix.count)))
-            }
-        }
-        return results.sorted()
-    }
-
-    private func fuzzySubsequenceMatch(query: String, in text: String) -> Bool {
-        var idx = text.startIndex
-        for ch in query {
-            guard let found = text[idx...].firstIndex(of: ch) else { return false }
-            idx = text.index(after: found)
-        }
-        return true
     }
 }
 
@@ -290,6 +179,9 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
     required init?(coder: NSCoder) { nil }
 
     func update(items: [AgentCompletionItem]) {
+        if !items.isEmpty, isShown, self.items == items {
+            return
+        }
         self.items = items
         guard !items.isEmpty else {
             close()
@@ -470,7 +362,7 @@ private final class AgentCompletionRowCell: NSTableCellView {
         let combined = NSMutableAttributedString(
             string: item.title,
             attributes: [
-                .font: NSFont.systemFont(ofSize: typography.completionFontSize, weight: .semibold),
+                .font: typography.bodyFont(ofSize: typography.completionFontSize, weight: .semibold),
                 .foregroundColor: NSColor.white.withAlphaComponent(0.95),
             ]
         )
@@ -478,7 +370,7 @@ private final class AgentCompletionRowCell: NSTableCellView {
             combined.append(NSAttributedString(
                 string: "   \(subtitle)",
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: typography.completionFontSize, weight: .regular),
+                    .font: typography.bodyFont(ofSize: typography.completionFontSize, weight: .regular),
                     .foregroundColor: NSColor.white.withAlphaComponent(0.55),
                 ]
             ))
@@ -487,6 +379,7 @@ private final class AgentCompletionRowCell: NSTableCellView {
 
         if let badge = item.badge, !badge.isEmpty {
             badgeContainerView.isHidden = false
+            badgeLabel.font = typography.bodyFont(ofSize: typography.chromeScaled(10.5), weight: .semibold)
             badgeLabel.stringValue = badge
             badgeLabel.textColor = NSColor(srgbRed: 0.85, green: 0.74, blue: 1.0, alpha: 0.96)
         } else {

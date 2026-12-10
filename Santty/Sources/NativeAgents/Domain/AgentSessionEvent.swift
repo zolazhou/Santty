@@ -9,6 +9,7 @@ enum AgentToolCallKind: String, Codable, Sendable, Equatable {
     case execute
     case think
     case fetch
+    case mcp
     case other
 
     init(rawACPValue: String?) {
@@ -21,6 +22,7 @@ enum AgentToolCallKind: String, Codable, Sendable, Equatable {
         case "execute", "bash", "command", "terminal": self = .execute
         case "think": self = .think
         case "fetch", "web": self = .fetch
+        case "mcp", "mcp_tool", "mcptool", "mcptoolcall": self = .mcp
         default: self = .other
         }
     }
@@ -156,6 +158,147 @@ struct AgentApprovalRequest: Sendable, Equatable, Identifiable {
     }
 }
 
+struct AgentQuestionOption: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let description: String?
+
+    init(id: String, label: String, description: String? = nil) {
+        self.id = id
+        self.label = label
+        self.description = description
+    }
+}
+
+enum AgentQuestionInputKind: String, Codable, Sendable, Equatable {
+    case singleSelect
+    case multiSelect
+    case text
+}
+
+struct AgentQuestionItem: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let header: String?
+    let prompt: String
+    let inputKind: AgentQuestionInputKind
+    let options: [AgentQuestionOption]
+    let allowsOther: Bool
+    let isSecret: Bool
+    let isRequired: Bool
+    let placeholder: String?
+    let defaultValue: String?
+
+    init(
+        id: String,
+        header: String? = nil,
+        prompt: String,
+        inputKind: AgentQuestionInputKind = .singleSelect,
+        options: [AgentQuestionOption] = [],
+        allowsOther: Bool = false,
+        isSecret: Bool = false,
+        isRequired: Bool = false,
+        placeholder: String? = nil,
+        defaultValue: String? = nil
+    ) {
+        self.id = id
+        self.header = header
+        self.prompt = prompt
+        self.inputKind = inputKind
+        self.options = options
+        self.allowsOther = allowsOther
+        self.isSecret = isSecret
+        self.isRequired = isRequired
+        self.placeholder = placeholder
+        self.defaultValue = defaultValue
+    }
+}
+
+struct AgentQuestionRequest: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let toolCallID: String?
+    let title: String?
+    let questions: [AgentQuestionItem]
+
+    init(
+        id: String,
+        toolCallID: String? = nil,
+        title: String? = nil,
+        questions: [AgentQuestionItem]
+    ) {
+        self.id = id
+        self.toolCallID = toolCallID
+        self.title = title
+        self.questions = questions
+    }
+}
+
+struct AgentQuestionAnswer: Codable, Sendable, Equatable {
+    let questionID: String
+    let selectedOptionIDs: [String]
+    let customText: String?
+    let displayValues: [String]
+
+    init(
+        questionID: String,
+        selectedOptionIDs: [String] = [],
+        customText: String? = nil,
+        displayValues: [String] = []
+    ) {
+        self.questionID = questionID
+        self.selectedOptionIDs = selectedOptionIDs
+        self.customText = customText
+        self.displayValues = displayValues
+    }
+
+    var isEmpty: Bool {
+        selectedOptionIDs.isEmpty
+            && (customText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && displayValues.isEmpty
+    }
+
+    var formattedDisplayText: String {
+        if !displayValues.isEmpty {
+            return displayValues.joined(separator: ", ")
+        }
+        if let customText {
+            let trimmed = customText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return selectedOptionIDs.joined(separator: ", ")
+    }
+
+    /// Returns a redacted copy suitable for transcript rendering and persistence when `isSecret` is set.
+    func sanitizedForDisplay(isSecret: Bool) -> AgentQuestionAnswer {
+        guard isSecret, !isEmpty else { return self }
+        return AgentQuestionAnswer(
+            questionID: questionID,
+            selectedOptionIDs: [],
+            customText: nil,
+            displayValues: ["••••••••"]
+        )
+    }
+}
+
+enum AgentQuestionResolution: Codable, Sendable, Equatable {
+    case answered([AgentQuestionAnswer])
+    case cancelled
+
+    func sanitizedForDisplay(using request: AgentQuestionRequest) -> AgentQuestionResolution {
+        switch self {
+        case .cancelled:
+            return .cancelled
+        case let .answered(answers):
+            let secretIDs = Set(request.questions.filter(\.isSecret).map(\.id))
+            guard !secretIDs.isEmpty else { return self }
+            return .answered(answers.map { answer in
+                answer.sanitizedForDisplay(isSecret: secretIDs.contains(answer.questionID))
+            })
+        }
+    }
+}
+
 enum AgentPlanStatus: String, Codable, Sendable, Equatable {
     case pending
     case inProgress
@@ -282,6 +425,8 @@ enum AgentSessionEvent: Sendable, Equatable {
     case approvalRequested(AgentApprovalRequest)
     case approvalAutoApproved(AgentApprovalRequest, decision: AgentApprovalDecision)
     case approvalResolved(requestID: String, decision: AgentApprovalDecision)
+    case questionRequested(AgentQuestionRequest)
+    case questionResolved(requestID: String, resolution: AgentQuestionResolution)
     case planUpdated(turnID: String?, entries: [AgentPlanEntry])
     case turnCompleted(turnID: String?, stopReason: AgentStopReason, usage: AgentTokenUsage?)
     case notice(String)

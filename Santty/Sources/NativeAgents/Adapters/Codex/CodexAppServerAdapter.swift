@@ -24,7 +24,9 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
     private var latestUsage: AgentTokenUsage?
     private var turnCompletionWaiter: CheckedContinuation<Void, Error>?
     private var pendingApprovals: [String: CheckedContinuation<AgentApprovalDecision, Never>] = [:]
+    private var pendingQuestions: [String: CheckedContinuation<AgentQuestionResolution, Never>] = [:]
     private var approvalCounter: UInt64 = 0
+    private var questionCounter: UInt64 = 0
     private var isStopped = false
 
     init(transportFactory: @escaping TransportFactory) {
@@ -106,14 +108,25 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
                 defaultReasoning = parsed.defaultReasoningEffort
             }
 
-            let effectiveModel = request.modelID ?? defaultModel
+            let resolvedRequested = NativeAgentModelInfo.resolveSelection(
+                requestedModelID: request.modelID,
+                requestedReasoningEffort: request.reasoningEffort,
+                in: models
+            )
+            let effectiveModel: String?
+            let effectiveReasoning: String?
+            if let resolvedRequested {
+                effectiveModel = resolvedRequested.modelID
+                effectiveReasoning = resolvedRequested.reasoningEffort
+            } else {
+                effectiveModel = defaultModel
+                effectiveReasoning = models.first(where: { $0.id == defaultModel })?.defaultReasoningID
+                    ?? defaultReasoning
+            }
             self.selectedModelID = effectiveModel
-            let effectiveReasoning = request.reasoningEffort
-                ?? models.first(where: { $0.id == effectiveModel })?.defaultReasoningID
-                ?? defaultReasoning
             self.selectedReasoningEffort = effectiveReasoning
 
-            let policy = CodexAppServerProtocol.policyConfig(for: request.permissionMode)
+            let policy = CodexAppServerProtocol.policyConfig(for: self.permissionMode)
             var threadParams: [String: AgentJSONValue] = [
                 "cwd": .string(request.workingDirectory),
                 "approvalPolicy": policy.approvalPolicy,
@@ -297,6 +310,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
     func cancelTurn() async throws {
         guard let client = rpcClient, let threadID else { return }
         cancelAllPendingApprovals()
+        cancelAllPendingQuestions()
         guard let serverTurnID = activeServerTurnID else { return }
         _ = try? await client.call(
             method: "turn/interrupt",
@@ -314,6 +328,12 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         waiting.resume(returning: decision)
     }
 
+    func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
+        guard let waiting = pendingQuestions.removeValue(forKey: requestID) else { return }
+        continuation.yield(.questionResolved(requestID: requestID, resolution: resolution))
+        waiting.resume(returning: resolution)
+    }
+
     func setModel(_ modelID: String, reasoningEffort: String?) async throws {
         selectedModelID = modelID
         selectedReasoningEffort = reasoningEffort
@@ -328,6 +348,7 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         guard !isStopped else { return }
         isStopped = true
         cancelAllPendingApprovals()
+        cancelAllPendingQuestions()
         finishTurnWaiter(with: .failure(AgentTransportError("Codex session stopped", kind: .closed)))
         if let client = rpcClient {
             await client.close()
@@ -462,10 +483,51 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
              "applyPatchApproval",
              "item/permissions/requestApproval":
             return await handleApproval(method: request.method, params: request.params)
+        case "item/tool/requestUserInput":
+            return await handleUserInputRequest(params: request.params)
+        case "mcpServer/elicitation/request":
+            return await handleMCPElicitationRequest(params: request.params)
         default:
             return .failure(
                 JSONRPCErrorObject(code: -32601, message: "Santty Codex client does not handle '\(request.method)'")
             )
+        }
+    }
+
+    private func handleUserInputRequest(params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
+        questionCounter &+= 1
+        let requestID = "codex-q-\(UUID().uuidString.prefix(8))-\(questionCounter)"
+        guard let questionRequest = AgentQuestionProtocol.parseStructuredQuestions(requestID: requestID, params: params) else {
+            return .failure(JSONRPCErrorObject(code: -32602, message: "Malformed user input question request"))
+        }
+        let resolution = await awaitQuestionResolution(for: questionRequest)
+        return .success(AgentQuestionProtocol.encodeCodexUserInputResponse(resolution))
+    }
+
+    private func handleMCPElicitationRequest(params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
+        questionCounter &+= 1
+        let requestID = "codex-elicit-\(UUID().uuidString.prefix(8))-\(questionCounter)"
+        guard let parsed = AgentQuestionProtocol.parseFormElicitation(requestID: requestID, params: params) else {
+            return .failure(JSONRPCErrorObject(code: -32602, message: "Unsupported or malformed MCP elicitation request"))
+        }
+        let resolution = await awaitQuestionResolution(for: parsed.request)
+        return .success(AgentQuestionProtocol.encodeElicitationResponse(resolution, fieldTypes: parsed.fieldTypes))
+    }
+
+    private func awaitQuestionResolution(for request: AgentQuestionRequest) async -> AgentQuestionResolution {
+        continuation.yield(.questionRequested(request))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<AgentQuestionResolution, Never>) in
+                if isStopped {
+                    cont.resume(returning: .cancelled)
+                } else {
+                    pendingQuestions[request.id] = cont
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelPendingQuestion(requestID: request.id)
+            }
         }
     }
 
@@ -526,6 +588,21 @@ actor CodexAppServerAdapter: AgentProviderAdapter {
         pendingApprovals.removeAll()
         for (requestID, waiting) in all {
             continuation.yield(.approvalResolved(requestID: requestID, decision: .cancelled))
+            waiting.resume(returning: .cancelled)
+        }
+    }
+
+    private func cancelPendingQuestion(requestID: String) {
+        guard let waiting = pendingQuestions.removeValue(forKey: requestID) else { return }
+        continuation.yield(.questionResolved(requestID: requestID, resolution: .cancelled))
+        waiting.resume(returning: .cancelled)
+    }
+
+    private func cancelAllPendingQuestions() {
+        let all = pendingQuestions
+        pendingQuestions.removeAll()
+        for (requestID, waiting) in all {
+            continuation.yield(.questionResolved(requestID: requestID, resolution: .cancelled))
             waiting.resume(returning: .cancelled)
         }
     }

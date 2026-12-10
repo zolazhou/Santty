@@ -1,6 +1,11 @@
 import Combine
 import Foundation
 
+struct NativeAgentModelSelection: Codable, Sendable, Equatable {
+    let modelID: String
+    let reasoningEffort: String?
+}
+
 /// Central `@MainActor` settings & catalog store for native agents, built-in path overrides,
 /// managed ACP Registry adapters, and user-defined Custom ACP commands.
 @MainActor
@@ -13,10 +18,18 @@ final class NativeAgentSettingsStore: ObservableObject {
     private let overridesKey = "nativeAgents.executableOverrides.v1"
     private let customAgentsKey = "nativeAgents.customACPAgents.v1"
     private let lastUsedProviderKey = "nativeAgents.lastUsedProviderID.v1"
+    private let lastUsedModelsKey = "nativeAgents.lastUsedModelsByProvider.v1"
+    private let lastUsedPermissionModeKey = "nativeAgents.lastUsedPermissionMode.v1"
+    private let lastUsedPermissionModesKey = "nativeAgents.lastUsedPermissionModesByProvider.v1"
+    private let cachedModelsKey = "nativeAgents.cachedModelsByProvider.v1"
 
     @Published private(set) var executableOverrides: [String: String] = [:]
     @Published private(set) var customAgents: [CustomACPAgentConfig] = []
     @Published private(set) var lastUsedProviderID: NativeAgentProviderID?
+    @Published private(set) var lastUsedModelsByProvider: [String: NativeAgentModelSelection] = [:]
+    @Published private(set) var lastUsedPermissionMode: NativeAgentPermissionMode?
+    @Published private(set) var lastUsedPermissionModesByProvider: [String: NativeAgentPermissionMode] = [:]
+    @Published private(set) var cachedModelsByProvider: [String: [NativeAgentModelInfo]] = [:]
     @Published private(set) var installedManagedAdapters: [InstalledManagedAdapter] = []
     @Published private(set) var registryEntries: [ACPRegistryEntry] = []
     @Published private(set) var isLoadingRegistry = false
@@ -45,12 +58,83 @@ final class NativeAgentSettingsStore: ObservableObject {
            !rawLastUsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lastUsedProviderID = NativeAgentProviderID(rawValue: rawLastUsed)
         }
+        if let data = defaults.data(forKey: lastUsedModelsKey),
+           let decoded = try? JSONDecoder().decode([String: NativeAgentModelSelection].self, from: data) {
+            lastUsedModelsByProvider = decoded
+        }
+        if let rawMode = defaults.string(forKey: lastUsedPermissionModeKey),
+           let decodedMode = NativeAgentPermissionMode(rawValue: rawMode) {
+            lastUsedPermissionMode = decodedMode
+        }
+        if let data = defaults.data(forKey: lastUsedPermissionModesKey),
+           let decoded = try? JSONDecoder().decode([String: NativeAgentPermissionMode].self, from: data) {
+            lastUsedPermissionModesByProvider = decoded
+        }
+        if let data = defaults.data(forKey: cachedModelsKey),
+           let decoded = try? JSONDecoder().decode([String: [NativeAgentModelInfo]].self, from: data) {
+            cachedModelsByProvider = decoded
+        }
     }
 
     func recordLastUsedProvider(_ providerID: NativeAgentProviderID) {
         guard !providerID.rawValue.isEmpty else { return }
         lastUsedProviderID = providerID
         defaults.set(providerID.rawValue, forKey: lastUsedProviderKey)
+    }
+
+    func lastUsedModelSelection(for providerID: NativeAgentProviderID) -> NativeAgentModelSelection? {
+        lastUsedModelsByProvider[providerID.rawValue]
+    }
+
+    func recordLastUsedModel(
+        _ modelID: String,
+        reasoningEffort: String?,
+        for providerID: NativeAgentProviderID
+    ) {
+        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !providerID.rawValue.isEmpty, !trimmedModel.isEmpty else { return }
+        let trimmedEffort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedEffort = (trimmedEffort?.isEmpty == false) ? trimmedEffort : nil
+        lastUsedModelsByProvider[providerID.rawValue] = NativeAgentModelSelection(
+            modelID: trimmedModel,
+            reasoningEffort: normalizedEffort
+        )
+        persistLastUsedModels()
+    }
+
+    func lastUsedPermissionMode(for providerID: NativeAgentProviderID) -> NativeAgentPermissionMode? {
+        lastUsedPermissionModesByProvider[providerID.rawValue]
+    }
+
+    func resolvedDefaultPermissionMode(for providerID: NativeAgentProviderID) -> NativeAgentPermissionMode {
+        lastUsedPermissionModesByProvider[providerID.rawValue]
+            ?? lastUsedPermissionMode
+            ?? .ask
+    }
+
+    func recordLastUsedPermissionMode(
+        _ mode: NativeAgentPermissionMode,
+        for providerID: NativeAgentProviderID
+    ) {
+        lastUsedPermissionMode = mode
+        defaults.set(mode.rawValue, forKey: lastUsedPermissionModeKey)
+        guard !providerID.rawValue.isEmpty else { return }
+        lastUsedPermissionModesByProvider[providerID.rawValue] = mode
+        persistLastUsedPermissionModes()
+    }
+
+    func cachedModels(for providerID: NativeAgentProviderID) -> [NativeAgentModelInfo] {
+        cachedModelsByProvider[providerID.rawValue] ?? []
+    }
+
+    func cacheModels(
+        _ models: [NativeAgentModelInfo],
+        for providerID: NativeAgentProviderID
+    ) {
+        guard !providerID.rawValue.isEmpty, !models.isEmpty else { return }
+        guard cachedModelsByProvider[providerID.rawValue] != models else { return }
+        cachedModelsByProvider[providerID.rawValue] = models
+        persistCachedModels()
     }
 
     /// Returns the last used available agent, or the first available agent if none is recorded.
@@ -85,11 +169,38 @@ final class NativeAgentSettingsStore: ObservableObject {
     func removeCustomAgent(id: String) {
         customAgents.removeAll { $0.id == id }
         persistCustomAgents()
+        if lastUsedModelsByProvider.removeValue(forKey: id) != nil {
+            persistLastUsedModels()
+        }
+        if lastUsedPermissionModesByProvider.removeValue(forKey: id) != nil {
+            persistLastUsedPermissionModes()
+        }
+        if cachedModelsByProvider.removeValue(forKey: id) != nil {
+            persistCachedModels()
+        }
     }
 
     private func persistCustomAgents() {
         if let data = try? JSONEncoder().encode(customAgents) {
             defaults.set(data, forKey: customAgentsKey)
+        }
+    }
+
+    private func persistLastUsedModels() {
+        if let data = try? JSONEncoder().encode(lastUsedModelsByProvider) {
+            defaults.set(data, forKey: lastUsedModelsKey)
+        }
+    }
+
+    private func persistLastUsedPermissionModes() {
+        if let data = try? JSONEncoder().encode(lastUsedPermissionModesByProvider) {
+            defaults.set(data, forKey: lastUsedPermissionModesKey)
+        }
+    }
+
+    private func persistCachedModels() {
+        if let data = try? JSONEncoder().encode(cachedModelsByProvider) {
+            defaults.set(data, forKey: cachedModelsKey)
         }
     }
 

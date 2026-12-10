@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// SQLite-backed (`WAL` + foreign keys + `FTS5` full-text search) local store for Santty-owned
 /// Agent Threads. Uses macOS system `libsqlite3` with zero external dependencies, `0o700` directory
@@ -11,20 +12,28 @@ import Foundation
 /// - `threads_fts`: FTS5 virtual table indexing title, full conversation body, provider, and directory.
 actor AgentThreadStore {
     static let shared = AgentThreadStore()
-    static let currentSchemaVersion: Int = 1
+    static let currentSchemaVersion: Int = 3
     static let maxTurnItemsBytes = 512 * 1024
     static let maxFTSBodyChars = 256_000
+    private static let indexMergeInterval: TimeInterval = 6 * 60 * 60
+    private static let logger = Logger(subsystem: "dev.santty", category: "AgentThreadStore")
 
     nonisolated let baseDirectory: URL
     nonisolated let databaseURL: URL
+    nonisolated let imageAttachmentStore: AgentImageAttachmentStore
 
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var database: SQLiteDatabase?
+    private var maintenanceTask: Task<Void, Never>?
+    private var maintenanceCheckpointPending = false
 
     init(baseDirectory: URL = AgentThreadStore.defaultBaseDirectory) {
         self.baseDirectory = baseDirectory
         self.databaseURL = baseDirectory.appendingPathComponent("threads.sqlite")
+        self.imageAttachmentStore = AgentImageAttachmentStore(
+            directory: baseDirectory.appendingPathComponent("attachments", isDirectory: true)
+        )
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         self.encoder = enc
@@ -33,11 +42,19 @@ actor AgentThreadStore {
 
     init(databaseURL: URL) {
         self.databaseURL = databaseURL
-        self.baseDirectory = databaseURL.deletingLastPathComponent()
+        let baseDir = databaseURL.deletingLastPathComponent()
+        self.baseDirectory = baseDir
+        self.imageAttachmentStore = AgentImageAttachmentStore(
+            directory: baseDir.appendingPathComponent("attachments", isDirectory: true)
+        )
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         self.encoder = enc
         self.decoder = JSONDecoder()
+    }
+
+    deinit {
+        maintenanceTask?.cancel()
     }
 
     static var defaultBaseDirectory: URL {
@@ -163,7 +180,7 @@ actor AgentThreadStore {
         }
 
         let turnsSQL = """
-        SELECT turn_id, provider_id, model_id, user_text, status_json, items_json, usage_json, started_at, finished_at
+        SELECT turn_id, provider_id, model_id, user_text, user_images_json, status_json, items_json, usage_json, started_at, finished_at
         FROM turns
         WHERE thread_id = ?
         ORDER BY turn_index ASC;
@@ -174,12 +191,14 @@ actor AgentThreadStore {
             let providerID = row.optionalString(1).map { NativeAgentProviderID(rawValue: $0) }
             let modelID = row.optionalString(2)
             let userText = row.string(3)
-            let statusData = Data(row.string(4).utf8)
-            let itemsData = Data(row.string(5).utf8)
-            let usageData = row.optionalString(6).map { Data($0.utf8) }
-            let startedAt = Date(timeIntervalSince1970: row.double(7))
-            let finishedAt = row.optionalDouble(8).map { Date(timeIntervalSince1970: $0) }
+            let userImagesData = row.optionalString(4).map { Data($0.utf8) }
+            let statusData = Data(row.string(5).utf8)
+            let itemsData = Data(row.string(6).utf8)
+            let usageData = row.optionalString(7).map { Data($0.utf8) }
+            let startedAt = Date(timeIntervalSince1970: row.double(8))
+            let finishedAt = row.optionalDouble(9).map { Date(timeIntervalSince1970: $0) }
 
+            let userImages = userImagesData.flatMap { try? decoder.decode([String].self, from: $0) } ?? []
             let status = (try? decoder.decode(PersistedTurnStatus.self, from: statusData)) ?? .completed(.endTurn)
             let items = (try? decoder.decode([PersistedTimelineItem].self, from: itemsData)) ?? []
             let usage = usageData.flatMap { try? decoder.decode(PersistedTokenUsage.self, from: $0) }
@@ -190,6 +209,7 @@ actor AgentThreadStore {
                     providerID: providerID ?? summary.activeProviderID,
                     modelID: modelID,
                     userText: userText,
+                    userImages: userImages,
                     status: status.toDomain(),
                     items: items.map { $0.toDomain(defaultProviderID: summary.activeProviderID) },
                     usage: usage?.toDomain(),
@@ -247,11 +267,92 @@ actor AgentThreadStore {
     func deleteThread(id: UUID) throws {
         let db = try openDatabaseIfNeeded()
         let idStr = id.uuidString
+        let candidateImages = managedImagePaths(in: db, threadID: idStr)
         try db.withTransaction {
             try db.run("DELETE FROM threads_fts WHERE thread_id = ?;", bindings: [.text(idStr)])
             try db.run("DELETE FROM threads WHERE id = ?;", bindings: [.text(idStr)])
         }
         db.enforcePrivatePermissions()
+        if !candidateImages.isEmpty {
+            let stillReferenced = managedImagePaths(in: db, threadID: nil)
+            for orphanPath in candidateImages.subtracting(stillReferenced) {
+                imageAttachmentStore.removeManagedImage(atPath: orphanPath)
+            }
+        }
+    }
+
+    private func managedImagePaths(in db: SQLiteDatabase, threadID: String?) -> Set<String> {
+        let sql: String
+        let bindings: [SQLiteValue]
+        if let threadID {
+            sql = "SELECT user_images_json FROM turns WHERE thread_id = ? AND user_images_json IS NOT NULL;"
+            bindings = [.text(threadID)]
+        } else {
+            sql = "SELECT user_images_json FROM turns WHERE user_images_json IS NOT NULL;"
+            bindings = []
+        }
+        let decoder = self.decoder
+        let rows = (try? db.query(sql, bindings: bindings) { row -> [String] in
+            guard let raw = row.optionalString(0) else { return [] }
+            return (try? decoder.decode([String].self, from: Data(raw.utf8))) ?? []
+        }) ?? []
+        var managed = Set<String>()
+        for list in rows {
+            for path in list where imageAttachmentStore.isManagedPath(path) {
+                managed.insert(URL(fileURLWithPath: path).standardizedFileURL.path)
+            }
+        }
+        return managed
+    }
+
+    // MARK: - Storage Maintenance
+
+    func maintainStorage(at now: Date = .now) throws {
+        let db = try openDatabaseIfNeeded()
+        guard try db.queryScalarInt("PRAGMA user_version;") == Int64(Self.currentSchemaVersion) else { return }
+
+        try db.withoutBusyWait {
+            let lastMerge = try db.query("SELECT last_index_merge_at FROM thread_store_maintenance WHERE id = 1;") {
+                $0.double(0)
+            }.first
+            let timestamp = now.timeIntervalSince1970
+            if lastMerge.map({ timestamp - $0 >= Self.indexMergeInterval || timestamp < $0 }) ?? true {
+                // FTS5 merges discarded postings from replaced and deleted search rows.
+                try db.withTransaction {
+                    try db.execute("INSERT INTO threads_fts (threads_fts, rank) VALUES ('merge', 64);")
+                    try db.run(
+                        "INSERT OR REPLACE INTO thread_store_maintenance (id, last_index_merge_at) VALUES (1, ?);",
+                        bindings: [.real(timestamp)]
+                    )
+                }
+                if try db.queryScalarInt("PRAGMA auto_vacuum;") == 0 {
+                    try enableIncrementalVacuum(on: db)
+                }
+            }
+
+            if try db.queryScalarInt("PRAGMA auto_vacuum;") == 2,
+               try db.queryScalarInt("PRAGMA freelist_count;") ?? 0 > 0 {
+                try db.execute("PRAGMA incremental_vacuum(128);")
+                maintenanceCheckpointPending = true
+            }
+            if maintenanceCheckpointPending {
+                let busy = try db.queryScalarInt("PRAGMA wal_checkpoint(TRUNCATE);")
+                maintenanceCheckpointPending = busy != 0
+            }
+        }
+    }
+
+    private func enableIncrementalVacuum(on db: SQLiteDatabase) throws {
+        let pageCount = try db.queryScalarInt("PRAGMA page_count;") ?? 0
+        let freePages = try db.queryScalarInt("PRAGMA freelist_count;") ?? 0
+        let pageSize = try db.queryScalarInt("PRAGMA page_size;") ?? 4096
+        let freeDisk = try FileManager.default.attributesOfFileSystem(forPath: baseDirectory.path)[.systemFreeSize] as? NSNumber
+        guard let freeDisk, freeDisk.int64Value >= 2 * (pageCount - freePages) * pageSize else { return }
+
+        // SQLite needs a one-time rewrite to add pointer-map pages to an existing database.
+        try db.execute("PRAGMA auto_vacuum = INCREMENTAL;")
+        try db.execute("VACUUM;")
+        maintenanceCheckpointPending = true
     }
 
     // MARK: - Transaction Helpers
@@ -326,6 +427,12 @@ actor AgentThreadStore {
             if let pid = turn.providerID?.rawValue {
                 providerSet.insert(pid)
             }
+            let userImagesJSON: String?
+            if let images = turn.userImages, !images.isEmpty {
+                userImagesJSON = try encodeJSONString(images)
+            } else {
+                userImagesJSON = nil
+            }
             let statusJSON = try encodeJSONString(turn.status)
             let itemsJSON = try encodeBoundedItemsJSON(turn.items)
             let usageJSON = try turn.usage.map { try encodeJSONString($0) }
@@ -338,14 +445,15 @@ actor AgentThreadStore {
                 """
                 INSERT INTO turns (
                     thread_id, turn_index, turn_id, provider_id, model_id,
-                    user_text, status_json, items_json, usage_json,
+                    user_text, user_images_json, status_json, items_json, usage_json,
                     searchable_text, started_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(thread_id, turn_id) DO UPDATE SET
                     turn_index = excluded.turn_index,
                     provider_id = excluded.provider_id,
                     model_id = excluded.model_id,
                     user_text = excluded.user_text,
+                    user_images_json = excluded.user_images_json,
                     status_json = excluded.status_json,
                     items_json = excluded.items_json,
                     usage_json = excluded.usage_json,
@@ -360,6 +468,7 @@ actor AgentThreadStore {
                     turn.providerID.map { .text($0.rawValue) } ?? .null,
                     turn.modelID.map(SQLiteValue.text) ?? .null,
                     .text(turn.userText),
+                    userImagesJSON.map(SQLiteValue.text) ?? .null,
                     .text(statusJSON),
                     .text(itemsJSON),
                     usageJSON.map(SQLiteValue.text) ?? .null,
@@ -439,6 +548,19 @@ actor AgentThreadStore {
         let db = try SQLiteDatabase(fileURL: databaseURL)
         try applySchemaIfNeeded(on: db)
         database = db
+        maintenanceTask = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                do {
+                    try await self.maintainStorage()
+                } catch {
+                    Self.logger.error("Thread database maintenance failed: \(error.localizedDescription, privacy: .private)")
+                }
+            }
+        }
         return db
     }
 
@@ -487,6 +609,7 @@ actor AgentThreadStore {
                     provider_id TEXT,
                     model_id TEXT,
                     user_text TEXT NOT NULL,
+                    user_images_json TEXT,
                     status_json TEXT NOT NULL,
                     items_json TEXT NOT NULL,
                     usage_json TEXT,
@@ -507,8 +630,19 @@ actor AgentThreadStore {
                     working_directory,
                     tokenize = 'unicode61'
                 );
+
+                CREATE TABLE IF NOT EXISTS thread_store_maintenance (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_index_merge_at REAL NOT NULL
+                );
+
+                INSERT INTO threads_fts (threads_fts, rank) VALUES ('usermerge', 2);
                 """
             )
+            let turnColumns = Set(try db.query("PRAGMA table_info(turns);") { $0.string(1) })
+            if !turnColumns.contains("user_images_json") {
+                try db.execute("ALTER TABLE turns ADD COLUMN user_images_json TEXT;")
+            }
             try db.execute("PRAGMA user_version = \(Self.currentSchemaVersion);")
         }
         db.enforcePrivatePermissions()
@@ -578,6 +712,18 @@ actor AgentThreadStore {
             case let .toolCall(call):
                 if !call.title.isEmpty { parts.append(call.title) }
                 if !call.locations.isEmpty { parts.append(call.locations.joined(separator: " ")) }
+            case let .resolvedQuestion(request, resolution):
+                for q in request.questions {
+                    let prompt = q.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !prompt.isEmpty { parts.append(prompt) }
+                }
+                if case let .answered(answers) = resolution {
+                    let secretIDs = Set(request.questions.filter(\.isSecret).map(\.id))
+                    for answer in answers where !secretIDs.contains(answer.questionID) {
+                        let text = answer.formattedDisplayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty { parts.append(text) }
+                    }
+                }
             case .thinking, .resolvedApproval, .plan, .handoff, .notice, .error:
                 break
             }

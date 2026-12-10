@@ -18,6 +18,7 @@ actor PiRPCAdapter: AgentProviderAdapter {
     private var nextCommandID: UInt64 = 0
     private var pendingCommands: [String: CheckedContinuation<AgentJSONValue, Error>] = [:]
     private var pendingUIRequests: [String: CheckedContinuation<AgentApprovalDecision, Never>] = [:]
+    private var pendingQuestionRequests: [String: CheckedContinuation<AgentQuestionResolution, Never>] = [:]
     private var knownModels: [PiRPCProtocol.ModelEntry] = []
     private var activeTurnID: String?
     private var turnWaiter: CheckedContinuation<Void, Error>?
@@ -111,11 +112,19 @@ actor PiRPCAdapter: AgentProviderAdapter {
             }
             var selectedModel = stateSnapshot.activeModelID
             var selectedReasoning = stateSnapshot.thinkingLevel
-            if let requestedModel = request.modelID, !requestedModel.isEmpty,
-               (requestedModel != selectedModel || request.reasoningEffort != selectedReasoning) {
-                try? await setModel(requestedModel, reasoningEffort: request.reasoningEffort)
-                selectedModel = requestedModel
-                selectedReasoning = request.reasoningEffort ?? selectedReasoning
+            if let resolved = NativeAgentModelInfo.resolveSelection(
+                requestedModelID: request.modelID,
+                requestedReasoningEffort: request.reasoningEffort,
+                in: modelInfos
+            ),
+               (resolved.modelID != selectedModel || resolved.reasoningEffort != selectedReasoning) {
+                do {
+                    try await setModel(resolved.modelID, reasoningEffort: resolved.reasoningEffort)
+                    selectedModel = resolved.modelID
+                    selectedReasoning = resolved.reasoningEffort
+                } catch {
+                    // Keep Pi's active model/thinking level if applying the requested model fails.
+                }
             }
 
             let capabilities = NativeAgentCapabilities(
@@ -219,6 +228,12 @@ actor PiRPCAdapter: AgentProviderAdapter {
         guard let waiting = pendingUIRequests.removeValue(forKey: requestID) else { return }
         continuation.yield(.approvalResolved(requestID: requestID, decision: decision))
         waiting.resume(returning: decision)
+    }
+
+    func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
+        guard let waiting = pendingQuestionRequests.removeValue(forKey: requestID) else { return }
+        continuation.yield(.questionResolved(requestID: requestID, resolution: resolution))
+        waiting.resume(returning: resolution)
     }
 
     func setModel(_ modelID: String, reasoningEffort: String?) async throws {
@@ -441,6 +456,14 @@ actor PiRPCAdapter: AgentProviderAdapter {
                 Task { [weak self] in
                     await self?.handleConfirmUIRequest(requestID: requestID, title: title, detail: message)
                 }
+            } else if let questionRequest = AgentQuestionProtocol.parsePiUIQuestion(
+                requestID: requestID,
+                method: method,
+                payload: obj
+            ) {
+                Task { [weak self] in
+                    await self?.handleQuestionUIRequest(questionRequest)
+                }
             } else if method == "notify", let msg = obj["message"]?.stringValue {
                 continuation.yield(.notice(msg))
             }
@@ -489,6 +512,24 @@ actor PiRPCAdapter: AgentProviderAdapter {
         }
     }
 
+    private func handleQuestionUIRequest(_ request: AgentQuestionRequest) async {
+        continuation.yield(.questionRequested(request))
+
+        let resolution = await withCheckedContinuation { (cont: CheckedContinuation<AgentQuestionResolution, Never>) in
+            if isStopped {
+                cont.resume(returning: .cancelled)
+            } else {
+                pendingQuestionRequests[request.id] = cont
+            }
+        }
+
+        guard let transport, !isStopped else { return }
+        let reply = AgentQuestionProtocol.encodePiUIResponse(requestID: request.id, resolution: resolution)
+        if let data = try? encoder.encode(reply) {
+            try? await transport.sendLine(data)
+        }
+    }
+
     private func handleTransportEOF() async {
         guard !isStopped else { return }
         isStopped = true
@@ -519,6 +560,12 @@ actor PiRPCAdapter: AgentProviderAdapter {
         pendingUIRequests.removeAll()
         for (id, cont) in all {
             continuation.yield(.approvalResolved(requestID: id, decision: .cancelled))
+            cont.resume(returning: .cancelled)
+        }
+        let allQuestions = pendingQuestionRequests
+        pendingQuestionRequests.removeAll()
+        for (id, cont) in allQuestions {
+            continuation.yield(.questionResolved(requestID: id, resolution: .cancelled))
             cont.resume(returning: .cancelled)
         }
     }

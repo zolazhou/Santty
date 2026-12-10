@@ -638,8 +638,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
         let cwd = resolvedWorkingDirectoryForNewAgentPane()
         let providerID = nativeAgentSettingsStore.resolvedDefaultProviderID()
+        let rememberedModel = nativeAgentSettingsStore.lastUsedModelSelection(for: providerID)
         splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) {
-            self.makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd)
+            self.makeAgentSessionPaneController(
+                providerID: providerID,
+                workingDirectory: cwd,
+                modelID: rememberedModel?.modelID,
+                reasoningEffort: rememberedModel?.reasoningEffort
+            )
         }
     }
 
@@ -966,7 +972,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
               !hasActiveFloatingAgentPicker,
               let agentPane = focusedPaneController as? AgentSessionPaneController,
               !agentPane.hostView.isHiddenOrHasHiddenAncestor,
-              agentPane.isShowingPendingApproval
+              (agentPane.isShowingPendingApproval || agentPane.isShowingPendingQuestion)
         else {
             return false
         }
@@ -1317,7 +1323,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         resumeSessionID: String? = nil,
         modelID: String? = nil,
         reasoningEffort: String? = nil,
-        permissionMode: NativeAgentPermissionMode = .ask,
+        permissionMode: NativeAgentPermissionMode? = nil,
         zoomScale: CGFloat? = nil,
         adapterFactory: @escaping AgentSessionPaneController.AdapterFactory = AgentSessionPaneController.defaultAdapterFactory
     ) -> AgentSessionPaneController {
@@ -1334,6 +1340,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             reasoningEffort: reasoningEffort,
             permissionMode: permissionMode,
             zoomScale: zoomScale,
+            settingsStore: nativeAgentSettingsStore,
             adapterFactory: nativeAgentAdapterFactoryForTesting ?? adapterFactory
         )
         pane.updateAppearance()
@@ -3981,6 +3988,15 @@ extension WorkspaceViewController {
                 verb: "needs attention",
                 body: title.isEmpty ? "Approval required" : "Approval required: \(title)"
             )
+        case let .waitingQuestion(request):
+            let prompt = (request.questions.first?.prompt ?? request.title ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            notableEvent = NativeAgentNotableEvent(
+                deduplicationKey: "question:\(request.id)",
+                state: .waitingForUser,
+                verb: "asked a question",
+                body: prompt.isEmpty ? "Waiting for your answer" : prompt
+            )
         case let .turnCompleted(turnID, stopReason):
             guard stopReason != .cancelled else {
                 herdrCoreClient.agents.upsertNativeAgent(pane.agentStatusUpdate)
@@ -4873,7 +4889,7 @@ extension WorkspaceViewController {
                     case .agentSession:
                         let savedMeta = pane.agentSession
                         let provider = savedMeta.map { NativeAgentProviderID(rawValue: $0.providerID) } ?? .antigravity
-                        let mode = savedMeta?.permissionMode.flatMap(NativeAgentPermissionMode.init(rawValue:)) ?? .ask
+                        let mode = savedMeta?.permissionMode.flatMap(NativeAgentPermissionMode.init(rawValue:))
                         controller = makeAgentSessionPaneController(
                             id: pane.id,
                             providerID: provider,
@@ -5118,7 +5134,13 @@ extension WorkspaceViewController {
     @objc func addSidebarAgentSession(_: Any?) {
         let cwd = resolvedWorkingDirectoryForNewAgentPane()
         let providerID = nativeAgentSettingsStore.resolvedDefaultProviderID()
-        addSidebarPane(makeAgentSessionPaneController(providerID: providerID, workingDirectory: cwd))
+        let rememberedModel = nativeAgentSettingsStore.lastUsedModelSelection(for: providerID)
+        addSidebarPane(makeAgentSessionPaneController(
+            providerID: providerID,
+            workingDirectory: cwd,
+            modelID: rememberedModel?.modelID,
+            reasoningEffort: rememberedModel?.reasoningEffort
+        ))
     }
 
     private func makeWorkspacesPaneController(id: PaneID = UUID()) -> SidebarListPaneController {

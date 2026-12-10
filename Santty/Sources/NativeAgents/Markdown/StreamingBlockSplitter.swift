@@ -5,12 +5,14 @@ import Foundation
 /// while only the single trailing block (`isFinal == false`) is re-rendered during streaming.
 enum MarkdownRenderBlock: Sendable, Equatable {
     case prose(index: Int, source: String, isFinal: Bool)
+    case thematicBreak(index: Int, isFinal: Bool)
     case codeBlock(index: Int, language: String?, code: String, isFinal: Bool)
     case table(index: Int, source: String, isFinal: Bool)
 
     var blockIndex: Int {
         switch self {
         case let .prose(index, _, _): index
+        case let .thematicBreak(index, _): index
         case let .codeBlock(index, _, _, _): index
         case let .table(index, _, _): index
         }
@@ -19,6 +21,7 @@ enum MarkdownRenderBlock: Sendable, Equatable {
     var isFinal: Bool {
         switch self {
         case let .prose(_, _, isFinal): isFinal
+        case let .thematicBreak(_, isFinal): isFinal
         case let .codeBlock(_, _, _, isFinal): isFinal
         case let .table(_, _, isFinal): isFinal
         }
@@ -105,6 +108,15 @@ enum StreamingBlockSplitter {
                 continue
             }
 
+            if isThematicBreak(line), !canBeSetextUnderline(line, proseBuffer: proseBuffer) {
+                flushProse(isFinal: true)
+                let isLastLine = lineIndex + 1 >= lines.count
+                blocks.append(.thematicBreak(index: nextIndex, isFinal: isLastLine ? !isStreaming : true))
+                nextIndex += 1
+                lineIndex += 1
+                continue
+            }
+
             if line.trimmingCharacters(in: .whitespaces).isEmpty {
                 if !proseBuffer.isEmpty {
                     if shouldKeepBlankLineInsideList(proseBuffer: proseBuffer, lines: lines, blankLineIndex: lineIndex) {
@@ -150,10 +162,72 @@ enum StreamingBlockSplitter {
         let nextLine = lines[cursor]
         guard leadingSpaceCount(nextLine) >= 2 else { return false }
         if parseOpeningFence(nextLine) != nil { return false }
+        if isThematicBreak(nextLine) { return false }
         if cursor + 1 < lines.count, isTableStart(headerLine: nextLine, delimiterLine: lines[cursor + 1]) {
             return false
         }
         return true
+    }
+
+    /// CommonMark §4.1 thematic break: 0-3 leading spaces followed by 3+ matching `-`, `_`, or `*`
+    /// characters, optionally separated by spaces or tabs, and nothing else on the line.
+    private static func isThematicBreak(_ line: String) -> Bool {
+        guard leadingSpaceCount(line) <= 3 else { return false }
+        var marker: Character?
+        var markerCount = 0
+        for ch in line {
+            if ch == " " || ch == "\t" || ch == "\r" {
+                continue
+            }
+            if ch == "-" || ch == "_" || ch == "*" {
+                if let marker {
+                    guard marker == ch else { return false }
+                } else {
+                    marker = ch
+                }
+                markerCount += 1
+            } else {
+                return false
+            }
+        }
+        return markerCount >= 3
+    }
+
+    /// CommonMark §4.3 setext H2 underline (`---` with no internal whitespace) immediately following
+    /// a paragraph line in `proseBuffer` must stay attached to prose rather than becoming a divider.
+    private static func canBeSetextUnderline(_ line: String, proseBuffer: [String]) -> Bool {
+        guard !proseBuffer.isEmpty, isContiguousDashLine(line) else { return false }
+        guard let lastLine = proseBuffer.last else { return false }
+        let trimmedLast = lastLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmedLast.isEmpty else { return false }
+        if isATXHeading(trimmedLast) || trimmedLast.hasPrefix(">") || isListItemStart(trimmedLast) {
+            return false
+        }
+        if proseBuffer.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(">") }) {
+            return false
+        }
+        let lastIndent = leadingSpaceCount(lastLine)
+        let lineIndent = leadingSpaceCount(line)
+        if proseBuffer.contains(where: { isListItemStart($0.trimmingCharacters(in: .whitespaces)) }),
+           lineIndent < lastIndent {
+            return false
+        }
+        return true
+    }
+
+    private static func isContiguousDashLine(_ line: String) -> Bool {
+        guard leadingSpaceCount(line) <= 3 else { return false }
+        var idx = line.startIndex
+        while idx < line.endIndex, line[idx] == " " {
+            idx = line.index(after: idx)
+        }
+        var dashCount = 0
+        while idx < line.endIndex, line[idx] == "-" {
+            dashCount += 1
+            idx = line.index(after: idx)
+        }
+        guard dashCount >= 3 else { return false }
+        return line[idx...].allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
     }
 
     private static func isTableStart(headerLine: String, delimiterLine: String) -> Bool {

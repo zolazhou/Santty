@@ -167,6 +167,7 @@ enum PersistedTimelineItem: Codable, Sendable, Equatable {
     case thinking(id: String, text: String, durationSeconds: TimeInterval? = nil)
     case toolCall(PersistedToolCall)
     case resolvedApproval(id: String, title: String, outcomeLabel: String)
+    case resolvedQuestion(request: AgentQuestionRequest, resolution: AgentQuestionResolution)
     case plan(id: String, entries: [PersistedPlanEntry])
     case handoff(id: String, fromProvider: NativeAgentProviderID, toProvider: NativeAgentProviderID)
     case notice(id: String, text: String)
@@ -190,6 +191,12 @@ enum PersistedTimelineItem: Codable, Sendable, Equatable {
                 label = "Skipped"
             }
             self = .resolvedApproval(id: request.id, title: request.title, outcomeLabel: label)
+        case let .question(request, resolution):
+            guard let resolution else { return nil }
+            self = .resolvedQuestion(
+                request: request,
+                resolution: resolution.sanitizedForDisplay(using: request)
+            )
         case let .plan(id, entries):
             self = .plan(id: id, entries: entries.map { PersistedPlanEntry(from: $0) })
         case let .handoff(id, from, to):
@@ -219,6 +226,8 @@ enum PersistedTimelineItem: Codable, Sendable, Equatable {
                 options: [AgentApprovalOption(id: outcomeLabel, label: outcomeLabel, kind: .other)]
             )
             return .approval(request: request, resolution: .selected(optionID: outcomeLabel))
+        case let .resolvedQuestion(request, resolution):
+            return .question(request: request, resolution: resolution.sanitizedForDisplay(using: request))
         case let .plan(id, entries):
             return .plan(id: id, entries: entries.map { $0.toDomain() })
         case let .handoff(id, from, to):

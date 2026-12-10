@@ -308,7 +308,11 @@ enum ACPProtocol {
     static func initializeParams(clientName: String = "Santty", clientVersion: String = "1.3.0") -> AgentJSONValue {
         .object([
             "protocolVersion": .int(supportedProtocolVersion),
-            "clientCapabilities": .object([:]),
+            "clientCapabilities": .object([
+                "elicitation": .object([
+                    "form": .object([:]),
+                ]),
+            ]),
             "clientInfo": .object([
                 "name": .string(clientName),
                 "version": .string(clientVersion),
@@ -487,7 +491,7 @@ enum ACPProtocol {
                 return nil
             }
             let title = update["title"]?.stringValue ?? "Tool"
-            let toolKind = AgentToolCallKind(rawACPValue: update["kind"]?.stringValue)
+            let toolKind = resolveToolCallKind(from: update, title: title)
             let status = AgentToolCallStatus(rawACPValue: update["status"]?.stringValue)
             let rawInput = update["rawInput"] ?? update["raw_input"]
             let locations = extractLocations(update["locations"], rawInput: rawInput)
@@ -512,7 +516,15 @@ enum ACPProtocol {
                 return nil
             }
             let title = update["title"]?.stringValue
-            let toolKind = update["kind"]?.stringValue.map { AgentToolCallKind(rawACPValue: $0) }
+            let toolKind: AgentToolCallKind? = {
+                if update["kind"]?.stringValue != nil {
+                    return resolveToolCallKind(from: update, title: title)
+                }
+                if isMCPToolPayload(update, title: title) {
+                    return .mcp
+                }
+                return nil
+            }()
             let status = update["status"]?.stringValue.map { AgentToolCallStatus(rawACPValue: $0) }
             let rawInput = update["rawInput"] ?? update["raw_input"]
             let extractedLocations: [String]? = {
@@ -623,7 +635,7 @@ enum ACPProtocol {
         let toolCall = params["toolCall"] ?? params["tool_call"]
         let toolCallID = toolCall?["toolCallId"]?.stringValue ?? toolCall?["tool_call_id"]?.stringValue
         let title = toolCall?["title"]?.stringValue ?? "Permission required"
-        let kind = AgentToolCallKind(rawACPValue: toolCall?["kind"]?.stringValue)
+        let kind = toolCall.map { resolveToolCallKind(from: $0, title: title) } ?? .other
         let rawInput = toolCall?["rawInput"] ?? toolCall?["raw_input"]
         let changedPaths = extractChangedPaths(from: toolCall)
         let commandPrefix: CommandPrefix? = {
@@ -1067,7 +1079,7 @@ enum ACPProtocol {
         kind: AgentToolCallKind? = nil
     ) -> [AgentFileDiff] {
         guard let rawInput else { return [] }
-        if let kind, kind == .read || kind == .execute || kind == .search || kind == .fetch || kind == .think {
+        if let kind, kind == .read || kind == .execute || kind == .search || kind == .fetch || kind == .think || kind == .mcp {
             return []
         }
 
@@ -1138,6 +1150,43 @@ enum ACPProtocol {
         }
 
         return []
+    }
+
+    private static func resolveToolCallKind(from payload: AgentJSONValue, title: String?) -> AgentToolCallKind {
+        let baseKind = AgentToolCallKind(rawACPValue: payload["kind"]?.stringValue)
+        if baseKind == .other, isMCPToolPayload(payload, title: title) {
+            return .mcp
+        }
+        return baseKind
+    }
+
+    private static func isMCPToolPayload(_ payload: AgentJSONValue, title: String?) -> Bool {
+        let meta = payload["_meta"] ?? payload["meta"]
+        if meta?["mcpServer"]?.stringValue != nil
+            || meta?["mcp_server"]?.stringValue != nil
+            || meta?["serverName"]?.stringValue != nil
+            || meta?["server_name"]?.stringValue != nil
+            || payload["mcpServer"]?.stringValue != nil
+            || payload["mcp_server"]?.stringValue != nil
+            || payload["server"]?.stringValue != nil
+        {
+            return true
+        }
+        let source = (meta?["source"]?.stringValue ?? meta?["type"]?.stringValue ?? payload["source"]?.stringValue)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if source == "mcp" || source == "mcp_tool" || source == "mcptool" {
+            return true
+        }
+        if let toolName = meta?["toolName"]?.stringValue ?? meta?["tool_name"]?.stringValue ?? payload["toolName"]?.stringValue,
+           AgentMCPToolReference.isExplicitMCPToolName(toolName)
+        {
+            return true
+        }
+        if let title, AgentMCPToolReference.isExplicitMCPToolName(title) {
+            return true
+        }
+        return false
     }
 
     private static func stripLineAnchor(from location: String) -> String {

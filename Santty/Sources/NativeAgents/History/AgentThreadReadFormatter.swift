@@ -110,6 +110,7 @@ enum AgentThreadReadFormatter {
         }
 
         var toolSections: [String] = []
+        var questionSections: [String] = []
         var assistantParts: [String] = []
 
         for item in turn.items {
@@ -150,6 +151,23 @@ enum AgentThreadReadFormatter {
                     }
                 }
                 toolSections.append(block)
+            case let .question(request, resolution):
+                guard let resolution else { break }
+                let answersByID: [String: AgentQuestionAnswer]
+                if case let .answered(answers) = resolution {
+                    answersByID = Dictionary(uniqueKeysWithValues: answers.map { ($0.questionID, $0) })
+                } else {
+                    answersByID = [:]
+                }
+                for question in request.questions {
+                    let answerText: String
+                    if let ans = answersByID[question.id], !ans.isEmpty {
+                        answerText = question.isSecret ? "••••••••" : ans.formattedDisplayText
+                    } else {
+                        answerText = "Skipped"
+                    }
+                    questionSections.append("- Q: \(question.prompt)\n  A: \(answerText)")
+                }
             case .thinking, .approval, .plan, .handoff, .notice, .error:
                 break
             }
@@ -157,6 +175,9 @@ enum AgentThreadReadFormatter {
 
         if !toolSections.isEmpty {
             sections.append("Tools:\n\(toolSections.joined(separator: "\n"))")
+        }
+        if !questionSections.isEmpty {
+            sections.append("Questions:\n\(questionSections.joined(separator: "\n"))")
         }
         if !assistantParts.isEmpty {
             sections.append("Assistant:\n\(assistantParts.joined(separator: "\n\n"))")

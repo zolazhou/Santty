@@ -144,6 +144,8 @@ enum AgentContextHandoffBuilder {
                 return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .toolCall:
                 return true
+            case let .question(_, resolution):
+                return resolution != nil
             case .thinking, .approval, .plan, .handoff, .notice, .error:
                 return false
             }
@@ -198,6 +200,7 @@ enum AgentContextHandoffBuilder {
         }
 
         var toolLines: [String] = []
+        var questionLines: [String] = []
         var assistantParts: [String] = []
 
         for item in turn.items {
@@ -218,6 +221,23 @@ enum AgentContextHandoffBuilder {
                     summary += " (\(locs))"
                 }
                 toolLines.append(summary)
+            case let .question(request, resolution):
+                guard let resolution else { break }
+                let answersByID: [String: AgentQuestionAnswer]
+                if case let .answered(answers) = resolution {
+                    answersByID = Dictionary(uniqueKeysWithValues: answers.map { ($0.questionID, $0) })
+                } else {
+                    answersByID = [:]
+                }
+                for question in request.questions {
+                    let answerText: String
+                    if let ans = answersByID[question.id], !ans.isEmpty {
+                        answerText = question.isSecret ? "••••••••" : ans.formattedDisplayText
+                    } else {
+                        answerText = "Skipped"
+                    }
+                    questionLines.append("- Q: \(question.prompt)\n  A: \(answerText)")
+                }
             case .thinking, .approval, .plan, .handoff, .notice, .error:
                 // Omit internal chain-of-thought and transient UI noise.
                 break
@@ -230,6 +250,9 @@ enum AgentContextHandoffBuilder {
                 capped.append("- … (\(toolLines.count - maxToolCallsPerTurn) more tool call(s))")
             }
             sections.append("Tools:\n\(capped.joined(separator: "\n"))")
+        }
+        if !questionLines.isEmpty {
+            sections.append("Questions:\n\(questionLines.joined(separator: "\n"))")
         }
         if !assistantParts.isEmpty {
             let joined = assistantParts.joined(separator: "\n\n")

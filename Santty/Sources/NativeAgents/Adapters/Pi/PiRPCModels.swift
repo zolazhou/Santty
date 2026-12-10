@@ -88,14 +88,16 @@ enum PiRPCProtocol {
     }
 
     static func toolKind(for toolName: String) -> AgentToolCallKind {
-        switch toolName.lowercased() {
-        case "read", "read_file", "view": .read
-        case "edit", "write", "write_file", "edit_file", "patch": .edit
-        case "delete", "remove": .delete
-        case "bash", "shell", "exec", "run", "command": .execute
-        case "grep", "find", "ls", "search", "glob": .search
-        case "fetch", "web_search", "web": .fetch
-        default: .other
+        let lower = toolName.lowercased()
+        switch lower {
+        case "read", "read_file", "view": return .read
+        case "edit", "write", "write_file", "edit_file", "patch": return .edit
+        case "delete", "remove": return .delete
+        case "bash", "shell", "exec", "run", "command": return .execute
+        case "grep", "find", "ls", "search", "glob": return .search
+        case "fetch", "web_search", "web": return .fetch
+        default:
+            return AgentMCPToolReference.isExplicitMCPToolName(toolName) ? .mcp : .other
         }
     }
 

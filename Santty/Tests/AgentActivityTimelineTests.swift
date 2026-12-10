@@ -120,10 +120,11 @@ final class AgentActivityTimelineTests: XCTestCase {
         )
 
         let cmdPresentation = AgentToolCallPresentation.format(call: cmdCall)
-        guard case let .action(verb, summary, showShield, showChevron) = cmdPresentation.style else {
+        guard case let .action(verb, iconKind, summary, showShield, showChevron) = cmdPresentation.style else {
             return XCTFail("Expected action presentation for command")
         }
         XCTAssertEqual(verb, "Ran")
+        XCTAssertEqual(iconKind, .search)
         XCTAssertEqual(summary, "search captcha references in docs and tests")
         XCTAssertTrue(showShield)
         XCTAssertTrue(showChevron)
@@ -280,7 +281,7 @@ final class AgentActivityTimelineTests: XCTestCase {
         let freshTurn = AgentTurn(id: "turn-fresh", userText: "Hello", status: .running, items: [])
         let freshRows = AgentTimelineRow.flatten(turns: [freshTurn], expandedRowIDs: [])
         XCTAssertEqual(freshRows.count, 2)
-        if case .turnStatus("status:turn-fresh", .running, nil) = freshRows[1] {
+        if case .turnStatus("status:turn-fresh", .running) = freshRows[1] {
             // expected
         } else {
             XCTFail("Expected Working… status row while awaiting first event")
@@ -306,9 +307,9 @@ final class AgentActivityTimelineTests: XCTestCase {
             finishedAt: end
         )
 
-        // Default collapsed state: outer Worked for 9m header + final reply outside
+        // Default collapsed state: outer Worked for 9m header + final reply outside + turn footer
         let collapsed = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
-        XCTAssertEqual(collapsed.count, 3)
+        XCTAssertEqual(collapsed.count, 4)
         guard case .userMessage = collapsed[0] else { return XCTFail("Expected user message") }
         guard case let .turnWorkHeader(workID, title, isExpanded) = collapsed[1] else {
             return XCTFail("Expected outer turnWorkHeader, got \(collapsed[1])")
@@ -321,10 +322,17 @@ final class AgentActivityTimelineTests: XCTestCase {
         }
         XCTAssertEqual(finalSource, "已按 Admin 风格重构了用户登录后的管理界面。")
         XCTAssertEqual(finalIndent, 0)
+        guard case let .turnFooter(_, footerTurnID, footerCopyText, footerTime) = collapsed[3] else {
+            return XCTFail("Expected turnFooter after final reply, got \(collapsed[3])")
+        }
+        XCTAssertEqual(footerTurnID, "turn-multi")
+        XCTAssertEqual(footerTime, end)
+        XCTAssertFalse(footerCopyText.contains("Inspect existing files"))
+        XCTAssertFalse(footerCopyText.contains("Read MainView.swift"))
 
-        // Expanded outer work group reveals indented segments + intermediate prose
+        // Expanded outer work group reveals indented segments + intermediate prose + turn footer
         let expanded = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [workID])
-        XCTAssertEqual(expanded.count, 6)
+        XCTAssertEqual(expanded.count, 7)
         guard case .turnWorkHeader("work:turn-multi", "Worked for 9m", true) = expanded[1] else {
             return XCTFail("Expected expanded turnWorkHeader")
         }
@@ -374,10 +382,15 @@ final class AgentActivityTimelineTests: XCTestCase {
         )
 
         let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
-        XCTAssertEqual(rows.count, 3, "Single-segment completed turn avoids redundant outer turnWorkHeader")
+        XCTAssertEqual(rows.count, 4, "Single-segment completed turn avoids redundant outer turnWorkHeader")
         guard case let .activityGroupHeader(groupID, title, false, isExpanded, indentLevel) = rows[1] else {
             return XCTFail("Expected single merged activityGroupHeader")
         }
+        guard case let .turnFooter(_, "turn-single", singleCopyText, singleTime) = rows[3] else {
+            return XCTFail("Expected turnFooter as final row")
+        }
+        XCTAssertEqual(singleCopyText, "Looks good.")
+        XCTAssertEqual(singleTime, end)
         XCTAssertEqual(groupID, "activity:turn-single:th-1")
         XCTAssertEqual(title, "Worked for 42s")
         XCTAssertFalse(isExpanded)
@@ -405,11 +418,14 @@ final class AgentActivityTimelineTests: XCTestCase {
         )
 
         let rows = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
-        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows.count, 4)
         guard case let .thinking("th-only", "Simple arithmetic.", false, duration, false, 0) = rows[1] else {
             return XCTFail("Expected standalone thinking row, got \(rows[1])")
         }
         XCTAssertEqual(duration, 3)
+        guard case .turnFooter(_, "turn-thought-only", "4", _) = rows[3] else {
+            return XCTFail("Expected turnFooter copying only final answer without thinking")
+        }
     }
 
     func testDurationFormatterAndLegacyThinkingPersistenceDecoding() throws {
@@ -502,6 +518,25 @@ final class AgentActivityTimelineTests: XCTestCase {
         scrollView.reflectScrolledClipView(scrollView.contentView)
         XCTAssertFalse(host.timelineView.isStickyActivityHeaderVisible)
         XCTAssertTrue(host.timelineView.isJumpToBottomVisible)
+        if #available(macOS 26.0, *) {
+            XCTAssertTrue(host.timelineView.jumpToBottomUsesLiquidGlass)
+            XCTAssertFalse(host.timelineView.jumpToBottomUsesFrostedGlass)
+        } else {
+            XCTAssertTrue(host.timelineView.jumpToBottomUsesFrostedGlass)
+            XCTAssertFalse(host.timelineView.jumpToBottomUsesLiquidGlass)
+        }
+        XCTAssertEqual(
+            host.timelineView.jumpToBottomCornerRadius,
+            host.timelineView.jumpToBottomFrame.height / 2,
+            accuracy: 0.5,
+            "Jump-to-bottom pill corner radius should match a capsule"
+        )
+        XCTAssertEqual(
+            host.timelineView.jumpToBottomFrame.midX,
+            host.timelineView.bounds.midX,
+            accuracy: 1.0,
+            "Jump-to-bottom pill should be horizontally centered in the timeline"
+        )
         XCTAssertEqual(host.timelineView.jumpToBottomTitle, "↓ Reading file30.swift")
         XCTAssertTrue(host.timelineView.isJumpToBottomShimmerActive)
 
@@ -521,6 +556,12 @@ final class AgentActivityTimelineTests: XCTestCase {
         host.timelineView.update(state: state, immediate: true)
         XCTAssertEqual(host.timelineView.jumpToBottomTitle, "↓ Latest")
         XCTAssertFalse(host.timelineView.isJumpToBottomShimmerActive)
+        XCTAssertEqual(
+            host.timelineView.jumpToBottomFrame.midX,
+            host.timelineView.bounds.midX,
+            accuracy: 1.0,
+            "Jump-to-bottom pill should remain centered when its title width changes"
+        )
     }
 
     // MARK: - User Message Image Thumbnails & Lightbox Preview
@@ -646,7 +687,7 @@ final class AgentActivityTimelineTests: XCTestCase {
         let imageOnlyTurn = AgentTurn(id: "t-only-img", userText: "", userImages: [imgURL.path], status: .completed(.endTurn))
         let rows = AgentTimelineRow.flatten(turns: [imageOnlyTurn], expandedRowIDs: [])
         XCTAssertEqual(rows.count, 1)
-        if case let .userMessage(_, text, paths) = rows[0] {
+        if case let .userMessage(_, text, paths, _) = rows[0] {
             XCTAssertEqual(text, "")
             XCTAssertEqual(paths, [imgURL.path])
         } else {
@@ -947,8 +988,12 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(maskAlphas[6], AgentTimelineTableView.bottomFadeFloorAlpha, accuracy: 0.01)
         XCTAssertGreaterThan(maskAlphas[4], 0.0, "Content stays softly visible behind Composer's frosted glass")
 
-        // Hit-testing in the feathered band above Composer passes straight through to the timeline
-        let featherPointInTimeline = NSPoint(x: blurFrame.midX, y: blurFrame.minY + 2)
+        // Hit-testing in the feathered band above Composer (outside the centered jump-to-bottom pill)
+        // passes straight through to the timeline
+        let featherPointInTimeline = host.convert(
+            NSPoint(x: expectedCol.x + 20, y: blurFrame.minY + 4),
+            from: host.timelineView
+        )
         let hitView = host.timelineView.hitTest(featherPointInTimeline)
         XCTAssertNotNil(hitView)
         XCTAssertTrue(hitView?.isDescendant(of: scrollView) == true)
@@ -1201,17 +1246,16 @@ final class AgentActivityTimelineTests: XCTestCase {
             )
         }
 
-        // Verify header badge and title do not overlap even at narrow docked width with zoomed font
+        // Verify header title fits cleanly at narrow docked width with zoomed font
         host.frame = NSRect(x: 0, y: 0, width: 260, height: 500)
         controller.fitToSize()
         hostWindow.layoutIfNeeded()
 
-        let headerBadge = host.headerView.agentPickerAnchorView
         if let titleField = host.headerView.subviews.compactMap({ $0 as? NSTextField }).first, !titleField.isHidden {
             XCTAssertLessThanOrEqual(
                 titleField.frame.maxX,
-                headerBadge.frame.minX,
-                "Header title must not overlap provider badge at narrow width with enlarged font"
+                host.headerView.bounds.width,
+                "Header title must fit inside header bounds at narrow width with enlarged font"
             )
         }
 
@@ -1332,6 +1376,43 @@ final class AgentActivityTimelineTests: XCTestCase {
     }
 
     @MainActor
+    func testTurnChangesSummaryShowsFullLabelsWhenWidthAllows() throws {
+        let fileName = "AppAppearanceDefaults.swift"
+        let summary = AgentTurnChangesSummary(
+            files: [AgentTurnFileChange(
+                path: "Santty/Sources/Settings/\(fileName)",
+                kind: .modified,
+                addedLines: 1,
+                removedLines: 1
+            )],
+            repoRootPath: "/tmp/repo"
+        )
+        let cell = AgentTurnChangesSummaryCellView()
+        let typography = AgentPaneTypography(baseFontSize: 16, bodyFontFamily: "Helvetica Neue", codeFontFamily: "Menlo")
+        let height = AgentTurnChangesSummaryCellView.requiredHeight(summary: summary, typography: typography)
+        cell.setFrameSize(NSSize(width: 900, height: height))
+        cell.configure(summary: summary, typography: typography)
+        cell.layoutSubtreeIfNeeded()
+
+        let card = try XCTUnwrap(cell.subviews.first)
+        let labels = card.subviews.flatMap(\.subviews).compactMap { $0 as? NSTextField }
+        func renderedText(_ label: NSTextField) throws -> Data {
+            let bitmap = try XCTUnwrap(label.bitmapImageRepForCachingDisplay(in: label.bounds))
+            label.cacheDisplay(in: label.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+
+        for text in ["1 file changed", fileName] {
+            let label = try XCTUnwrap(labels.first { $0.stringValue == text })
+            let textCell = try XCTUnwrap(label.cell)
+            XCTAssertGreaterThanOrEqual(label.bounds.width, ceil(textCell.cellSize.width), text)
+            let rendered = try renderedText(label)
+            label.lineBreakMode = .byClipping
+            XCTAssertEqual(rendered, try renderedText(label), "Unexpected ellipsis in \(text)")
+        }
+    }
+
+    @MainActor
     func testTurnChangesSummaryRendersLastPersistsAndOpensMultiFileDiffReviewPanel() throws {
         let summary = AgentTurnChangesSummary(
             files: [
@@ -1405,6 +1486,13 @@ final class AgentActivityTimelineTests: XCTestCase {
         completedTurn.status = AgentTurnStatus.completed(.endTurn)
         completedTurn.finishedAt = Date()
         let completedRows = AgentTimelineRow.flatten(turns: [completedTurn], expandedRowIDs: [])
+        XCTAssertFalse(
+            completedRows.contains {
+                if case .turnStatus = $0 { return true }
+                return false
+            },
+            "Completed turn with token usage must not emit a token counter status row"
+        )
         guard case let .turnChangesSummary(_, turnID, rowSummary) = completedRows.last else {
             return XCTFail("Expected turnChangesSummary to be the very last row of the completed turn")
         }
@@ -1483,5 +1571,336 @@ final class AgentActivityTimelineTests: XCTestCase {
         review.close(restoreFocus: true)
         XCTAssertFalse(review.isShown)
         XCTAssertNil(controller.activeDiffReviewController)
+    }
+
+    @MainActor
+    func testUserMessageHoverFooterTimestampAndCopy() throws {
+        let messageText = "在用户消息下方增加复制按钮和时间"
+        let timestamp = Date()
+        let width: CGFloat = 680
+        let height = AgentUserMessageCellView.requiredHeight(
+            text: messageText,
+            imagePaths: [],
+            width: width,
+            typography: .default
+        )
+
+        let cell = AgentUserMessageCellView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        cell.configure(text: messageText, imagePaths: [], timestamp: timestamp, typography: .default)
+        cell.layoutSubtreeIfNeeded()
+
+        // Hidden by default until hovered
+        XCTAssertEqual(cell.footerAlphaValue, 0, accuracy: 0.001)
+        XCTAssertFalse(cell.isFooterHovered)
+        XCTAssertEqual(cell.timestampDisplayText, AgentUserMessageCellView.formattedTimestamp(for: timestamp))
+
+        // Footer sits cleanly below the bubble and within cell height
+        let bubble = try XCTUnwrap(
+            cell.subviews.first(where: { !$0.isHidden && $0.layer?.cornerRadius == 16 })
+        )
+        XCTAssertGreaterThan(cell.footerFrame.minY, bubble.frame.maxY)
+        XCTAssertLessThanOrEqual(cell.footerFrame.maxY, height + 0.5)
+        XCTAssertLessThanOrEqual(cell.footerFrame.maxX, bubble.frame.maxX + 0.5)
+        XCTAssertGreaterThan(cell.copyButtonFrameInCell.width, 16)
+
+        // Hover reveals footer, exit hides it
+        cell.setHoveredForTesting(true, animated: false)
+        XCTAssertTrue(cell.isFooterHovered)
+        XCTAssertEqual(cell.footerAlphaValue, 1, accuracy: 0.001)
+
+        cell.setHoveredForTesting(false, animated: false)
+        XCTAssertFalse(cell.isFooterHovered)
+        XCTAssertEqual(cell.footerAlphaValue, 0, accuracy: 0.001)
+
+        // Copy writes text to pasteboard and keeps footer visible during copied feedback
+        let previousPasteboard = NSPasteboard.general.string(forType: .string)
+        defer {
+            NSPasteboard.general.clearContents()
+            if let previousPasteboard {
+                NSPasteboard.general.setString(previousPasteboard, forType: .string)
+            }
+        }
+        cell.triggerCopyForTesting()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), messageText)
+        XCTAssertTrue(cell.isShowingCopiedFeedbackForTesting)
+        XCTAssertEqual(cell.footerAlphaValue, 1, accuracy: 0.001)
+
+        // Reuse clears hover & copied state immediately
+        cell.prepareForReuse()
+        XCTAssertFalse(cell.isFooterHovered)
+        XCTAssertFalse(cell.isShowingCopiedFeedbackForTesting)
+        XCTAssertEqual(cell.footerAlphaValue, 0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testManagedImageArchivingDeduplicationAndCopyRoundTrip() throws {
+        let rootDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("santty-img-archive-\(UUID().uuidString)", isDirectory: true)
+        let externalDir = rootDir.appendingPathComponent("Clean Shot", isDirectory: true)
+        let repoDir = rootDir.appendingPathComponent("repo", isDirectory: true)
+        let storeDir = rootDir.appendingPathComponent("Application Support/Santty/AgentThreads/attachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let imageBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42, 0x43])
+        let img1 = externalDir.appendingPathComponent("CleanShot 2026-12-10.png")
+        let img2Duplicate = externalDir.appendingPathComponent("duplicate copy.png")
+        let codeFile = repoDir.appendingPathComponent("App.swift")
+        try imageBytes.write(to: img1)
+        try imageBytes.write(to: img2Duplicate)
+        try Data("struct App {}".utf8).write(to: codeFile)
+
+        let imageStore = AgentImageAttachmentStore(directory: storeDir)
+        let submission = AgentSessionPaneController.prepareUserSubmission(
+            trimmedText: "参考图片修复布局",
+            attachments: [
+                AgentPromptAttachment(url: img1, isImage: true),
+                AgentPromptAttachment(url: codeFile, isImage: false),
+            ],
+            workingDirectory: repoDir.path,
+            imageStore: imageStore
+        )
+
+        XCTAssertEqual(submission.imagePaths.count, 1)
+        let managedPath = try XCTUnwrap(submission.imagePaths.first)
+        XCTAssertTrue(imageStore.isManagedPath(managedPath))
+        XCTAssertNotEqual(managedPath, img1.standardizedFileURL.path)
+        XCTAssertEqual(submission.displayText, "@App.swift\n参考图片修复布局")
+        XCTAssertEqual(submission.resolvedAttachments.first(where: \.isImage)?.url.path, managedPath)
+
+        // Identical content from a different external filename deduplicates to the exact same managed file
+        let duplicateArchived = imageStore.archiveImage(at: img2Duplicate)
+        XCTAssertEqual(duplicateArchived?.path, managedPath)
+
+        // Deleting the original CleanShot file must NOT break the managed copy
+        try FileManager.default.removeItem(at: img1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: img1.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: managedPath))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: managedPath)), imageBytes)
+
+        // Strict safety guard: removeManagedImage never deletes external files
+        XCTAssertFalse(imageStore.removeManagedImage(atPath: img2Duplicate.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: img2Duplicate.path))
+
+        // Copying the user message outputs @"..." managed image mention + text and round-trips cleanly
+        let previousPasteboard = NSPasteboard.general.string(forType: .string)
+        defer {
+            NSPasteboard.general.clearContents()
+            if let previousPasteboard {
+                NSPasteboard.general.setString(previousPasteboard, forType: .string)
+            }
+        }
+        let cell = AgentUserMessageCellView(frame: NSRect(x: 0, y: 0, width: 680, height: 140))
+        cell.configure(
+            text: submission.displayText,
+            imagePaths: submission.imagePaths,
+            timestamp: Date(),
+            typography: .default
+        )
+        cell.triggerCopyForTesting()
+        let copied = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        XCTAssertTrue(copied.contains("@\"\(managedPath)\""))
+        XCTAssertTrue(copied.contains("@App.swift\n参考图片修复布局"))
+
+        // Pasting the copied text back into composer and re-submitting preserves the exact managed image
+        let roundTripped = AgentSessionPaneController.prepareUserSubmission(
+            trimmedText: copied,
+            attachments: [],
+            workingDirectory: repoDir.path,
+            imageStore: imageStore
+        )
+        XCTAssertEqual(roundTripped.imagePaths, [managedPath])
+        XCTAssertEqual(roundTripped.displayText, "@App.swift\n参考图片修复布局")
+        XCTAssertEqual(roundTripped.resolvedAttachments.map(\.url.path), [managedPath])
+    }
+
+    func testThreadStorePersistsUserImagesAndGCsOrphanManagedAttachments() async throws {
+        let rootDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("santty-store-img-gc-\(UUID().uuidString)", isDirectory: true)
+        let storeBase = rootDir.appendingPathComponent("AgentThreads", isDirectory: true)
+        let externalDir = rootDir.appendingPathComponent("External", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let store = AgentThreadStore(baseDirectory: storeBase)
+        let sourceImage = externalDir.appendingPathComponent("shot.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02]).write(to: sourceImage)
+        let managedURL = try XCTUnwrap(store.imageAttachmentStore.archiveImage(at: sourceImage))
+
+        let thread1ID = UUID()
+        let thread2ID = UUID()
+        let turn1 = PersistedAgentTurn(from: AgentTurn(
+            id: "t-1",
+            userText: "First thread with screenshot",
+            userImages: [managedURL.path],
+            status: .completed(.endTurn)
+        ))
+        let turn2 = PersistedAgentTurn(from: AgentTurn(
+            id: "t-2",
+            userText: "Second thread sharing same screenshot",
+            userImages: [managedURL.path],
+            status: .completed(.endTurn)
+        ))
+        let now = Date()
+        let thread1 = PersistedAgentThread(
+            summary: AgentThreadSummary(
+                id: thread1ID,
+                title: "Thread 1",
+                workingDirectory: "/tmp",
+                activeProviderID: .codex,
+                activeModelID: nil,
+                activeReasoningEffort: nil,
+                turnCount: 1,
+                lastPreview: "First thread",
+                createdAt: now,
+                updatedAt: now,
+                isPinned: false,
+                isArchived: false
+            ),
+            providerBindings: [:],
+            turns: [turn1]
+        )
+        let thread2 = PersistedAgentThread(
+            summary: AgentThreadSummary(
+                id: thread2ID,
+                title: "Thread 2",
+                workingDirectory: "/tmp",
+                activeProviderID: .codex,
+                activeModelID: nil,
+                activeReasoningEffort: nil,
+                turnCount: 1,
+                lastPreview: "Second thread",
+                createdAt: now,
+                updatedAt: now,
+                isPinned: false,
+                isArchived: false
+            ),
+            providerBindings: [:],
+            turns: [turn2]
+        )
+
+        try await store.saveThread(thread1)
+        try await store.saveThread(thread2)
+
+        // Cold reopen verifies SQLite persistence of user_images_json
+        let reopenedStore = AgentThreadStore(baseDirectory: storeBase)
+        let loadedOptional = await reopenedStore.loadThread(id: thread1ID)
+        let loadedThread1 = try XCTUnwrap(loadedOptional)
+        XCTAssertEqual(loadedThread1.turns.first?.userImages, [managedURL.path])
+
+        // Deleting thread 1 keeps shared managed image because thread 2 still references it
+        try await reopenedStore.deleteThread(id: thread1ID)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: managedURL.path))
+
+        // Deleting thread 2 removes the now-unreferenced managed image (and leaves external file intact)
+        try await reopenedStore.deleteThread(id: thread2ID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: managedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceImage.path))
+    }
+
+    @MainActor
+    func testAssistantTurnHoverFooterExcludesToolCallsAndThinking() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 720, height: 520))
+        hostWindow.contentView = host
+
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        state.beginUserTurn(turnID: "t-reply", text: "Run tests and summarize")
+        state.apply(.thinkingDelta(turnID: "t-reply", itemID: "th-1", delta: "Internal reasoning chain that must not be copied"))
+        state.apply(.toolCallStarted(
+            turnID: "t-reply",
+            call: AgentToolCallSnapshot(
+                id: "tc-1",
+                title: "Run flowdeck test",
+                kind: .execute,
+                status: .completed,
+                outputText: "Executed 77 tests, with 0 failures"
+            )
+        ))
+        state.apply(.textDelta(turnID: "t-reply", itemID: "a-1", delta: "## 验证结果\n\n- 全部通过 (77/77)。"))
+
+        // While running, no turn footer is emitted yet
+        host.timelineView.update(state: state, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        let scrollView = try XCTUnwrap(host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView)
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+        XCTAssertFalse(
+            AgentTimelineRow.flatten(turns: state.turns, expandedRowIDs: []).contains {
+                if case .turnFooter = $0 { return true }
+                return false
+            }
+        )
+
+        // Complete the turn -> footer row appears with assistant text only (no thinking / tool call)
+        state.apply(.turnCompleted(turnID: "t-reply", stopReason: .endTurn, usage: nil))
+        host.timelineView.update(state: state, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let rows = AgentTimelineRow.flatten(turns: state.turns, expandedRowIDs: [])
+        let footerRowIndex = try XCTUnwrap(rows.firstIndex {
+            if case .turnFooter = $0 { return true }
+            return false
+        })
+        let proseRowIndex = try XCTUnwrap(rows.firstIndex {
+            if case .markdownProse = $0 { return true }
+            return false
+        })
+        XCTAssertGreaterThan(footerRowIndex, proseRowIndex)
+
+        let footerCell = try XCTUnwrap(
+            tableView.view(atColumn: 0, row: footerRowIndex, makeIfNecessary: true) as? AgentTurnFooterCellView
+        )
+        footerCell.layoutSubtreeIfNeeded()
+
+        // Hidden until hovered
+        XCTAssertEqual(footerCell.footerAlphaValue, 0, accuracy: 0.001)
+        XCTAssertFalse(footerCell.isTurnHovered)
+        XCTAssertEqual(footerCell.copyTextForTesting, "## 验证结果\n\n- 全部通过 (77/77)。")
+        XCTAssertFalse(footerCell.copyTextForTesting.contains("Internal reasoning"))
+        XCTAssertFalse(footerCell.copyTextForTesting.contains("flowdeck test"))
+        XCTAssertFalse(footerCell.timestampDisplayText.isEmpty)
+
+        // Left-aligned: copy button sits at left edge of footer before timestamp
+        let col = AgentColumnMetrics.timelineColumnFrame(in: footerCell.bounds.width, typography: .default)
+        XCTAssertEqual(footerCell.footerFrame.minX, col.x, accuracy: 1.0)
+        XCTAssertEqual(footerCell.copyButtonFrameInCell.minX, col.x, accuracy: 1.0)
+
+        // Hovering the assistant's markdown prose row reveals the turn's footer
+        host.timelineView.hoverTimelineRowForTesting(proseRowIndex, animated: false)
+        XCTAssertEqual(host.timelineView.hoveredAssistantTurnIDForTesting, "t-reply")
+        XCTAssertTrue(footerCell.isTurnHovered)
+        XCTAssertEqual(footerCell.footerAlphaValue, 1, accuracy: 0.001)
+
+        // Hovering the user message row (row 0) hides the assistant turn footer
+        host.timelineView.hoverTimelineRowForTesting(0, animated: false)
+        XCTAssertNil(host.timelineView.hoveredAssistantTurnIDForTesting)
+        XCTAssertFalse(footerCell.isTurnHovered)
+        XCTAssertEqual(footerCell.footerAlphaValue, 0, accuracy: 0.001)
+
+        // Hovering the footer row itself also keeps it revealed
+        host.timelineView.hoverTimelineRowForTesting(footerRowIndex, animated: false)
+        XCTAssertEqual(host.timelineView.hoveredAssistantTurnIDForTesting, "t-reply")
+        XCTAssertEqual(footerCell.footerAlphaValue, 1, accuracy: 0.001)
+
+        // Triggering copy writes only assistant text to pasteboard and keeps footer visible during feedback
+        let previousPasteboard = NSPasteboard.general.string(forType: .string)
+        defer {
+            NSPasteboard.general.clearContents()
+            if let previousPasteboard {
+                NSPasteboard.general.setString(previousPasteboard, forType: .string)
+            }
+        }
+        host.timelineView.hoverTimelineRowForTesting(nil, animated: false)
+        footerCell.triggerCopyForTesting()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "## 验证结果\n\n- 全部通过 (77/77)。")
+        XCTAssertTrue(footerCell.isShowingCopiedFeedbackForTesting)
+        XCTAssertEqual(footerCell.footerAlphaValue, 1, accuracy: 0.001)
     }
 }

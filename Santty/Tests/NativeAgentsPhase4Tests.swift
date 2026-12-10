@@ -202,6 +202,158 @@ final class NativeAgentsPhase4Tests: XCTestCase {
 
         let filtered = await index.search(in: root.path, query: "composer")
         XCTAssertEqual(filtered, ["Sources/AgentComposerView.swift"])
+        await index.invalidate()
+    }
+
+    func testWorkspaceFileIndexIndexesDeepPathsAndRanksBoundaryMatches() async throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-deep-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let paths = [
+            "pixcall_client/apps/desktop/src/setup/steps/library-step.tsx",
+            "pixcall_client/apps/desktop/src/main/ui/sidebar/library-switcher.css",
+            "pixcall_client/apps/desktop/src/main/ui/sidebar/nested/deeper/library-state.ts",
+            "pixcall_client/apps/desktop/src/shared/library-id.ts",
+            "pixcall_client/apps/desktop/src/shared/library-path.ts",
+            "pixcall_client/apps/desktop/src/setup/art/synced-library-art.tsx",
+            ".github/workflows/ci.yml",
+        ]
+        for rel in paths {
+            let url = root.appendingPathComponent(rel)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+
+        let index = WorkspaceFileIndex()
+        defer { Task { await index.invalidate() } }
+
+        // Deep paths (depth 8 and 10) must be indexed and filename-prefix matches must outrank fuzzy `.ts` hits.
+        let results = await index.search(in: root.path, query: "library-s", limit: 10)
+        XCTAssertTrue(results.contains("pixcall_client/apps/desktop/src/main/ui/sidebar/library-switcher.css"))
+        XCTAssertTrue(results.contains("pixcall_client/apps/desktop/src/main/ui/sidebar/nested/deeper/library-state.ts"))
+
+        let topThree = Set(results.prefix(3))
+        XCTAssertEqual(topThree, Set([
+            "pixcall_client/apps/desktop/src/setup/steps/library-step.tsx",
+            "pixcall_client/apps/desktop/src/main/ui/sidebar/library-switcher.css",
+            "pixcall_client/apps/desktop/src/main/ui/sidebar/nested/deeper/library-state.ts",
+        ]))
+
+        // Path-qualified fuzzy query finds deep sidebar match first.
+        let pathResults = await index.search(in: root.path, query: "sidebar/lib-sw", limit: 5)
+        XCTAssertEqual(pathResults.first, "pixcall_client/apps/desktop/src/main/ui/sidebar/library-switcher.css")
+
+        // Dotfiles are indexed and `.github` leading dot is preserved during query normalization.
+        let dotfileResults = await index.search(in: root.path, query: ".github/ci", limit: 5)
+        XCTAssertEqual(dotfileResults.first, ".github/workflows/ci.yml")
+
+        // `./` prefix is stripped cleanly and trailing `/` prefers directory entries.
+        let dirResults = await index.searchEntries(in: root.path, query: "./sidebar/", limit: 5, includeDirectories: true)
+        XCTAssertEqual(
+            dirResults.first,
+            WorkspaceFileEntry(path: "pixcall_client/apps/desktop/src/main/ui/sidebar", isDirectory: true)
+        )
+    }
+
+    func testWorkspaceFileIndexRespectsGitignoreDeletedFilesAndNestedRepos() async throws {
+        let fm = FileManager.default
+        let workspaceRoot = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-git-ws-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let repoRoot = workspaceRoot.appendingPathComponent("pixcall_client", isDirectory: true)
+        try fm.createDirectory(at: repoRoot.appendingPathComponent("apps/desktop/src/main/ui/sidebar"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: repoRoot.appendingPathComponent("generated/deep"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: workspaceRoot) }
+
+        func runGit(_ args: [String], in dir: URL) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", dir.path] + args
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
+        }
+
+        try runGit(["init", "-q"], in: repoRoot)
+        try runGit(["config", "user.email", "test@example.com"], in: repoRoot)
+        try runGit(["config", "user.name", "Test"], in: repoRoot)
+
+        try "generated/\n*.log\n".write(to: repoRoot.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try Data().write(to: repoRoot.appendingPathComponent("apps/desktop/src/main/ui/sidebar/library-switcher.css"))
+        try Data().write(to: repoRoot.appendingPathComponent("deleted-tracked.ts"))
+        try Data().write(to: repoRoot.appendingPathComponent("generated/deep/ignored.ts"))
+        try Data().write(to: repoRoot.appendingPathComponent("debug.log"))
+
+        try runGit(["add", ".gitignore", "apps/desktop/src/main/ui/sidebar/library-switcher.css", "deleted-tracked.ts"], in: repoRoot)
+        try runGit(["commit", "-q", "-m", "init"], in: repoRoot)
+
+        // Add an untracked non-ignored file and delete a tracked file without staging.
+        try Data().write(to: repoRoot.appendingPathComponent("apps/desktop/src/main/ui/sidebar/new-untracked.ts"))
+        try fm.removeItem(at: repoRoot.appendingPathComponent("deleted-tracked.ts"))
+
+        let index = WorkspaceFileIndex()
+        defer { Task { await index.invalidate() } }
+
+        // Direct Git repo scan: honors .gitignore, includes untracked files, omits deleted tracked files.
+        let repoFiles = await index.search(in: repoRoot.path, query: "", limit: 50)
+        XCTAssertTrue(repoFiles.contains("apps/desktop/src/main/ui/sidebar/library-switcher.css"))
+        XCTAssertTrue(repoFiles.contains("apps/desktop/src/main/ui/sidebar/new-untracked.ts"))
+        XCTAssertFalse(repoFiles.contains("generated/deep/ignored.ts"))
+        XCTAssertFalse(repoFiles.contains("debug.log"))
+        XCTAssertFalse(repoFiles.contains("deleted-tracked.ts"))
+
+        // Multi-repo parent workspace scan: accelerates nested Git repo and honors its .gitignore too.
+        let workspaceFiles = await index.search(in: workspaceRoot.path, query: "", limit: 50)
+        XCTAssertTrue(workspaceFiles.contains("pixcall_client/apps/desktop/src/main/ui/sidebar/library-switcher.css"))
+        XCTAssertTrue(workspaceFiles.contains("pixcall_client/apps/desktop/src/main/ui/sidebar/new-untracked.ts"))
+        XCTAssertFalse(workspaceFiles.contains("pixcall_client/generated/deep/ignored.ts"))
+        XCTAssertFalse(workspaceFiles.contains("pixcall_client/debug.log"))
+        XCTAssertFalse(workspaceFiles.contains("pixcall_client/deleted-tracked.ts"))
+    }
+
+    func testWorkspaceFileMatcherQueryNormalization() {
+        XCTAssertEqual(
+            WorkspaceFileMatcher.normalizeQuery("./Sources/App.swift"),
+            ParsedFileQuery(lowerQuery: "sources/app.swift", prefersDirectories: false, containsSlash: true)
+        )
+        XCTAssertEqual(
+            WorkspaceFileMatcher.normalizeQuery("@../src/ui/"),
+            ParsedFileQuery(lowerQuery: "src/ui", prefersDirectories: true, containsSlash: true)
+        )
+        XCTAssertEqual(
+            WorkspaceFileMatcher.normalizeQuery(".github/workflows"),
+            ParsedFileQuery(lowerQuery: ".github/workflows", prefersDirectories: false, containsSlash: true)
+        )
+    }
+
+    func testWorkspaceFileIndexRefreshesAfterFileCreationViaFSEvents() async throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("santty-fsevents-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: root.appendingPathComponent("src"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try Data().write(to: root.appendingPathComponent("src/initial.swift"))
+
+        let index = WorkspaceFileIndex()
+        defer { Task { await index.invalidate() } }
+
+        let initial = await index.search(in: root.path, query: "initial")
+        XCTAssertEqual(initial, ["src/initial.swift"])
+
+        // Create a brand new file after initial indexing and wait briefly for FSEvents delivery.
+        try Data().write(to: root.appendingPathComponent("src/created-later.swift"))
+
+        var found = false
+        for _ in 0..<20 {
+            try await Task.sleep(nanoseconds: 100_000_000) // 100ms
+            let matches = await index.search(in: root.path, query: "created-later")
+            if matches.contains("src/created-later.swift") {
+                found = true
+                break
+            }
+        }
+        XCTAssertTrue(found, "Expected FSEvents watcher to invalidate and index newly created file")
     }
 
     // MARK: - Default Agent Selection, Command Palette Icon & Composer File Drop
@@ -476,5 +628,580 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         XCTAssertFalse(host.composerView.isDropHighlighted)
         XCTAssertTrue(focusRequested)
         XCTAssertEqual(host.composerView.attachments.map(\.url), [fileURL.standardizedFileURL])
+    }
+
+    // MARK: - Model Persistence & Selection Resolution
+
+    @MainActor
+    func testLastUsedModelPersistsPerProviderAndResolvesSelection() {
+        let suiteName = "Santty.LastUsedModelTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("santty-last-used-model-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let store = NativeAgentSettingsStore(
+            defaults: defaults,
+            installer: ManagedAdapterInstaller(baseDirectory: tempDir)
+        )
+
+        XCTAssertNil(store.lastUsedModelSelection(for: .antigravity))
+        XCTAssertNil(store.lastUsedModelSelection(for: .codex))
+
+        store.recordLastUsedModel("gemini-4-neon", reasoningEffort: "high", for: .antigravity)
+        store.recordLastUsedModel("gpt-5.3-codex", reasoningEffort: "xhigh", for: .codex)
+
+        XCTAssertEqual(
+            store.lastUsedModelSelection(for: .antigravity),
+            NativeAgentModelSelection(modelID: "gemini-4-neon", reasoningEffort: "high")
+        )
+        XCTAssertEqual(
+            store.lastUsedModelSelection(for: .codex),
+            NativeAgentModelSelection(modelID: "gpt-5.3-codex", reasoningEffort: "xhigh")
+        )
+
+        let reloaded = NativeAgentSettingsStore(
+            defaults: defaults,
+            installer: ManagedAdapterInstaller(baseDirectory: tempDir)
+        )
+        XCTAssertEqual(
+            reloaded.lastUsedModelSelection(for: .antigravity),
+            NativeAgentModelSelection(modelID: "gemini-4-neon", reasoningEffort: "high")
+        )
+        XCTAssertEqual(
+            reloaded.lastUsedModelSelection(for: .codex),
+            NativeAgentModelSelection(modelID: "gpt-5.3-codex", reasoningEffort: "xhigh")
+        )
+
+        // Removing a custom agent cleans up its remembered model entry.
+        let customID = NativeAgentProviderID(rawValue: "custom-model-test")
+        store.addCustomAgent(CustomACPAgentConfig(
+            id: customID.rawValue,
+            name: "Custom",
+            executablePath: "/bin/echo",
+            arguments: []
+        ))
+        store.recordLastUsedModel("custom-m1", reasoningEffort: nil, for: customID)
+        XCTAssertEqual(
+            store.lastUsedModelSelection(for: customID),
+            NativeAgentModelSelection(modelID: "custom-m1", reasoningEffort: nil)
+        )
+        store.removeCustomAgent(id: customID.rawValue)
+        XCTAssertNil(store.lastUsedModelSelection(for: customID))
+
+        // Selection resolution against available models.
+        let models: [NativeAgentModelInfo] = [
+            NativeAgentModelInfo(
+                id: "gemini-4-neon",
+                displayName: "Gemini 4 Neon",
+                reasoningOptions: [
+                    .init(id: "medium", variantModelID: "gemini-4-neon-medium"),
+                    .init(id: "high", variantModelID: "gemini-4-neon-high"),
+                ],
+                defaultReasoningID: "medium"
+            ),
+            NativeAgentModelInfo(
+                id: "claude-sonnet",
+                displayName: "Claude Sonnet",
+                reasoningOptions: [],
+                defaultReasoningID: nil
+            ),
+        ]
+
+        let exact = NativeAgentModelInfo.resolveSelection(
+            requestedModelID: "gemini-4-neon",
+            requestedReasoningEffort: "HIGH",
+            in: models
+        )
+        XCTAssertEqual(exact?.modelID, "gemini-4-neon")
+        XCTAssertEqual(exact?.reasoningEffort, "high")
+
+        let invalidEffort = NativeAgentModelInfo.resolveSelection(
+            requestedModelID: "gemini-4-neon",
+            requestedReasoningEffort: "xhigh",
+            in: models
+        )
+        XCTAssertEqual(invalidEffort?.modelID, "gemini-4-neon")
+        XCTAssertEqual(invalidEffort?.reasoningEffort, "medium")
+
+        let legacyVariant = NativeAgentModelInfo.resolveSelection(
+            requestedModelID: "gemini-4-neon-high",
+            requestedReasoningEffort: nil,
+            in: models
+        )
+        XCTAssertEqual(legacyVariant?.modelID, "gemini-4-neon")
+        XCTAssertEqual(legacyVariant?.reasoningEffort, "high")
+
+        let nonReasoning = NativeAgentModelInfo.resolveSelection(
+            requestedModelID: "claude-sonnet",
+            requestedReasoningEffort: "high",
+            in: models
+        )
+        XCTAssertEqual(nonReasoning?.modelID, "claude-sonnet")
+        XCTAssertNil(nonReasoning?.reasoningEffort)
+
+        XCTAssertNil(NativeAgentModelInfo.resolveSelection(
+            requestedModelID: "removed-model",
+            requestedReasoningEffort: "high",
+            in: models
+        ))
+
+        let emptyListPassthrough = NativeAgentModelInfo.resolveSelection(
+            requestedModelID: "custom-model",
+            requestedReasoningEffort: "low",
+            in: []
+        )
+        XCTAssertEqual(emptyListPassthrough?.modelID, "custom-model")
+        XCTAssertEqual(emptyListPassthrough?.reasoningEffort, "low")
+    }
+
+    @MainActor
+    func testLastUsedPermissionModePersistenceAndPaneControllerInheritance() async throws {
+        let suiteName = "Santty.LastUsedPermissionModeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("santty-last-used-perm-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let store = NativeAgentSettingsStore(
+            defaults: defaults,
+            installer: ManagedAdapterInstaller(baseDirectory: tempDir)
+        )
+
+        // Fresh store defaults to `.ask`.
+        XCTAssertNil(store.lastUsedPermissionMode)
+        XCTAssertNil(store.lastUsedPermissionMode(for: .antigravity))
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .antigravity), .ask)
+
+        // Recording for Antigravity persists both per-provider and global fallback.
+        store.recordLastUsedPermissionMode(.auto, for: .antigravity)
+        XCTAssertEqual(store.lastUsedPermissionMode, .auto)
+        XCTAssertEqual(store.lastUsedPermissionMode(for: .antigravity), .auto)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .antigravity), .auto)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .codex), .auto)
+
+        // Recording a different mode for Codex preserves Antigravity's saved mode.
+        store.recordLastUsedPermissionMode(.autoEdit, for: .codex)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .antigravity), .auto)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .codex), .autoEdit)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .opencode), .autoEdit)
+
+        // Reloading from UserDefaults restores persisted modes.
+        let reloaded = NativeAgentSettingsStore(
+            defaults: defaults,
+            installer: ManagedAdapterInstaller(baseDirectory: tempDir)
+        )
+        XCTAssertEqual(reloaded.lastUsedPermissionMode, .autoEdit)
+        XCTAssertEqual(reloaded.resolvedDefaultPermissionMode(for: .antigravity), .auto)
+        XCTAssertEqual(reloaded.resolvedDefaultPermissionMode(for: .codex), .autoEdit)
+
+        // Removing a custom agent cleans up its per-provider permission mode entry.
+        let customID = NativeAgentProviderID(rawValue: "custom-perm-test")
+        reloaded.addCustomAgent(CustomACPAgentConfig(
+            id: customID.rawValue,
+            name: "Custom",
+            executablePath: "/bin/echo",
+            arguments: []
+        ))
+        reloaded.recordLastUsedPermissionMode(.fullAccess, for: customID)
+        XCTAssertEqual(reloaded.lastUsedPermissionMode(for: customID), .fullAccess)
+        reloaded.removeCustomAgent(id: customID.rawValue)
+        XCTAssertNil(reloaded.lastUsedPermissionMode(for: customID))
+
+        // Pane controller inherits the remembered mode and records user selections.
+        let pane1 = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            settingsStore: reloaded,
+            adapterFactory: { _ in nil }
+        )
+        XCTAssertEqual(pane1.state.permissionMode, .auto)
+
+        pane1.selectPermissionMode(.fullAccess)
+        XCTAssertEqual(reloaded.lastUsedPermissionMode(for: .antigravity), .fullAccess)
+
+        let pane2 = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            settingsStore: reloaded,
+            adapterFactory: { _ in nil }
+        )
+        XCTAssertEqual(pane2.state.permissionMode, .fullAccess)
+
+        // Switching providers restores the target provider's remembered permission mode.
+        await pane2.switchProviderAsync(to: .codex)
+        XCTAssertEqual(pane2.state.permissionMode, .autoEdit)
+    }
+
+    @MainActor
+    func testNewSessionNewPaneAndProviderSwitchRetainLastUsedModel() async throws {
+        actor RecordingModelAdapter: AgentProviderAdapter {
+            nonisolated let providerID: NativeAgentProviderID
+            nonisolated let events: AsyncStream<AgentSessionEvent>
+            private let continuation: AsyncStream<AgentSessionEvent>.Continuation
+            private let models: [NativeAgentModelInfo]
+            private let defaultModelID: String
+            private let defaultReasoning: String?
+            private(set) var startedRequests: [AgentSessionStartRequest] = []
+
+            init(
+                providerID: NativeAgentProviderID,
+                models: [NativeAgentModelInfo],
+                defaultModelID: String,
+                defaultReasoning: String?
+            ) {
+                self.providerID = providerID
+                self.models = models
+                self.defaultModelID = defaultModelID
+                self.defaultReasoning = defaultReasoning
+                let (stream, continuation) = AsyncStream<AgentSessionEvent>.makeStream(bufferingPolicy: .unbounded)
+                self.events = stream
+                self.continuation = continuation
+            }
+
+            func startSession(_ request: AgentSessionStartRequest) async throws -> AgentSessionStartResult {
+                startedRequests.append(request)
+                let resolved = NativeAgentModelInfo.resolveSelection(
+                    requestedModelID: request.modelID,
+                    requestedReasoningEffort: request.reasoningEffort,
+                    in: models
+                )
+                let selectedModel = resolved?.modelID ?? defaultModelID
+                let selectedReasoning = resolved != nil ? resolved?.reasoningEffort : defaultReasoning
+                let result = AgentSessionStartResult(
+                    sessionID: "sess-\(providerID.rawValue)-\(startedRequests.count)",
+                    serverName: "Mock",
+                    serverVersion: "1.0",
+                    capabilities: NativeAgentCapabilities(supportsResume: true, supportsModelSelection: true),
+                    models: models,
+                    selectedModelID: selectedModel,
+                    selectedReasoningEffort: selectedReasoning
+                )
+                continuation.yield(.sessionReady(
+                    sessionID: result.sessionID,
+                    serverName: result.serverName,
+                    serverVersion: result.serverVersion,
+                    capabilities: result.capabilities,
+                    models: result.models,
+                    selectedModelID: result.selectedModelID,
+                    selectedReasoningEffort: result.selectedReasoningEffort
+                ))
+                return result
+            }
+
+            func sendPrompt(_ request: AgentPromptRequest) async throws {}
+            func cancelTurn() async throws {}
+            func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {}
+            func setModel(_ modelID: String, reasoningEffort: String?) async throws {
+                continuation.yield(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
+            }
+            func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {}
+            func stop() async {
+                continuation.finish()
+            }
+        }
+
+        let suiteName = "Santty.RetainModelTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("santty-retain-model-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settingsStore = NativeAgentSettingsStore(
+            defaults: defaults,
+            installer: ManagedAdapterInstaller(baseDirectory: tempDir.appendingPathComponent("Adapters", isDirectory: true))
+        )
+        let threadStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("Threads", isDirectory: true))
+
+        let agyModels = [
+            NativeAgentModelInfo(
+                id: "gemini-4-carbon",
+                displayName: "Gemini 4 Carbon",
+                reasoningOptions: [.init(id: "medium")],
+                defaultReasoningID: "medium"
+            ),
+            NativeAgentModelInfo(
+                id: "gemini-4-neon",
+                displayName: "Gemini 4 Neon",
+                reasoningOptions: [.init(id: "medium"), .init(id: "high")],
+                defaultReasoningID: "medium"
+            ),
+        ]
+        let codexModels = [
+            NativeAgentModelInfo(
+                id: "gpt-5.2-codex",
+                displayName: "GPT-5.2 Codex",
+                reasoningOptions: [.init(id: "medium"), .init(id: "high")],
+                defaultReasoningID: "medium"
+            ),
+            NativeAgentModelInfo(
+                id: "gpt-5.3-codex",
+                displayName: "GPT-5.3 Codex",
+                reasoningOptions: [.init(id: "high"), .init(id: "xhigh")],
+                defaultReasoningID: "high"
+            ),
+        ]
+
+        var createdAdapters: [RecordingModelAdapter] = []
+        let factory: AgentSessionPaneController.AdapterFactory = { providerID in
+            let adapter: RecordingModelAdapter
+            switch providerID {
+            case .codex:
+                adapter = RecordingModelAdapter(
+                    providerID: .codex,
+                    models: codexModels,
+                    defaultModelID: "gpt-5.2-codex",
+                    defaultReasoning: "medium"
+                )
+            default:
+                adapter = RecordingModelAdapter(
+                    providerID: providerID,
+                    models: agyModels,
+                    defaultModelID: "gemini-4-carbon",
+                    defaultReasoning: "medium"
+                )
+            }
+            createdAdapters.append(adapter)
+            return adapter
+        }
+
+        let pane = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: threadStore,
+            settingsStore: settingsStore,
+            adapterFactory: factory
+        )
+        pane.startIfNeeded()
+        for _ in 0..<40 {
+            if case .ready = pane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(pane.state.selectedModelID, "gemini-4-carbon")
+
+        // User chooses a non-default model + reasoning.
+        pane.selectModel("gemini-4-neon", reasoningEffort: "high")
+        XCTAssertEqual(
+            settingsStore.lastUsedModelSelection(for: .antigravity),
+            NativeAgentModelSelection(modelID: "gemini-4-neon", reasoningEffort: "high")
+        )
+
+        // Starting a new conversation (/new) must keep the selected model instead of reverting to default.
+        await pane.startNewSessionAsync(saveCurrent: false)
+        for _ in 0..<40 {
+            if case .ready = pane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let afterNewReq = await createdAdapters.last?.startedRequests.first
+        XCTAssertEqual(afterNewReq?.modelID, "gemini-4-neon")
+        XCTAssertEqual(afterNewReq?.reasoningEffort, "high")
+        XCTAssertEqual(pane.state.selectedModelID, "gemini-4-neon")
+        XCTAssertEqual(pane.state.selectedReasoningEffort, "high")
+
+        // Switching to Codex (no saved Codex model yet) starts with Codex's default; selecting one persists for Codex.
+        await pane.switchProviderAsync(to: .codex)
+        let firstCodexReq = await createdAdapters.last?.startedRequests.first
+        XCTAssertNil(firstCodexReq?.modelID)
+        XCTAssertEqual(pane.state.selectedModelID, "gpt-5.2-codex")
+        pane.selectModel("gpt-5.3-codex", reasoningEffort: "xhigh")
+
+        // Switching back to Antigravity restores Antigravity's remembered model.
+        await pane.switchProviderAsync(to: .antigravity)
+        let backToAgyReq = await createdAdapters.last?.startedRequests.first
+        XCTAssertEqual(backToAgyReq?.modelID, "gemini-4-neon")
+        XCTAssertEqual(backToAgyReq?.reasoningEffort, "high")
+        XCTAssertEqual(pane.state.selectedModelID, "gemini-4-neon")
+        XCTAssertEqual(pane.state.selectedReasoningEffort, "high")
+
+        // Creating a brand-new Agent Chat pane via WorkspaceViewController inherits the provider's remembered model.
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentSettingsStore = settingsStore
+        workspace.nativeAgentAdapterFactoryForTesting = factory
+        workspace.debugLoadForTesting()
+
+        settingsStore.recordLastUsedProvider(.codex)
+        workspace.newAgentSessionPane(nil)
+        let newPane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(newPane.providerID, .codex)
+        XCTAssertEqual(newPane.restorationSnapshot.modelID, "gpt-5.3-codex")
+        XCTAssertEqual(newPane.restorationSnapshot.reasoningEffort, "xhigh")
+
+        try await pane.closeHandle.finish(.terminate)
+        try await newPane.closeHandle.finish(.terminate)
+    }
+
+    func testAdaptersApplyAvailableModelAndFallbackWhenRememberedModelIsMissing() async throws {
+        final class InlineTestTransport: AgentLineTransport, @unchecked Sendable {
+            let incomingLines: AsyncStream<Data>
+            private let continuation: AsyncStream<Data>.Continuation
+            private let lock = NSLock()
+            private var sentJSONs: [[String: Any]] = []
+            private var onSend: (@Sendable ([String: Any]) -> Void)?
+
+            init() {
+                let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
+                self.incomingLines = stream
+                self.continuation = continuation
+            }
+
+            func setOnSend(_ handler: @escaping @Sendable ([String: Any]) -> Void) {
+                lock.withLock { onSend = handler }
+            }
+
+            func push(_ object: [String: Any]) {
+                if let data = try? JSONSerialization.data(withJSONObject: object) {
+                    continuation.yield(data)
+                }
+            }
+
+            func recordedSent() -> [[String: Any]] {
+                lock.withLock { sentJSONs }
+            }
+
+            func sendLine(_ line: Data) async throws {
+                let obj = (try? JSONSerialization.jsonObject(with: line) as? [String: Any]) ?? [:]
+                let handler = lock.withLock { () -> (@Sendable ([String: Any]) -> Void)? in
+                    sentJSONs.append(obj)
+                    return onSend
+                }
+                handler?(obj)
+            }
+
+            func recentStderr() async -> String { "" }
+            func close() async { continuation.finish() }
+        }
+
+        // 1. ACPAdapter: unavailable remembered model should NOT call session/set_model and must return backend default.
+        let acpMissingTransport = InlineTestTransport()
+        acpMissingTransport.setOnSend { [weak acpMissingTransport] obj in
+            guard let id = obj["id"], let method = obj["method"] as? String else { return }
+            switch method {
+            case "initialize":
+                acpMissingTransport?.push([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["protocolVersion": 1, "agentCapabilities": [:]],
+                ])
+            case "session/new":
+                acpMissingTransport?.push([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": [
+                        "sessionId": "acp-s1",
+                        "models": [
+                            "currentModelId": "gemini-4-carbon-medium",
+                            "availableModels": [
+                                ["modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"],
+                                ["modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"],
+                            ],
+                        ],
+                    ],
+                ])
+            default:
+                break
+            }
+        }
+        let acpMissing = ACPAdapter(providerID: .antigravity) { _ in acpMissingTransport }
+        let acpMissingResult = try await acpMissing.startSession(.init(
+            workingDirectory: "/tmp",
+            modelID: "deprecated-model",
+            reasoningEffort: "high"
+        ))
+        XCTAssertEqual(acpMissingResult.selectedModelID, "gemini-4-carbon")
+        XCTAssertEqual(acpMissingResult.selectedReasoningEffort, "medium")
+        XCTAssertFalse(acpMissingTransport.recordedSent().contains { ($0["method"] as? String) == "session/set_model" })
+        await acpMissing.stop()
+
+        // 2. ACPAdapter: valid remembered model calls session/set_model with the wire variant ID.
+        let acpValidTransport = InlineTestTransport()
+        acpValidTransport.setOnSend { [weak acpValidTransport] obj in
+            guard let id = obj["id"], let method = obj["method"] as? String else { return }
+            switch method {
+            case "initialize":
+                acpValidTransport?.push([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["protocolVersion": 1, "agentCapabilities": [:]],
+                ])
+            case "session/new":
+                acpValidTransport?.push([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": [
+                        "sessionId": "acp-s2",
+                        "models": [
+                            "currentModelId": "gemini-4-carbon-medium",
+                            "availableModels": [
+                                ["modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"],
+                                ["modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"],
+                            ],
+                        ],
+                    ],
+                ])
+            case "session/set_model":
+                acpValidTransport?.push(["jsonrpc": "2.0", "id": id, "result": [:]])
+            default:
+                break
+            }
+        }
+        let acpValid = ACPAdapter(providerID: .antigravity) { _ in acpValidTransport }
+        let acpValidResult = try await acpValid.startSession(.init(
+            workingDirectory: "/tmp",
+            modelID: "gemini-4-neon",
+            reasoningEffort: "high"
+        ))
+        XCTAssertEqual(acpValidResult.selectedModelID, "gemini-4-neon")
+        XCTAssertEqual(acpValidResult.selectedReasoningEffort, "high")
+        let setModelCall = acpValidTransport.recordedSent().first { ($0["method"] as? String) == "session/set_model" }
+        XCTAssertEqual((setModelCall?["params"] as? [String: Any])?["modelId"] as? String, "gemini-4-neon-high")
+        await acpValid.stop()
+
+        // 3. CodexAppServerAdapter: unavailable remembered model falls back to isDefault model cleanly.
+        let codexTransport = InlineTestTransport()
+        codexTransport.setOnSend { [weak codexTransport] obj in
+            guard let id = obj["id"], let method = obj["method"] as? String else { return }
+            switch method {
+            case "initialize":
+                codexTransport?.push(["jsonrpc": "2.0", "id": id, "result": ["version": "0.1"]])
+            case "model/list":
+                codexTransport?.push([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": [
+                        "data": [
+                            [
+                                "id": "gpt-5.2-codex",
+                                "displayName": "GPT-5.2 Codex",
+                                "isDefault": true,
+                                "defaultReasoningEffort": "medium",
+                                "supportedReasoningEfforts": [
+                                    ["reasoningEffort": "medium"],
+                                    ["reasoningEffort": "high"],
+                                ],
+                            ],
+                        ],
+                    ],
+                ])
+            case "thread/start":
+                codexTransport?.push(["jsonrpc": "2.0", "id": id, "result": ["thread": ["id": "codex-t1"]]])
+            case "skills/list":
+                codexTransport?.push(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
+            default:
+                break
+            }
+        }
+        let codexAdapter = CodexAppServerAdapter { _ in codexTransport }
+        let codexResult = try await codexAdapter.startSession(.init(
+            workingDirectory: "/tmp",
+            modelID: "removed-codex-model",
+            reasoningEffort: "xhigh"
+        ))
+        XCTAssertEqual(codexResult.selectedModelID, "gpt-5.2-codex")
+        XCTAssertEqual(codexResult.selectedReasoningEffort, "medium")
+        let threadStart = codexTransport.recordedSent().first { ($0["method"] as? String) == "thread/start" }
+        XCTAssertEqual((threadStart?["params"] as? [String: Any])?["model"] as? String, "gpt-5.2-codex")
+        await codexAdapter.stop()
     }
 }

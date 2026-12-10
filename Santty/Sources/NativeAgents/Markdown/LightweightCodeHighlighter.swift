@@ -51,9 +51,10 @@ enum LightweightCodeHighlighter {
         _ code: String,
         language: String?,
         fontSize: CGFloat = 12,
+        fontFamily: String? = nil,
         scheme: MarkdownColorScheme = .santtyDark
     ) -> NSAttributedString {
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let font = NativeAgentFontResolver.codeFont(family: fontFamily, size: fontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(2, (3 * (fontSize / 12.0)).rounded())
         let baseAttributes: [NSAttributedString.Key: Any] = [

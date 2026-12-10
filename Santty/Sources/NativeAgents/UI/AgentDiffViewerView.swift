@@ -273,6 +273,7 @@ private final class AgentDiffGutterView: NSView {
     private var topPadding: CGFloat = 6
     private var scrollOffsetY: CGFloat = 0
     private var fontSize: CGFloat = 11.5
+    private var typography: AgentPaneTypography = .default
     private var colorScheme: MarkdownColorScheme = .santtyDark
     private var lineNumberDigits: Int = 2
 
@@ -284,12 +285,14 @@ private final class AgentDiffGutterView: NSView {
         lineHeight: CGFloat,
         topPadding: CGFloat,
         fontSize: CGFloat,
+        typography: AgentPaneTypography = .default,
         scheme: MarkdownColorScheme
     ) {
         self.document = document
         self.lineHeight = max(12, lineHeight)
         self.topPadding = topPadding
         self.fontSize = fontSize
+        self.typography = typography
         self.colorScheme = scheme
         let maxNum = max(document.maxOldLineNumber, document.maxNewLineNumber)
         self.lineNumberDigits = max(2, String(max(1, maxNum)).count)
@@ -340,8 +343,8 @@ private final class AgentDiffGutterView: NSView {
         let firstVisible = max(0, Int(floor((clipRect.minY + scrollOffsetY - topPadding) / lineHeight)))
         let lastVisible = min(document.lines.count - 1, Int(ceil((clipRect.maxY + scrollOffsetY - topPadding) / lineHeight)))
 
-        let numFont = NSFont.monospacedDigitSystemFont(ofSize: max(9.5, fontSize - 1), weight: .regular)
-        let signFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
+        let numFont = typography.monospacedDigitFont(ofSize: max(9.5, fontSize - 1), weight: .regular)
+        let signFont = typography.codeFont(ofSize: fontSize, weight: .semibold)
         let numParagraph = NSMutableParagraphStyle()
         numParagraph.alignment = .right
         let signParagraph = NSMutableParagraphStyle()
@@ -534,6 +537,7 @@ final class AgentDiffViewerView: NSView {
     private var cachedCodeWidth: CGFloat = 0
     private var cachedDocSignature: Int = 0
     private var cachedFontSize: CGFloat = 0
+    private var cachedTypography: AgentPaneTypography?
     private var cachedSchemeID: MarkdownColorSchemeID?
 
     var onFocusClick: (() -> Void)? {
@@ -707,7 +711,7 @@ final class AgentDiffViewerView: NSView {
         let topPad = Self.verticalCodePadding
 
         // Header metadata
-        let headerFont = NSFont.monospacedSystemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
+        let headerFont = typography.codeFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         titleLabel.font = headerFont
         titleLabel.textColor = colorScheme.primaryText
 
@@ -735,14 +739,15 @@ final class AgentDiffViewerView: NSView {
         statsLabel.attributedStringValue = Self.attributedStats(
             document.stats,
             fontSize: typography.codeHeaderFontSize,
+            typography: typography,
             scheme: colorScheme
         )
 
         rawToggleButton.isHidden = !hasRawToggle
-        rawToggleButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
+        rawToggleButton.font = typography.bodyFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         rawToggleButton.title = "Raw"
 
-        copyButton.font = NSFont.systemFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
+        copyButton.font = typography.bodyFont(ofSize: typography.codeHeaderFontSize, weight: .medium)
         copyButton.title = "Copy"
 
         // Build highlighted code text only when doc/typography/scheme changed
@@ -755,12 +760,14 @@ final class AgentDiffViewerView: NSView {
         if cachedAttributedCode == nil
             || cachedDocSignature != signature
             || abs(cachedFontSize - fontSize) > 0.01
+            || cachedTypography != typography
             || cachedSchemeID != colorScheme.id
         {
             let built = Self.buildCodeAttributedString(
                 for: document,
                 fontSize: fontSize,
                 lineHeight: lineH,
+                typography: typography,
                 scheme: colorScheme
             )
             cachedAttributedCode = built.attributed
@@ -768,6 +775,7 @@ final class AgentDiffViewerView: NSView {
             cachedCodeWidth = built.maxLineWidth
             cachedDocSignature = signature
             cachedFontSize = fontSize
+            cachedTypography = typography
             cachedSchemeID = colorScheme.id
         }
 
@@ -776,6 +784,7 @@ final class AgentDiffViewerView: NSView {
             lineHeight: lineH,
             topPadding: topPad,
             fontSize: fontSize,
+            typography: typography,
             scheme: colorScheme
         )
 
@@ -1083,11 +1092,12 @@ final class AgentDiffViewerView: NSView {
     static func attributedStats(
         _ stats: AgentDiffStats,
         fontSize: CGFloat,
+        typography: AgentPaneTypography = .default,
         scheme: MarkdownColorScheme
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         guard !stats.isEmpty else { return out }
-        let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
+        let font = typography.monospacedDigitFont(ofSize: fontSize, weight: .medium)
         if stats.added > 0 {
             out.append(NSAttributedString(string: "+\(stats.added)", attributes: [
                 .font: font,
@@ -1124,14 +1134,15 @@ final class AgentDiffViewerView: NSView {
         for document: AgentDiffDocument,
         fontSize: CGFloat,
         lineHeight: CGFloat,
+        typography: AgentPaneTypography,
         scheme: MarkdownColorScheme
     ) -> BuiltCode {
         let out = NSMutableAttributedString()
         var offsets: [Int] = []
         offsets.reserveCapacity(document.lines.count)
 
-        let monoFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let metaFont = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 0.5), weight: .medium)
+        let monoFont = typography.codeFont(ofSize: fontSize, weight: .regular)
+        let metaFont = typography.codeFont(ofSize: max(10, fontSize - 0.5), weight: .medium)
         let glyphHeight = monoFont.ascender - monoFont.descender
         let baselineOffset = floor((lineHeight - glyphHeight) / 2)
 
@@ -1156,6 +1167,7 @@ final class AgentDiffViewerView: NSView {
                         line.text,
                         language: line.language,
                         fontSize: fontSize,
+                        fontFamily: typography.codeFontFamily,
                         scheme: scheme
                     ))
                 }
@@ -1206,6 +1218,7 @@ final class AgentDiffViewerView: NSView {
                     let statsAttr = NSMutableAttributedString(attributedString: attributedStats(
                         stats,
                         fontSize: max(10, fontSize - 0.5),
+                        typography: typography,
                         scheme: scheme
                     ))
                     statsAttr.addAttributes([

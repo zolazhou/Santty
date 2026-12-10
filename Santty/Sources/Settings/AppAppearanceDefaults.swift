@@ -5,8 +5,8 @@ enum AppAppearanceDefaults {
     static let vibrancyTintAlpha: CGFloat = 0.75
     static let vibrancyMaterial: NSVisualEffectView.Material = .hudWindow
     static let vibrancyBlendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-    static let floatingPaneVibrancyTintAlpha: CGFloat = 0.0
-    static let floatingPaneVibrancyMaterial: NSVisualEffectView.Material = .popover
+    static let floatingPaneVibrancyTintAlpha: CGFloat = 0.25
+    static let floatingPaneVibrancyMaterial: NSVisualEffectView.Material = .hudWindow
     static let floatingPaneVibrancyBlendingMode: NSVisualEffectView.BlendingMode = .withinWindow
     static let vibrancyState: NSVisualEffectView.State = .active
     static let vibrancyTintIdentifier = NSUserInterfaceItemIdentifier("Santty.VibrancyTintView")

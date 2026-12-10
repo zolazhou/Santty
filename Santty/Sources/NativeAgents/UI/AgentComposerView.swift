@@ -38,7 +38,6 @@ final class AgentComposerTextView: NSTextView {
     var onTextHeightChange: (() -> Void)?
     var onFocusRequest: (() -> Void)?
     var onOpenModelPicker: (() -> Void)?
-    var onOpenAgentPicker: (() -> Void)?
     var onCyclePermissionMode: (() -> Void)?
     var onOpenPermissionPicker: (() -> Void)?
     var onNewSession: (() -> Void)?
@@ -53,6 +52,8 @@ final class AgentComposerTextView: NSTextView {
     var onApprovalSubmit: (() -> Void)?
     var onApprovalSkip: (() -> Void)?
     var hasActiveCompletion: (() -> Bool)?
+    var hasVisibleCommandPalette: (() -> Bool)?
+    var onCommandPaletteDismiss: (() -> Void)?
     var onCompletionMove: ((Int) -> Void)?
     var onCompletionAccept: (() -> Bool)?
     var onCompletionDismiss: (() -> Void)?
@@ -100,14 +101,9 @@ final class AgentComposerTextView: NSTextView {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        // ⌘/ or ⌃M -> Open searchable Model + Reasoning popover
-        if (mods == .command && ch == "/") || (mods == .control && ch == "m") {
+        // ⌘/ -> Open unified Agent + Model + Thinking Level popover
+        if mods == .command, ch == "/" {
             onOpenModelPicker?()
-            return true
-        }
-        // ⌘⇧A -> Switch Agent (keeps conversation via handoff)
-        if mods == [.command, .shift], ch == "a" {
-            onOpenAgentPicker?()
             return true
         }
         // ⌘⇧L -> Open Permission Mode popover
@@ -148,6 +144,12 @@ final class AgentComposerTextView: NSTextView {
 
         if !hasMarkedText() {
             let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+            // Escape -> Close the embedded command palette first when focus has returned to the input
+            if event.keyCode == 53, mods.isEmpty, hasVisibleCommandPalette?() == true {
+                onCommandPaletteDismiss?()
+                return
+            }
 
             if hasActiveCompletion?() == true {
                 if (event.keyCode == 126 && mods.isEmpty) || (mods == .control && ch == "p") {
@@ -351,6 +353,7 @@ private final class AgentComposerPillControl: NSControl {
     required init?(coder: NSCoder) { nil }
 
     func configure(
+        leadingImage: NSImage? = nil,
         leadingSymbol: String? = nil,
         attributedTitle: NSAttributedString,
         showsChevron: Bool = true,
@@ -358,11 +361,16 @@ private final class AgentComposerPillControl: NSControl {
     ) {
         self.chromeScale = chromeScale
         layer?.cornerRadius = ceil(11 * chromeScale)
-        if let leadingSymbol {
+        if let leadingImage {
+            leadingIconView.image = leadingImage
+            leadingIconView.contentTintColor = nil
+            leadingIconView.isHidden = false
+        } else if let leadingSymbol {
             leadingIconView.image = NSImage(systemSymbolName: leadingSymbol, accessibilityDescription: nil)
             leadingIconView.contentTintColor = ListPaneStyle.secondaryTextColor
             leadingIconView.isHidden = false
         } else {
+            leadingIconView.image = nil
             leadingIconView.isHidden = true
         }
         labelField.attributedStringValue = attributedTitle
@@ -517,16 +525,17 @@ private final class AgentComposerAttachmentItemView: NSView {
     private let removeButton = NSButton(title: "", target: nil, action: nil)
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
-    private var chromeScale: CGFloat = 1
+    private var typography: AgentPaneTypography = .default
+    private var chromeScale: CGFloat { typography.chromeScale }
     var onRemove: (() -> Void)?
     var onPreview: (() -> Void)?
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
-    init(attachment: AgentPromptAttachment, chromeScale: CGFloat = 1) {
+    init(attachment: AgentPromptAttachment, typography: AgentPaneTypography = .default) {
         self.attachment = attachment
-        self.chromeScale = chromeScale
+        self.typography = typography
         let previewCGImage = attachment.isImage ? Self.loadThumbnailCGImage(for: attachment.url) : nil
         self.hasImagePreview = previewCGImage != nil
         super.init(frame: .zero)
@@ -551,7 +560,7 @@ private final class AgentComposerAttachmentItemView: NSView {
             cardView.addSubview(fileIconView)
 
             nameLabel.stringValue = attachment.displayName
-            nameLabel.font = NSFont.systemFont(ofSize: max(10, (12 * chromeScale).rounded()), weight: .medium)
+            nameLabel.font = typography.bodyFont(ofSize: max(10, (12 * typography.chromeScale).rounded()), weight: .medium)
             nameLabel.textColor = ListPaneStyle.primaryTextColor
             nameLabel.lineBreakMode = .byTruncatingMiddle
             nameLabel.maximumNumberOfLines = 1
@@ -578,10 +587,10 @@ private final class AgentComposerAttachmentItemView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func updateScale(_ scale: CGFloat) {
-        chromeScale = scale
+    func updateTypography(_ typography: AgentPaneTypography) {
+        self.typography = typography
         if !hasImagePreview {
-            nameLabel.font = NSFont.systemFont(ofSize: max(10, (12 * chromeScale).rounded()), weight: .medium)
+            nameLabel.font = typography.bodyFont(ofSize: max(10, (12 * typography.chromeScale).rounded()), weight: .medium)
         }
         needsLayout = true
     }
@@ -730,11 +739,13 @@ final class AgentComposerView: NSView {
     private let outerTintView = NSView()
     private var isFloatingPane = false
     let approvalPanelView = AgentApprovalPanelView(presentationMode: .embedded)
+    let questionPanelView = AgentQuestionPanelView(presentationMode: .embedded)
     let completionPanelView = AgentComposerCompletionPanelView(presentationMode: .embedded)
     let embeddedCommandPaletteView = CommandPaletteView(presentationMode: .embedded)
     private(set) var isCommandPaletteVisible = false
     var isShowingEmbeddedCompletion: Bool { !isCommandPaletteVisible && !completionPanelView.items.isEmpty }
     var isShowingEmbeddedApproval: Bool { !isCommandPaletteVisible && completionPanelView.items.isEmpty && approvalPanelView.hasPendingApproval }
+    var isShowingEmbeddedQuestion: Bool { !isCommandPaletteVisible && completionPanelView.items.isEmpty && !approvalPanelView.hasPendingApproval && questionPanelView.hasPendingQuestion }
 
     // Inner elevated input card
     private let innerCardView = AgentComposerDropCardView()
@@ -768,7 +779,6 @@ final class AgentComposerView: NSView {
     var onStop: (() -> Void)?
     var onNewSession: (() -> Void)?
     var onOpenModelPicker: (() -> Void)?
-    var onOpenAgentPicker: (() -> Void)?
     var onOpenPermissionPicker: (() -> Void)?
     var onCyclePermissionMode: (() -> Void)?
     var onHeightChange: (() -> Void)?
@@ -817,6 +827,12 @@ final class AgentComposerView: NSView {
             self?.handleApprovalContentChange()
         }
         outerCardView.addSubview(approvalPanelView)
+
+        questionPanelView.isHidden = true
+        questionPanelView.onContentChange = { [weak self] in
+            self?.handleQuestionContentChange()
+        }
+        outerCardView.addSubview(questionPanelView)
 
         completionPanelView.isHidden = true
         completionPanelView.onLayoutNeeded = { [weak self] in
@@ -880,13 +896,18 @@ final class AgentComposerView: NSView {
         textView.onTextHeightChange = { [weak self] in self?.handleTextHeightChange() }
         textView.onFocusRequest = { [weak self] in self?.onFocusRequest?() }
         textView.onOpenModelPicker = { [weak self] in self?.onOpenModelPicker?() }
-        textView.onOpenAgentPicker = { [weak self] in self?.onOpenAgentPicker?() }
         textView.onCyclePermissionMode = { [weak self] in self?.onCyclePermissionMode?() }
         textView.onOpenPermissionPicker = { [weak self] in self?.onOpenPermissionPicker?() }
         textView.onNewSession = { [weak self] in self?.onNewSession?() }
         textView.onCancelOrStop = { [weak self] in
             guard let self else { return }
             if self.isBusy { self.onStop?() }
+        }
+        textView.hasVisibleCommandPalette = { [weak self] in
+            self?.isCommandPaletteVisible == true
+        }
+        textView.onCommandPaletteDismiss = { [weak self] in
+            self?.onCommandPaletteDismiss?(true)
         }
         textView.onFileDragActiveChange = { [weak self] active in
             self?.setTextViewDragActive(active)
@@ -904,7 +925,7 @@ final class AgentComposerView: NSView {
         scrollView.documentView = textView
         innerCardView.addSubview(scrollView)
 
-        modelPill.toolTip = "Select Model & Reasoning (⌘/ or ⌃M)"
+        modelPill.toolTip = "Select Agent, Model & Thinking Level (⌘/)"
         modelPill.onPress = { [weak self] in
             self?.onFocusRequest?()
             self?.onOpenModelPicker?()
@@ -922,6 +943,7 @@ final class AgentComposerView: NSView {
         sendButton.refusesFirstResponder = true
         sendButton.wantsLayer = true
         sendButton.layer?.cornerRadius = 14
+        sendButton.layer?.masksToBounds = true
         sendButton.imageScaling = .scaleProportionallyDown
         sendButton.target = self
         sendButton.action = #selector(sendOrStopTapped)
@@ -978,7 +1000,7 @@ final class AgentComposerView: NSView {
         attachmentItemViews = attachments.map { attachment in
             let itemView = AgentComposerAttachmentItemView(
                 attachment: attachment,
-                chromeScale: typography.chromeScale
+                typography: typography
             )
             itemView.onRemove = { [weak self] in
                 self?.removeAttachment(id: attachment.id)
@@ -1062,6 +1084,7 @@ final class AgentComposerView: NSView {
 
     /// Presents a `CommandPalettePage` directly inside the Composer's darker outer layer above the input card.
     func showCommandPalette(page: CommandPalettePage, initialQuery: String = "") {
+        embeddedCommandPaletteView.resetToRoot()
         isCommandPaletteVisible = true
         syncOuterLayerExpansionVisibility()
         embeddedCommandPaletteView.activateEmbeddedSession()
@@ -1087,6 +1110,12 @@ final class AgentComposerView: NSView {
         onHeightChange?()
     }
 
+    private func handleQuestionContentChange() {
+        syncOuterLayerExpansionVisibility()
+        needsLayout = true
+        onHeightChange?()
+    }
+
     private func handleCompletionContentChange() {
         syncOuterLayerExpansionVisibility()
         needsLayout = true
@@ -1095,24 +1124,28 @@ final class AgentComposerView: NSView {
 
     private func syncOuterLayerExpansionVisibility() {
         let hasCompletion = !completionPanelView.items.isEmpty
+        let hasApproval = approvalPanelView.hasPendingApproval
+        let hasQuestion = questionPanelView.hasPendingQuestion
         embeddedCommandPaletteView.isHidden = !isCommandPaletteVisible
         completionPanelView.isHidden = isCommandPaletteVisible || !hasCompletion
-        approvalPanelView.isHidden = isCommandPaletteVisible || hasCompletion || !approvalPanelView.hasPendingApproval
+        approvalPanelView.isHidden = isCommandPaletteVisible || hasCompletion || !hasApproval
+        questionPanelView.isHidden = isCommandPaletteVisible || hasCompletion || hasApproval || !hasQuestion
     }
 
     func applyTypography(_ typography: AgentPaneTypography) {
         guard self.typography != typography else { return }
         self.typography = typography
         approvalPanelView.applyTypography(typography)
+        questionPanelView.applyTypography(typography)
         completionPanelView.applyTypography(typography)
-        let inputFont = NSFont.systemFont(ofSize: typography.composerInputFontSize, weight: .regular)
+        let inputFont = typography.bodyFont(ofSize: typography.composerInputFontSize, weight: .regular)
         textView.font = inputFont
         var typing = textView.typingAttributes
         typing[.font] = inputFont
         textView.typingAttributes = typing
         textView.needsDisplay = true
         for itemView in attachmentItemViews {
-            itemView.updateScale(typography.chromeScale)
+            itemView.updateTypography(typography)
         }
         if let state = lastState {
             update(state: state)
@@ -1131,41 +1164,62 @@ final class AgentComposerView: NSView {
         // Placeholder
         textView.placeholderText = "Ask \(providerName) anything, @ files, / actions, $ skills"
 
-        // Model + Reasoning pill
+        // Agent + Model + Thinking Level pill
+        let providerIconSize = ceil(14 * typography.chromeScale)
+        let providerBrandImage = descriptor?.brandIcon?.image(size: providerIconSize)
+        let fallbackSymbol: String? = providerBrandImage == nil ? "sparkles" : nil
         let modelTitle = NSMutableAttributedString()
         if let model = state.selectedModelInfo {
             modelTitle.append(NSAttributedString(string: model.displayName, attributes: [
-                .font: NSFont.systemFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
+                .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
                 .foregroundColor: ListPaneStyle.primaryTextColor,
             ]))
             if let effort = state.selectedReasoningEffort ?? model.defaultReasoningID, !effort.isEmpty {
                 let label = NativeAgentReasoningOption.displayLabel(for: effort)
                 modelTitle.append(NSAttributedString(string: "  \(label)", attributes: [
-                    .font: NSFont.systemFont(ofSize: typography.composerModelPillFontSize, weight: .regular),
+                    .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .regular),
                     .foregroundColor: ListPaneStyle.secondaryTextColor,
                 ]))
             }
-            modelPill.configure(attributedTitle: modelTitle, showsChevron: true, chromeScale: typography.chromeScale)
+            modelPill.configure(
+                leadingImage: providerBrandImage,
+                leadingSymbol: fallbackSymbol,
+                attributedTitle: modelTitle,
+                showsChevron: true,
+                chromeScale: typography.chromeScale
+            )
             modelPill.isHidden = false
         } else if !state.availableModels.isEmpty {
             modelTitle.append(NSAttributedString(string: "Select Model", attributes: [
-                .font: NSFont.systemFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
+                .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
                 .foregroundColor: ListPaneStyle.secondaryTextColor,
             ]))
-            modelPill.configure(attributedTitle: modelTitle, showsChevron: true, chromeScale: typography.chromeScale)
+            modelPill.configure(
+                leadingImage: providerBrandImage,
+                leadingSymbol: fallbackSymbol,
+                attributedTitle: modelTitle,
+                showsChevron: true,
+                chromeScale: typography.chromeScale
+            )
             modelPill.isHidden = false
         } else {
             let fallbackText: String
             if case .connecting = state.connectionState {
-                fallbackText = "Loading models…"
+                fallbackText = "\(providerName) · Loading…"
             } else {
-                fallbackText = "Default Model"
+                fallbackText = providerName
             }
             modelTitle.append(NSAttributedString(string: fallbackText, attributes: [
-                .font: NSFont.systemFont(ofSize: typography.composerModelPillFontSize, weight: .regular),
-                .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
+                .foregroundColor: ListPaneStyle.secondaryTextColor,
             ]))
-            modelPill.configure(attributedTitle: modelTitle, showsChevron: false, chromeScale: typography.chromeScale)
+            modelPill.configure(
+                leadingImage: providerBrandImage,
+                leadingSymbol: fallbackSymbol,
+                attributedTitle: modelTitle,
+                showsChevron: true,
+                chromeScale: typography.chromeScale
+            )
             modelPill.isHidden = false
         }
 
@@ -1182,7 +1236,7 @@ final class AgentComposerView: NSView {
             case .fullAccess: permSymbol = "bolt.shield"
             }
             let permTitle = NSAttributedString(string: state.permissionMode.displayName, attributes: [
-                .font: NSFont.systemFont(ofSize: typography.composerPermissionPillFontSize, weight: .medium),
+                .font: typography.bodyFont(ofSize: typography.composerPermissionPillFontSize, weight: .medium),
                 .foregroundColor: ListPaneStyle.secondaryTextColor,
             ])
             permissionPill.configure(leadingSymbol: permSymbol, attributedTitle: permTitle, showsChevron: true, chromeScale: typography.chromeScale)
@@ -1219,11 +1273,18 @@ final class AgentComposerView: NSView {
 
     func dockedPreferredHeight(forWidth width: CGFloat, maxApprovalHeight: CGFloat = 420) -> CGFloat {
         let resting = restingPreferredHeight(forWidth: width)
-        guard approvalPanelView.hasPendingApproval else { return resting }
         let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
-        let rawApprovalH = approvalPanelView.preferredHeight(forWidth: col.width)
-        let approvalH = min(rawApprovalH, max(0, floor(maxApprovalHeight)))
-        return resting + approvalH
+        if approvalPanelView.hasPendingApproval {
+            let rawApprovalH = approvalPanelView.preferredHeight(forWidth: col.width)
+            let approvalH = min(rawApprovalH, max(0, floor(maxApprovalHeight)))
+            return resting + approvalH
+        }
+        if questionPanelView.hasPendingQuestion {
+            let rawQuestionH = questionPanelView.preferredHeight(forWidth: col.width)
+            let questionH = min(rawQuestionH, max(0, floor(maxApprovalHeight)))
+            return resting + questionH
+        }
+        return resting
     }
 
     func preferredHeight(
@@ -1250,9 +1311,9 @@ final class AgentComposerView: NSView {
             isFloatingPane = isFloating
         }
         outerGlassView.blendingMode = .withinWindow
-        outerGlassView.material = isFloatingPane ? .popover : .hudWindow
+        outerGlassView.material = .hudWindow
         outerGlassView.state = .active
-        let tintAlpha: CGFloat = isFloatingPane ? 0.28 : 0.50
+        let tintAlpha: CGFloat = 0.24
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             outerCardView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -1266,9 +1327,9 @@ final class AgentComposerView: NSView {
                 innerCardView.layer?.borderWidth = 1.5
                 innerCardView.layer?.borderColor = accent.withAlphaComponent(0.85).cgColor
             } else {
-                innerCardView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.055).cgColor
+                innerCardView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.085).cgColor
                 innerCardView.layer?.borderWidth = 1
-                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
             }
             attachmentDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         }
@@ -1276,6 +1337,7 @@ final class AgentComposerView: NSView {
             itemView.updateAppearance()
         }
         approvalPanelView.updateAppearance(isFloating: isFloatingPane)
+        questionPanelView.updateAppearance(isFloating: isFloatingPane)
         completionPanelView.updateAppearance()
         updateSendButtonAppearance()
     }
@@ -1309,6 +1371,7 @@ final class AgentComposerView: NSView {
         let innerH: CGFloat
         if isCommandPaletteVisible {
             approvalPanelView.frame = .zero
+            questionPanelView.frame = .zero
             completionPanelView.frame = .zero
             let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
             let minPaletteH = min(120, max(0, outerH - innerInset * 2 - 56))
@@ -1319,6 +1382,7 @@ final class AgentComposerView: NSView {
         } else if !completionPanelView.items.isEmpty {
             embeddedCommandPaletteView.frame = .zero
             approvalPanelView.frame = .zero
+            questionPanelView.frame = .zero
             let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
             let minCompletionH = min(44, max(0, outerH - innerInset * 2 - 56))
             innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minCompletionH))
@@ -1327,6 +1391,7 @@ final class AgentComposerView: NSView {
             innerY = completionH + innerInset
         } else if approvalPanelView.hasPendingApproval {
             embeddedCommandPaletteView.frame = .zero
+            questionPanelView.frame = .zero
             completionPanelView.frame = .zero
             let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
             let minApprovalH = min(80, max(0, outerH - innerInset * 2 - 56))
@@ -1334,10 +1399,21 @@ final class AgentComposerView: NSView {
             let approvalH = max(0, outerH - innerH - innerInset * 2)
             approvalPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: approvalH)
             innerY = approvalH + innerInset
+        } else if questionPanelView.hasPendingQuestion {
+            embeddedCommandPaletteView.frame = .zero
+            approvalPanelView.frame = .zero
+            completionPanelView.frame = .zero
+            let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
+            let minQuestionH = min(96, max(0, outerH - innerInset * 2 - 56))
+            innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minQuestionH))
+            let questionH = max(0, outerH - innerH - innerInset * 2)
+            questionPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: questionH)
+            innerY = questionH + innerInset
         } else {
             embeddedCommandPaletteView.frame = .zero
             completionPanelView.frame = .zero
             approvalPanelView.frame = .zero
+            questionPanelView.frame = .zero
             innerY = innerInset
             innerH = max(56, outerH - innerInset * 2)
         }
@@ -1383,7 +1459,7 @@ final class AgentComposerView: NSView {
         let buttonCenterY = footerY + floor((footerH - pillH) / 2)
 
         let sendSize = ceil(28 * typography.chromeScale)
-        sendButton.layer?.cornerRadius = isBusy ? ceil(9 * typography.chromeScale) : sendSize / 2
+        sendButton.layer?.cornerRadius = sendSize / 2
         sendButton.frame = NSRect(x: innerW - 10 - sendSize, y: footerY + floor((footerH - sendSize) / 2), width: sendSize, height: sendSize)
 
         let modelX: CGFloat = 8
@@ -1411,14 +1487,14 @@ final class AgentComposerView: NSView {
         let canSend = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
         let sendSize = ceil(28 * typography.chromeScale)
         if isBusy {
-            sendButton.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop")
-            sendButton.contentTintColor = NSColor.systemRed
-            sendButton.layer?.cornerRadius = ceil(9 * typography.chromeScale)
+            sendButton.image = Self.makeStopIconImage(scale: typography.chromeScale)
+            sendButton.contentTintColor = NSColor(srgbRed: 0.87, green: 0.33, blue: 0.33, alpha: 1.0)
+            sendButton.layer?.cornerRadius = sendSize / 2
             sendButton.toolTip = "Stop (Esc)"
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                sendButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.18).cgColor
-                sendButton.layer?.borderWidth = 1
-                sendButton.layer?.borderColor = NSColor.systemRed.withAlphaComponent(0.35).cgColor
+                sendButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
+                sendButton.layer?.borderWidth = 0
+                sendButton.layer?.borderColor = nil
             }
         } else {
             sendButton.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Send")
@@ -1431,6 +1507,19 @@ final class AgentComposerView: NSView {
                 sendButton.layer?.borderColor = nil
             }
         }
+    }
+
+    private static func makeStopIconImage(scale: CGFloat) -> NSImage {
+        let side = max(8, (10 * scale).rounded())
+        let cornerRadius = max(1.5, 1.8 * scale)
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Stop"
+        return image
     }
 
     private func measuredTextHeight(forWidth width: CGFloat) -> CGFloat {

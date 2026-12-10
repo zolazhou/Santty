@@ -152,6 +152,87 @@ final class NativeAgentsHistoryTests: XCTestCase {
 
     // MARK: - AgentThreadStore
 
+    func testThreadStoreMaintenanceMigratesExistingHistoryAndSearch() async throws {
+        let directory = tempDir.appendingPathComponent("LegacyMaintenance", isDirectory: true)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let threadID = UUID()
+        let thread = PersistedAgentThread(
+            summary: AgentThreadSummary(
+                id: threadID,
+                title: "Maintenance fixture",
+                workingDirectory: "/tmp/project-a",
+                activeProviderID: .codex,
+                activeModelID: nil,
+                turnCount: 1,
+                lastPreview: "Maintenance fixture",
+                createdAt: now,
+                updatedAt: now,
+                isPinned: false
+            ),
+            providerBindings: [:],
+            turns: [PersistedAgentTurn(from: AgentTurn(
+                id: "test-turn",
+                userText: "uniquehistorytoken",
+                status: .completed(.endTurn),
+                items: [],
+                startedAt: now,
+                finishedAt: now
+            ))]
+        )
+        let originalStore = AgentThreadStore(baseDirectory: directory)
+        try await originalStore.saveThread(thread)
+        try await originalStore.renameThread(id: threadID, title: "Replacement title")
+        let db = try SQLiteDatabase(fileURL: originalStore.databaseURL)
+        try db.execute("DROP TABLE thread_store_maintenance; PRAGMA user_version = 1;")
+        try db.execute("PRAGMA auto_vacuum = NONE; VACUUM;")
+        XCTAssertEqual(try db.queryScalarInt("PRAGMA auto_vacuum;"), 0)
+        let countIndexSegments = "SELECT count(DISTINCT segid) FROM threads_fts_idx;"
+        XCTAssertGreaterThan(try XCTUnwrap(db.queryScalarInt(countIndexSegments)), 1)
+
+        let reopenedStore = AgentThreadStore(baseDirectory: directory)
+        try await reopenedStore.maintainStorage(at: now)
+
+        let migrated = try SQLiteDatabase(fileURL: reopenedStore.databaseURL)
+        XCTAssertEqual(try migrated.queryScalarInt("PRAGMA auto_vacuum;"), 2)
+        XCTAssertEqual(try migrated.queryScalarInt(countIndexSegments), 1)
+        let restored = await reopenedStore.loadThread(id: threadID)
+        XCTAssertEqual(restored?.summary.title, "Replacement title")
+        XCTAssertEqual(restored?.turns.first?.userText, "uniquehistorytoken")
+        let matches = await reopenedStore.listSummaries(includeAllDirectories: true, query: "uniquehistorytoken")
+        XCTAssertEqual(matches.map(\.id), [threadID])
+    }
+
+    func testThreadStoreMaintenanceReclaimsPagesAndKeepsMergeScheduleAcrossReopen() async throws {
+        let directory = tempDir.appendingPathComponent("IncrementalMaintenance", isDirectory: true)
+        let store = AgentThreadStore(baseDirectory: directory)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        try await store.maintainStorage(at: now)
+
+        let db = try SQLiteDatabase(fileURL: store.databaseURL)
+        XCTAssertEqual(try db.queryScalarInt("PRAGMA auto_vacuum;"), 2)
+        try db.execute("CREATE TABLE reclaim_fixture (payload BLOB);")
+        try db.execute("INSERT INTO reclaim_fixture VALUES (zeroblob(2097152));")
+        try db.execute("DROP TABLE reclaim_fixture; PRAGMA wal_checkpoint(TRUNCATE);")
+        let pagesBefore = try XCTUnwrap(db.queryScalarInt("PRAGMA freelist_count;"))
+        let databasePath = store.databaseURL.path
+        let bytesBefore = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: databasePath)[.size] as? NSNumber)
+        XCTAssertGreaterThan(pagesBefore, 128)
+
+        let reopenedStore = AgentThreadStore(baseDirectory: directory)
+        try await reopenedStore.maintainStorage(at: now.addingTimeInterval(60))
+
+        let pagesAfter = try XCTUnwrap(db.queryScalarInt("PRAGMA freelist_count;"))
+        XCTAssertEqual(pagesBefore - pagesAfter, 128)
+        let bytesAfter = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: databasePath)[.size] as? NSNumber)
+        XCTAssertLessThan(bytesAfter.int64Value, bytesBefore.int64Value)
+        let readLastMerge = "SELECT last_index_merge_at FROM thread_store_maintenance WHERE id = 1;"
+        XCTAssertEqual(try db.queryScalarInt(readLastMerge), Int64(now.timeIntervalSince1970))
+
+        let due = now.addingTimeInterval(6 * 60 * 60)
+        try await reopenedStore.maintainStorage(at: due)
+        XCTAssertEqual(try db.queryScalarInt(readLastMerge), Int64(due.timeIntervalSince1970))
+    }
+
     func testThreadStoreSaveLoadPermissionsScopePinRenameAndDelete() async throws {
         let storeDir = tempDir.appendingPathComponent("AgentThreads", isDirectory: true)
         let store = AgentThreadStore(baseDirectory: storeDir)
@@ -1152,11 +1233,13 @@ final class NativeAgentsHistoryTests: XCTestCase {
 
         // 1. Model picker open & close restores Composer textView as firstResponder.
         let modelPicker = AgentModelPickerPopoverController(
-            models: [NativeAgentModelInfo(id: "m1", displayName: "Model 1")],
-            selectedModelID: "m1",
-            selectedReasoningEffort: nil,
+            providers: [.antigravity],
+            activeProviderID: .antigravity,
+            activeModelID: "m1",
+            activeReasoningEffort: nil,
+            modelsByProvider: [.antigravity: [NativeAgentModelInfo(id: "m1", displayName: "Model 1")]],
             previousFirstResponder: controller.focusTargetView,
-            onCommit: { _, _ in }
+            onCommit: { _, _, _ in }
         )
         modelPicker.show(relativeTo: controller.hostView)
         try await Task.sleep(for: .milliseconds(50))
@@ -1340,7 +1423,6 @@ final class NativeAgentsHistoryTests: XCTestCase {
             isBusy: false,
             availableCommands: [],
             makeSessionsPage: { AgentSessionsPalettePage.emptyPlaceholder() },
-            onOpenAgentPicker: {},
             onOpenModelPicker: {},
             onOpenPermissionPicker: {},
             onNewSession: {},
@@ -1410,7 +1492,6 @@ final class NativeAgentsHistoryTests: XCTestCase {
                     onSelectThread: { _ in }
                 )
             },
-            onOpenAgentPicker: {},
             onOpenModelPicker: {},
             onOpenPermissionPicker: {},
             onNewSession: {},
@@ -1486,7 +1567,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
             let composer = hostView.composerView
             let targets: [(String, NSView)] = [
                 ("modelPill", composer.modelPickerAnchorView),
-                ("agentBadge", hostView.headerView.agentPickerAnchorView),
+                ("headerView", hostView.headerView),
                 ("permissionPill", composer.permissionPickerAnchorView),
                 ("textView", composer.textView),
             ]
@@ -1740,7 +1821,6 @@ final class NativeAgentsHistoryTests: XCTestCase {
                 ),
             ],
             makeSessionsPage: { AgentSessionsPalettePage.emptyPlaceholder() },
-            onOpenAgentPicker: {},
             onOpenModelPicker: {},
             onOpenPermissionPicker: {},
             onNewSession: {},
@@ -2020,6 +2100,146 @@ final class NativeAgentsHistoryTests: XCTestCase {
     }
 
     @MainActor
+    func testCommandPaletteViewportTopAndBottomFadeMasksTrackScrollPosition() async throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 640, height: 420),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let container = NSView(frame: NSRect(x: 20, y: 20, width: 560, height: 320))
+        hostWindow.contentView?.addSubview(container)
+
+        let palette = CommandPaletteView(presentationMode: .embedded)
+        palette.frame = container.bounds
+        container.addSubview(palette)
+        hostWindow.makeKeyAndOrderFront(nil)
+        container.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        func findScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            for subview in view.subviews {
+                if let found = findScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        let scrollView = try XCTUnwrap(findScrollView(in: palette))
+        let clipView = scrollView.contentView
+        XCTAssertTrue(clipView.isFlipped)
+
+        // 1. Empty palette -> no mask
+        XCTAssertEqual(palette.topFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertEqual(palette.bottomFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertFalse(palette.isViewportFadeMaskActive)
+
+        // 2. Short list fitting in viewport -> no mask
+        let shortCommands = (0..<2).map { idx in
+            AppCommand(id: "short.\(idx)", title: "Short \(idx)", shortcut: nil, isEnabled: true) {}
+        }
+        palette.updateCommands(shortCommands, resetSearch: true)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(palette.topFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertEqual(palette.bottomFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertFalse(palette.isViewportFadeMaskActive)
+
+        // 3. Long list resting at top -> bottom fade active, top crisp
+        let longCommands = (0..<24).map { idx in
+            AppCommand(id: "cmd.\(idx)", title: "Command \(idx)", shortcut: nil, isEnabled: true) {}
+        }
+        palette.updateCommands(longCommands, resetSearch: true)
+        container.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        XCTAssertEqual(palette.topFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertEqual(palette.bottomFadeOpacity, 1.0, accuracy: 0.001)
+        XCTAssertTrue(palette.isViewportFadeMaskActive)
+        let topRestAlphas = palette.viewportFadeMaskColors.map(\.alpha)
+        XCTAssertEqual(topRestAlphas.count, 8)
+        XCTAssertEqual(topRestAlphas[0], 1.0, accuracy: 0.001)
+        XCTAssertEqual(topRestAlphas[3], 1.0, accuracy: 0.001)
+        XCTAssertEqual(topRestAlphas[4], 1.0, accuracy: 0.001)
+        XCTAssertEqual(topRestAlphas[5], CommandPaletteView.viewportFadeMidAlpha, accuracy: 0.01)
+        XCTAssertEqual(topRestAlphas[6], CommandPaletteView.viewportFadeOuterAlpha, accuracy: 0.01)
+        XCTAssertEqual(topRestAlphas[7], CommandPaletteView.viewportFadeEdgeAlpha, accuracy: 0.01)
+
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+        let firstRowMinY = tableView.rect(ofRow: 0).minY
+
+        // 4. Scrolling slightly past row 0 ramps top fade smoothly via smoothstep
+        clipView.scroll(to: NSPoint(x: 0, y: firstRowMinY + 10))
+        scrollView.reflectScrolledClipView(clipView)
+        XCTAssertEqual(clipView.bounds.origin.y, firstRowMinY + 10, accuracy: 0.5)
+        let partialTopOpacity = palette.topFadeOpacity
+        XCTAssertGreaterThan(partialTopOpacity, 0.05)
+        XCTAssertLessThan(partialTopOpacity, 0.95)
+        XCTAssertEqual(palette.bottomFadeOpacity, 1.0, accuracy: 0.001)
+
+        clipView.scroll(to: NSPoint(x: 0, y: firstRowMinY + 18))
+        scrollView.reflectScrolledClipView(clipView)
+        XCTAssertGreaterThan(palette.topFadeOpacity, partialTopOpacity)
+        XCTAssertLessThan(palette.topFadeOpacity, 1.0)
+
+        // 5. Mid-scroll -> both top and bottom fades fully active with strictly monotonic stops
+        clipView.scroll(to: NSPoint(x: 0, y: firstRowMinY + 160))
+        scrollView.reflectScrolledClipView(clipView)
+        XCTAssertEqual(palette.topFadeOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(palette.bottomFadeOpacity, 1.0, accuracy: 0.001)
+        XCTAssertTrue(palette.isViewportFadeMaskActive)
+        let midAlphas = palette.viewportFadeMaskColors.map(\.alpha)
+        XCTAssertEqual(midAlphas[0], CommandPaletteView.viewportFadeEdgeAlpha, accuracy: 0.01)
+        XCTAssertEqual(midAlphas[1], CommandPaletteView.viewportFadeOuterAlpha, accuracy: 0.01)
+        XCTAssertEqual(midAlphas[2], CommandPaletteView.viewportFadeMidAlpha, accuracy: 0.01)
+        XCTAssertEqual(midAlphas[3], 1.0, accuracy: 0.001)
+        XCTAssertEqual(midAlphas[4], 1.0, accuracy: 0.001)
+        XCTAssertEqual(midAlphas[5], CommandPaletteView.viewportFadeMidAlpha, accuracy: 0.01)
+        XCTAssertEqual(midAlphas[6], CommandPaletteView.viewportFadeOuterAlpha, accuracy: 0.01)
+        XCTAssertEqual(midAlphas[7], CommandPaletteView.viewportFadeEdgeAlpha, accuracy: 0.01)
+        let locations = palette.viewportFadeMaskLocations
+        XCTAssertEqual(locations.count, 8)
+        for index in 1..<locations.count {
+            XCTAssertGreaterThanOrEqual(locations[index], locations[index - 1])
+        }
+        XCTAssertEqual(clipView.layer?.mask?.frame ?? .zero, clipView.bounds)
+
+        // 6. Scrolled all the way to bottom -> top fade active, bottom crisp
+        let maxScrollY = max(0, tableView.rect(ofRow: tableView.numberOfRows - 1).maxY - clipView.bounds.height)
+        clipView.scroll(to: NSPoint(x: 0, y: maxScrollY))
+        scrollView.reflectScrolledClipView(clipView)
+        XCTAssertEqual(palette.topFadeOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(palette.bottomFadeOpacity, 0, accuracy: 0.001)
+        let bottomRestAlphas = palette.viewportFadeMaskColors.map(\.alpha)
+        XCTAssertEqual(bottomRestAlphas[0], CommandPaletteView.viewportFadeEdgeAlpha, accuracy: 0.01)
+        XCTAssertEqual(bottomRestAlphas[7], 1.0, accuracy: 0.001)
+
+        // 7. Arrow navigation down past the bottom keeps the selected row clear of the bottom fade band
+        clipView.scroll(to: NSPoint(x: 0, y: 0))
+        scrollView.reflectScrolledClipView(clipView)
+        let downEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 125, characters: ""))
+        for _ in 0..<8 {
+            XCTAssertTrue(palette.handleKeyDown(downEvent))
+        }
+        let selectedRow = tableView.selectedRow
+        XCTAssertGreaterThanOrEqual(selectedRow, 8)
+        let selectedRect = tableView.rect(ofRow: selectedRow)
+        XCTAssertLessThanOrEqual(
+            selectedRect.maxY,
+            clipView.bounds.maxY - CommandPaletteView.viewportFadeHeight + 1.0,
+            "Selected middle row should sit clear above the bottom fade zone"
+        )
+
+        // 8. Clearing commands removes the fade mask cleanly
+        palette.updateCommands([], resetSearch: true)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(palette.topFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertEqual(palette.bottomFadeOpacity, 0, accuracy: 0.001)
+        XCTAssertFalse(palette.isViewportFadeMaskActive)
+
+        hostWindow.orderOut(nil)
+    }
+
+    @MainActor
     func testComposerEmbedsCommandPaletteInOuterLayerAndRestoresFocusOnDismiss() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("EmbeddedComposerPaletteStore", isDirectory: true))
         let controller = AgentSessionPaneController(
@@ -2074,6 +2294,8 @@ final class NativeAgentsHistoryTests: XCTestCase {
             composer.embeddedCommandPaletteView.displayedCommandIDs.contains("composer.sessions")
                 && composer.embeddedCommandPaletteView.displayedCommandIDs.contains("composer.slash.compact")
         }
+        XCTAssertGreaterThan(composer.embeddedCommandPaletteView.bottomFadeOpacity, 0)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isViewportFadeMaskActive)
 
         // Pressing Escape collapses the outer layer and restores focus to Composer textView.
         let escEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 53, characters: "\u{1b}"))
@@ -2083,6 +2305,18 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.isHidden)
         XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
         XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+
+        controller.openComposerCommandsPalette()
+        XCTAssertTrue(
+            composer.embeddedCommandPaletteView.displayedCommandIDs.isEmpty,
+            "Reopening must not expose the previous rows before the fade is laid out"
+        )
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.displayedCommandIDs.contains("composer.slash.compact")
+        }
+        XCTAssertGreaterThan(composer.embeddedCommandPaletteView.bottomFadeOpacity, 0)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isViewportFadeMaskActive)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
 
         // Typing `$` opens the embedded Skills page inside the outer layer.
         composer.textView.string = "$"

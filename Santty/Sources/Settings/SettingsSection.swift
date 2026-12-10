@@ -23,7 +23,7 @@ enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
         case .keybindings:
             "Keybindings"
         case .agents:
-            "Agents"
+            "Native Agent"
         }
     }
 

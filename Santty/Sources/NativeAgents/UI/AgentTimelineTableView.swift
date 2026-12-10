@@ -42,9 +42,19 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private let retryButton = NSButton(title: "Reconnect", target: nil, action: nil)
     private let bottomFadeMaskLayer = CAGradientLayer()
     private let stickyActivityHeaderView = AgentStickyActivityHeaderView()
+    private enum JumpToBottomBackdrop {
+        /// macOS 26+ native Liquid Glass (`NSGlassEffectView`) hosting a flipped content container.
+        case liquidGlass(view: NSView, contentHost: FlippedEmptyContainerView)
+        /// macOS 14–15 frosted glass fallback (`NSVisualEffectView` + tint + border).
+        case legacyFrosted(surfaceView: FlippedEmptyContainerView, glassView: NSVisualEffectView, tintView: NSView)
+    }
+
     private let jumpToBottomContainer = FlippedEmptyContainerView()
+    private var jumpToBottomBackdrop: JumpToBottomBackdrop?
     private let jumpToBottomButton = NSButton(title: "↓ Latest", target: nil, action: nil)
     private lazy var jumpButtonShimmer = AgentTextShimmer(targetView: jumpToBottomButton)
+    private let turnMinimapRailView = AgentTurnMinimapRailView()
+    private let turnPreviewCardView = AgentTurnPreviewCardView()
 
     static let baseBottomScrollPadding: CGFloat = 24
     static let bottomFadeMidAlpha: CGFloat = 0.65
@@ -53,9 +63,16 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     static let bottomFadeFloorAlpha: CGFloat = 0.0
 
     private var rows: [AgentTimelineRow] = []
+    private var rowAssistantTurnIDs: [String?] = []
+    private var turnFooterRowIndexByTurnID: [String: Int] = [:]
+    private var hoveredAssistantTurnID: String?
+    private var turnHoverTrackingArea: NSTrackingArea?
+    private var turnOutlineItems: [AgentTurnOutlineItem] = []
+    private var cachedTurnSummaries: [String: (turn: AgentTurn, title: String, summary: String?)] = [:]
+    private var isTurnPreviewShown = false
     private var expandedRowIDs = Set<String>()
     private var rawModeRowIDs = Set<String>()
-    private var cachedHeights: [String: (width: Int, fontSize: CGFloat, isRaw: Bool, row: AgentTimelineRow, height: CGFloat)] = [:]
+    private var cachedHeights: [String: (width: Int, typography: AgentPaneTypography, isRaw: Bool, row: AgentTimelineRow, height: CGFloat)] = [:]
     private var lastRenderedTurns: [AgentTurn] = []
     private var workingDirectory: String?
     private var isPinnedToBottom = true
@@ -75,7 +92,48 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     var stickyActivityHeaderUsesFrostedGlass: Bool { stickyActivityHeaderView.usesWithinWindowFrostedGlass }
     var isJumpToBottomVisible: Bool { !jumpToBottomContainer.isHidden }
     var jumpToBottomTitle: String { jumpToBottomButton.title }
+    var jumpToBottomFrame: NSRect { jumpToBottomContainer.frame }
+    var jumpToBottomUsesLiquidGlass: Bool {
+        guard #available(macOS 26.0, *),
+              case let .liquidGlass(view, contentHost) = jumpToBottomBackdrop,
+              let glassView = view as? NSGlassEffectView else {
+            return false
+        }
+        return glassView.superview === jumpToBottomContainer
+            && glassView.contentView === contentHost
+            && jumpToBottomButton.superview === contentHost
+            && glassView.style == .regular
+    }
+    var jumpToBottomUsesFrostedGlass: Bool {
+        guard case let .legacyFrosted(_, glassView, _) = jumpToBottomBackdrop else {
+            return false
+        }
+        return glassView.blendingMode == .withinWindow && glassView.state == .active
+    }
+    var jumpToBottomCornerRadius: CGFloat {
+        switch jumpToBottomBackdrop {
+        case let .liquidGlass(view, _):
+            if #available(macOS 26.0, *), let glassView = view as? NSGlassEffectView {
+                return glassView.cornerRadius
+            }
+            return 0
+        case let .legacyFrosted(surfaceView, _, _):
+            return surfaceView.layer?.cornerRadius ?? 0
+        case nil:
+            return 0
+        }
+    }
     var isJumpToBottomShimmerActive: Bool { jumpButtonShimmer.isActive }
+    var isTurnMinimapVisible: Bool { !turnMinimapRailView.isHidden }
+    var turnMinimapItemCount: Int { turnOutlineItems.count }
+    var turnMinimapActiveIndex: Int? { turnMinimapRailView.activeIndex }
+    var turnMinimapHoveredIndex: Int? { turnMinimapRailView.hoveredIndex }
+    var turnMinimapFrame: NSRect { turnMinimapRailView.frame }
+    var isTurnPreviewVisible: Bool { !turnPreviewCardView.isHidden && turnPreviewCardView.alphaValue > 0.01 }
+    var turnPreviewTitle: String? { turnPreviewCardView.currentItem?.title }
+    var turnPreviewSummary: String? { turnPreviewCardView.currentItem?.summary }
+    var turnPreviewFrame: NSRect { turnPreviewCardView.frame }
+    var hoveredAssistantTurnIDForTesting: String? { hoveredAssistantTurnID }
 
     var bottomScrollPadding: CGFloat {
         ceil(Self.baseBottomScrollPadding * typography.chromeScale)
@@ -120,6 +178,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         configureStickyActivityHeader()
         configureEmptyState()
         configureJumpButton()
+        configureTurnMinimap()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(markdownColorSchemeDidChange),
@@ -229,8 +288,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
     private func configureJumpButton() {
         jumpToBottomContainer.wantsLayer = true
-        jumpToBottomContainer.layer?.cornerRadius = 12
-        jumpToBottomContainer.layer?.masksToBounds = true
+        jumpToBottomContainer.layer?.masksToBounds = false
         jumpToBottomContainer.isHidden = true
         addSubview(jumpToBottomContainer)
 
@@ -242,8 +300,179 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         jumpToBottomButton.contentTintColor = ListPaneStyle.primaryTextColor
         jumpToBottomButton.target = self
         jumpToBottomButton.action = #selector(jumpToBottomTapped)
-        jumpToBottomContainer.addSubview(jumpToBottomButton)
+
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView()
+            glassView.style = .regular
+            glassView.cornerRadius = 12
+            if #available(macOS 27.0, *) {
+                glassView.effectIsInteractive = true
+            }
+
+            let contentHost = FlippedEmptyContainerView()
+            contentHost.autoresizingMask = [.width, .height]
+            contentHost.addSubview(jumpToBottomButton)
+            glassView.contentView = contentHost
+
+            jumpToBottomContainer.addSubview(glassView)
+            jumpToBottomBackdrop = .liquidGlass(view: glassView, contentHost: contentHost)
+        } else {
+            let surfaceView = FlippedEmptyContainerView()
+            surfaceView.wantsLayer = true
+            surfaceView.layer?.cornerRadius = 12
+            surfaceView.layer?.masksToBounds = true
+            jumpToBottomContainer.addSubview(surfaceView)
+
+            let glassView = NSVisualEffectView()
+            glassView.blendingMode = .withinWindow
+            glassView.material = .hudWindow
+            glassView.state = .active
+            surfaceView.addSubview(glassView)
+
+            let tintView = NSView()
+            tintView.wantsLayer = true
+            surfaceView.addSubview(tintView)
+
+            surfaceView.addSubview(jumpToBottomButton)
+            jumpToBottomBackdrop = .legacyFrosted(
+                surfaceView: surfaceView,
+                glassView: glassView,
+                tintView: tintView
+            )
+        }
+
         updateJumpButtonAppearance()
+    }
+
+    private func configureTurnMinimap() {
+        turnMinimapRailView.isHidden = true
+        turnMinimapRailView.onHoverIndexChange = { [weak self] index in
+            self?.updateTurnPreviewCard(hoveredIndex: index)
+        }
+        turnMinimapRailView.onSelectTurn = { [weak self] turnID in
+            self?.handleMinimapSelectTurn(turnID)
+        }
+        turnMinimapRailView.onScrollWheel = { [weak self] event in
+            self?.scrollView.scrollWheel(with: event)
+        }
+        addSubview(turnMinimapRailView)
+        addSubview(turnPreviewCardView)
+    }
+
+    func hoverTurnMinimapForTesting(at index: Int?) {
+        turnMinimapRailView.setHoveredIndexForTesting(index)
+    }
+
+    func hoverTimelineRowForTesting(_ rowIndex: Int?, animated: Bool = false) {
+        guard let rowIndex, rowAssistantTurnIDs.indices.contains(rowIndex) else {
+            setHoveredAssistantTurn(nil, animated: animated)
+            return
+        }
+        let candidate = rowAssistantTurnIDs[rowIndex]
+        let valid = candidate.flatMap { turnFooterRowIndexByTurnID[$0] != nil ? $0 : nil }
+        setHoveredAssistantTurn(valid, animated: animated)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let turnHoverTrackingArea {
+            removeTrackingArea(turnHoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        turnHoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if let area = event.trackingArea, area !== turnHoverTrackingArea {
+            super.mouseEntered(with: event)
+            return
+        }
+        updateHoveredAssistantTurn(forWindowPoint: event.locationInWindow, animated: true)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHoveredAssistantTurn(forWindowPoint: event.locationInWindow, animated: true)
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if let area = event.trackingArea, area !== turnHoverTrackingArea {
+            super.mouseExited(with: event)
+            return
+        }
+        setHoveredAssistantTurn(nil, animated: true)
+    }
+
+    private func rebuildAssistantTurnHoverMaps(anchors: [AgentTimelineTurnAnchor]) {
+        var rowTurnIDs = Array<String?>(repeating: nil, count: rows.count)
+        var footerIndexes: [String: Int] = [:]
+        for anchor in anchors {
+            for rowIdx in anchor.rowRange where rows.indices.contains(rowIdx) {
+                if case .userMessage = rows[rowIdx] {
+                    continue
+                }
+                rowTurnIDs[rowIdx] = anchor.turnID
+                if case let .turnFooter(_, turnID, _, _) = rows[rowIdx] {
+                    footerIndexes[turnID] = rowIdx
+                }
+            }
+        }
+        rowAssistantTurnIDs = rowTurnIDs
+        turnFooterRowIndexByTurnID = footerIndexes
+        if let current = hoveredAssistantTurnID, footerIndexes[current] == nil {
+            hoveredAssistantTurnID = nil
+        }
+    }
+
+    private func updateHoveredAssistantTurn(forWindowPoint windowPoint: NSPoint, animated: Bool) {
+        let pointInSelf = convert(windowPoint, from: nil)
+        guard bounds.contains(pointInSelf) else {
+            setHoveredAssistantTurn(nil, animated: animated)
+            return
+        }
+        if pointInSelf.y < topDockInset || pointInSelf.y > bounds.height - bottomDockInset {
+            setHoveredAssistantTurn(nil, animated: animated)
+            return
+        }
+        if !jumpToBottomContainer.isHidden, jumpToBottomContainer.frame.contains(pointInSelf) {
+            setHoveredAssistantTurn(nil, animated: animated)
+            return
+        }
+        if !turnMinimapRailView.isHidden, turnMinimapRailView.frame.contains(pointInSelf) {
+            setHoveredAssistantTurn(nil, animated: animated)
+            return
+        }
+        let pointInTable = tableView.convert(windowPoint, from: nil)
+        let row = tableView.row(at: pointInTable)
+        guard row >= 0, rowAssistantTurnIDs.indices.contains(row) else {
+            setHoveredAssistantTurn(nil, animated: animated)
+            return
+        }
+        let candidateTurnID = rowAssistantTurnIDs[row]
+        let nextTurnID = candidateTurnID.flatMap { turnFooterRowIndexByTurnID[$0] != nil ? $0 : nil }
+        setHoveredAssistantTurn(nextTurnID, animated: animated)
+    }
+
+    private func setHoveredAssistantTurn(_ nextTurnID: String?, animated: Bool) {
+        guard hoveredAssistantTurnID != nextTurnID else { return }
+        let previousTurnID = hoveredAssistantTurnID
+        hoveredAssistantTurnID = nextTurnID
+        if let previousTurnID,
+           let prevRow = turnFooterRowIndexByTurnID[previousTurnID],
+           let prevCell = tableView.view(atColumn: 0, row: prevRow, makeIfNecessary: false) as? AgentTurnFooterCellView {
+            prevCell.setTurnHovered(false, animated: animated)
+        }
+        if let nextTurnID,
+           let nextRow = turnFooterRowIndexByTurnID[nextTurnID],
+           let nextCell = tableView.view(atColumn: 0, row: nextRow, makeIfNecessary: false) as? AgentTurnFooterCellView {
+            nextCell.setTurnHovered(true, animated: animated)
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -256,9 +485,9 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     func applyTypography(_ typography: AgentPaneTypography) {
         guard self.typography != typography else { return }
         self.typography = typography
-        emptyTitleLabel.font = NSFont.systemFont(ofSize: typography.emptyTitleFontSize, weight: .semibold)
-        emptySubtitleLabel.font = NSFont.systemFont(ofSize: typography.emptySubtitleFontSize, weight: .regular)
-        jumpToBottomButton.font = NSFont.systemFont(ofSize: typography.jumpButtonFontSize, weight: .medium)
+        emptyTitleLabel.font = typography.bodyFont(ofSize: typography.emptyTitleFontSize, weight: .semibold)
+        emptySubtitleLabel.font = typography.bodyFont(ofSize: typography.emptySubtitleFontSize, weight: .regular)
+        jumpToBottomButton.font = typography.bodyFont(ofSize: typography.jumpButtonFontSize, weight: .medium)
         applyScrollInsets()
         cachedHeights.removeAll(keepingCapacity: true)
         tableView.reloadData()
@@ -274,6 +503,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             scrollToBottom(animated: false)
         }
         updateBottomBlurOverlay()
+        updateTurnMinimap()
         needsLayout = true
     }
 
@@ -382,6 +612,44 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         scrollView.reflectScrolledClipView(scrollView.contentView)
         updateStickyActivityHeader()
         updateBottomBlurOverlay()
+        updateTurnMinimapActiveTurn()
+        if let window, window.isVisible {
+            updateHoveredAssistantTurn(forWindowPoint: window.mouseLocationOutsideOfEventStream, animated: true)
+        }
+    }
+
+    func scrollToTurn(id turnID: String, animated: Bool = true) {
+        guard let targetIndex = turnOutlineItems.firstIndex(where: { $0.turnID == turnID }) else { return }
+        let rowRange = turnOutlineItems[targetIndex].rowRange
+        guard !rowRange.isEmpty, rows.indices.contains(rowRange.lowerBound) else { return }
+
+        tableView.layoutSubtreeIfNeeded()
+        let rowRect = tableView.rect(ofRow: rowRange.lowerBound)
+        let targetY = min(maxScrollY, max(minScrollY, rowRect.minY - topDockInset - 6))
+        let maxY = maxScrollY
+        isPinnedToBottom = (maxY - targetY) <= 28 || maxY <= minScrollY + 0.5
+
+        if animated, window != nil {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: targetY))
+            }, completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
+                    self.scrollBoundsChanged()
+                    self.turnMinimapRailView.setActiveIndex(targetIndex)
+                }
+            })
+        } else {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        }
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateJumpToBottomButton()
+        updateStickyActivityHeader()
+        updateBottomBlurOverlay()
+        turnMinimapRailView.setActiveIndex(targetIndex)
     }
 
     func scrollToApproval(requestID: String) {
@@ -427,11 +695,14 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
     private func applyFlattenedRows() {
         let oldRows = rows
-        let newRows = AgentTimelineRow.flatten(
+        let flattened = AgentTimelineRow.flattenWithTurnAnchors(
             turns: lastRenderedTurns,
             expandedRowIDs: expandedRowIDs
         )
+        let newRows = flattened.rows
         rows = newRows
+        rebuildAssistantTurnHoverMaps(anchors: flattened.turnAnchors)
+        rebuildTurnOutlineItems(turns: lastRenderedTurns, anchors: flattened.turnAnchors)
         emptyContainer.isHidden = !newRows.isEmpty
 
         if oldRows.count == newRows.count, !oldRows.isEmpty {
@@ -443,6 +714,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             if changedIndexes.isEmpty {
                 updateJumpToBottomButton()
                 updateStickyActivityHeader()
+                updateTurnMinimap()
                 return
             }
             if changedIndexes.count <= 3 {
@@ -465,9 +737,188 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             updateStickyActivityHeader()
         }
         updateBottomBlurOverlay()
+        updateTurnMinimap()
         if let window, window.isKeyWindow, window.firstResponder === window {
             onReturnFocusToComposer?()
         }
+    }
+
+    private func rebuildTurnOutlineItems(turns: [AgentTurn], anchors: [AgentTimelineTurnAnchor]) {
+        guard turns.count == anchors.count else {
+            turnOutlineItems = []
+            cachedTurnSummaries.removeAll(keepingCapacity: true)
+            return
+        }
+
+        var items: [AgentTurnOutlineItem] = []
+        items.reserveCapacity(turns.count)
+        var activeTurnIDs = Set<String>()
+        activeTurnIDs.reserveCapacity(turns.count)
+
+        for (index, turn) in turns.enumerated() {
+            activeTurnIDs.insert(turn.id)
+            let title: String
+            let summary: String?
+            if let cached = cachedTurnSummaries[turn.id], cached.turn == turn {
+                title = cached.title
+                summary = cached.summary
+            } else {
+                let extracted = AgentTurnSummaryExtractor.extractTitleAndSummary(for: turn, index: index)
+                title = extracted.title
+                summary = extracted.summary
+                cachedTurnSummaries[turn.id] = (turn, title, summary)
+            }
+            items.append(AgentTurnOutlineItem(
+                turnID: turn.id,
+                title: title,
+                summary: summary,
+                rowRange: anchors[index].rowRange
+            ))
+        }
+
+        if cachedTurnSummaries.count > activeTurnIDs.count {
+            cachedTurnSummaries = cachedTurnSummaries.filter { activeTurnIDs.contains($0.key) }
+        }
+        turnOutlineItems = items
+    }
+
+    private func updateTurnMinimap() {
+        let safeTop = topDockInset + 12
+        let safeBottom = bounds.height - bottomDockInset - 12
+        let safeHeight = max(0, safeBottom - safeTop)
+        let shouldShow = turnOutlineItems.count >= 2
+            && bounds.width >= AgentTurnMinimapRailView.minimumPaneWidth
+            && safeHeight >= 36
+
+        guard shouldShow else {
+            turnMinimapRailView.isHidden = true
+            hideTurnPreviewCard()
+            return
+        }
+
+        let targetFrame = NSRect(
+            x: 0,
+            y: safeTop,
+            width: AgentTurnMinimapRailView.railWidth,
+            height: safeHeight
+        )
+        if turnMinimapRailView.frame != targetFrame {
+            turnMinimapRailView.frame = targetFrame
+        }
+        if turnMinimapRailView.isHidden {
+            turnMinimapRailView.isHidden = false
+        }
+        turnMinimapRailView.update(items: turnOutlineItems, activeIndex: resolvedActiveTurnIndex())
+        turnMinimapRailView.layoutSubtreeIfNeeded()
+
+        if let hovered = turnMinimapRailView.hoveredIndex {
+            updateTurnPreviewCard(hoveredIndex: hovered)
+        } else if isTurnPreviewShown {
+            hideTurnPreviewCard()
+        }
+    }
+
+    private func updateTurnMinimapActiveTurn() {
+        guard !turnMinimapRailView.isHidden else { return }
+        turnMinimapRailView.setActiveIndex(resolvedActiveTurnIndex())
+        if let hovered = turnMinimapRailView.hoveredIndex {
+            updateTurnPreviewCard(hoveredIndex: hovered)
+        }
+    }
+
+    private func resolvedActiveTurnIndex() -> Int? {
+        guard turnOutlineItems.count >= 2 else { return nil }
+        if isPinnedToBottom {
+            return turnOutlineItems.count - 1
+        }
+        let probeY = scrollView.contentView.bounds.origin.y + topDockInset + 28
+        let rowIndex = tableView.row(at: NSPoint(x: 0, y: probeY))
+        if rowIndex >= 0 {
+            var low = 0
+            var high = turnOutlineItems.count - 1
+            var fallback = 0
+            while low <= high {
+                let mid = (low + high) / 2
+                let range = turnOutlineItems[mid].rowRange
+                if range.contains(rowIndex) {
+                    return mid
+                }
+                if rowIndex < range.lowerBound {
+                    high = mid - 1
+                } else {
+                    fallback = mid
+                    low = mid + 1
+                }
+            }
+            return fallback
+        }
+        return probeY <= 0 ? 0 : (turnOutlineItems.count - 1)
+    }
+
+    private func updateTurnPreviewCard(hoveredIndex: Int?) {
+        guard let index = hoveredIndex,
+              !turnMinimapRailView.isHidden,
+              turnOutlineItems.indices.contains(index) else {
+            hideTurnPreviewCard()
+            return
+        }
+
+        let item = turnOutlineItems[index]
+        turnPreviewCardView.configure(item: item, typography: typography)
+
+        let cardX = turnMinimapRailView.frame.maxX + 8
+        let maxCardW = max(120, bounds.width - cardX - 16)
+        let cardSize = turnPreviewCardView.fittingSize(maxAvailableWidth: maxCardW)
+        let anchorY = turnMinimapRailView.frame.minY
+            + (turnMinimapRailView.barCenterY(at: index) ?? (turnMinimapRailView.bounds.height / 2))
+        let minY = topDockInset + 10
+        let maxY = max(minY, bounds.height - bottomDockInset - cardSize.height - 10)
+        let cardY = min(maxY, max(minY, floor(anchorY - cardSize.height / 2)))
+        let targetFrame = NSRect(x: cardX, y: cardY, width: cardSize.width, height: cardSize.height)
+
+        let wasShown = isTurnPreviewShown
+        isTurnPreviewShown = true
+        turnPreviewCardView.isHidden = false
+
+        if !wasShown {
+            turnPreviewCardView.frame = targetFrame
+            turnPreviewCardView.layoutSubtreeIfNeeded()
+            if window != nil {
+                turnPreviewCardView.alphaValue = 0
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.10
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    turnPreviewCardView.animator().alphaValue = 1
+                }
+            } else {
+                turnPreviewCardView.alphaValue = 1
+            }
+        } else if window != nil {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.08
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                turnPreviewCardView.animator().frame = targetFrame
+                turnPreviewCardView.animator().alphaValue = 1
+            }
+            turnPreviewCardView.layoutSubtreeIfNeeded()
+        } else {
+            turnPreviewCardView.frame = targetFrame
+            turnPreviewCardView.alphaValue = 1
+            turnPreviewCardView.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func hideTurnPreviewCard() {
+        guard isTurnPreviewShown || !turnPreviewCardView.isHidden else { return }
+        isTurnPreviewShown = false
+        turnPreviewCardView.alphaValue = 0
+        turnPreviewCardView.isHidden = true
+    }
+
+    private func handleMinimapSelectTurn(_ turnID: String) {
+        onFocusRequest?()
+        scrollToTurn(id: turnID, animated: true)
+        onReturnFocusToComposer?()
     }
 
     func setRowExpanded(_ expanded: Bool, rowID: String) {
@@ -611,13 +1062,36 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let maxJumpW = min(max(70, bounds.width - 28), ceil(280 * typography.chromeScale))
         let jumpW = min(maxJumpW, max(70, textW + 24))
         let jumpH = max(24, ceil(24 * typography.chromeScale))
-        jumpToBottomContainer.layer?.cornerRadius = jumpH / 2
+        let cornerRadius = jumpH / 2
         jumpToBottomContainer.frame = NSRect(
-            x: max(12, bounds.width - jumpW - 14),
+            x: max(0, floor((bounds.width - jumpW) / 2)),
             y: max(topDockInset + 12, bounds.height - bottomDockInset - jumpH - 10),
             width: jumpW,
             height: jumpH
         )
+        let pillBounds = jumpToBottomContainer.bounds
+        switch jumpToBottomBackdrop {
+        case let .liquidGlass(view, contentHost):
+            jumpToBottomContainer.layer?.shadowPath = nil
+            view.frame = pillBounds
+            if #available(macOS 26.0, *), let glassView = view as? NSGlassEffectView {
+                glassView.cornerRadius = cornerRadius
+            }
+            contentHost.frame = view.bounds
+        case let .legacyFrosted(surfaceView, glassView, tintView):
+            jumpToBottomContainer.layer?.shadowPath = CGPath(
+                roundedRect: pillBounds,
+                cornerWidth: cornerRadius,
+                cornerHeight: cornerRadius,
+                transform: nil
+            )
+            surfaceView.frame = pillBounds
+            surfaceView.layer?.cornerRadius = cornerRadius
+            glassView.frame = pillBounds
+            tintView.frame = pillBounds
+        case nil:
+            break
+        }
         jumpToBottomButton.frame = NSRect(x: 10, y: 0, width: max(20, jumpW - 20), height: jumpH)
         jumpButtonShimmer.setActive(isShimmering, textWidth: min(jumpToBottomButton.bounds.width, textW))
         jumpButtonShimmer.updateLayout(textWidth: min(jumpToBottomButton.bounds.width, textW))
@@ -716,6 +1190,10 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         updateJumpToBottomButton()
         updateStickyActivityHeader()
         updateBottomBlurOverlay()
+        updateTurnMinimapActiveTurn()
+        if let window, window.isVisible {
+            updateHoveredAssistantTurn(forWindowPoint: window.mouseLocationOutsideOfEventStream, animated: true)
+        }
     }
 
     @objc private func jumpToBottomTapped() {
@@ -764,7 +1242,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let iconSize = ceil(32 * typography.chromeScale)
         let titleH = max(22, ceil(emptyTitleLabel.attributedStringValue.size().height) + 4)
         let subtitleAttrs: [NSAttributedString.Key: Any] = [
-            .font: emptySubtitleLabel.font ?? NSFont.systemFont(ofSize: typography.emptySubtitleFontSize, weight: .regular),
+            .font: emptySubtitleLabel.font ?? typography.bodyFont(ofSize: typography.emptySubtitleFontSize, weight: .regular),
         ]
         let subtitleMeasuredH = SelectableDisplayTextView.measureHeight(
             for: NSAttributedString(string: emptySubtitleLabel.stringValue, attributes: subtitleAttrs),
@@ -802,11 +1280,13 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             updateStickyActivityHeader()
             updateBottomBlurOverlay()
         }
+        updateTurnMinimap()
     }
 
     func updateAppearance(isFloating: Bool) {
         updateJumpButtonAppearance()
         stickyActivityHeaderView.updateAppearance(isFloating: isFloating)
+        turnPreviewCardView.updateAppearance(isFloating: isFloating)
         updateBottomBlurOverlay()
     }
 
@@ -814,14 +1294,40 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         super.viewDidChangeEffectiveAppearance()
         updateJumpButtonAppearance()
         stickyActivityHeaderView.updateAppearance()
+        turnPreviewCardView.updateAppearance()
         updateBottomBlurOverlay()
     }
 
     private func updateJumpButtonAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            jumpToBottomContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
-            jumpToBottomContainer.layer?.borderWidth = 1
-            jumpToBottomContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        switch jumpToBottomBackdrop {
+        case let .liquidGlass(view, _):
+            if #available(macOS 26.0, *), let glassView = view as? NSGlassEffectView {
+                glassView.style = .regular
+                glassView.tintColor = nil
+                if #available(macOS 27.0, *) {
+                    glassView.effectIsInteractive = true
+                }
+            }
+            jumpToBottomContainer.layer?.shadowOpacity = 0
+            jumpToBottomContainer.layer?.shadowPath = nil
+        case let .legacyFrosted(surfaceView, glassView, tintView):
+            glassView.blendingMode = .withinWindow
+            glassView.material = .hudWindow
+            glassView.state = .active
+
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                surfaceView.layer?.backgroundColor = NSColor.clear.cgColor
+                surfaceView.layer?.borderWidth = 1
+                surfaceView.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+                tintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.56).cgColor
+
+                jumpToBottomContainer.layer?.shadowColor = NSColor.black.cgColor
+                jumpToBottomContainer.layer?.shadowOpacity = 0.36
+                jumpToBottomContainer.layer?.shadowRadius = 8
+                jumpToBottomContainer.layer?.shadowOffset = CGSize(width: 0, height: -2)
+            }
+        case nil:
+            break
         }
     }
 
@@ -839,14 +1345,14 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let isShowingRaw = rawModeRowIDs.contains(item.id)
         if let cached = cachedHeights[item.id],
            cached.width == widthBucket,
-           cached.fontSize == typography.baseFontSize,
+           cached.typography == typography,
            cached.isRaw == isShowingRaw,
            cached.row == item {
             return cached.height
         }
         let height: CGFloat
         switch item {
-        case let .userMessage(_, text, imagePaths):
+        case let .userMessage(_, text, imagePaths, _):
             height = AgentUserMessageCellView.requiredHeight(
                 text: text,
                 imagePaths: imagePaths,
@@ -863,6 +1369,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 typography: typography,
                 indentLevel: indentLevel
             )
+        case .markdownDivider:
+            height = AgentMarkdownDividerCellView.requiredHeight(typography: typography)
         case let .markdownTable(_, source, isFinal, indentLevel):
             height = AgentMarkdownTableCellView.requiredHeight(
                 source: source,
@@ -903,6 +1411,14 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             )
         case let .approval(_, request, _, _):
             height = AgentApprovalCellView.requiredHeight(request: request, width: width, typography: typography)
+        case let .question(_, request, resolution, indentLevel):
+            height = AgentQuestionFeedbackCellView.requiredHeight(
+                request: request,
+                resolution: resolution,
+                width: width,
+                typography: typography,
+                indentLevel: indentLevel
+            )
         case let .plan(_, entries, indentLevel):
             height = AgentPlanCellView.requiredHeight(
                 entries: entries,
@@ -919,12 +1435,14 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 typography: typography,
                 indentLevel: indentLevel
             )
-        case let .turnStatus(_, status, usage):
-            height = AgentNoticeCellView.requiredHeight(text: Self.statusLine(status: status, usage: usage), width: width, typography: typography)
+        case let .turnStatus(_, status):
+            height = AgentNoticeCellView.requiredHeight(text: Self.statusLine(status: status), width: width, typography: typography)
+        case .turnFooter:
+            height = AgentTurnFooterCellView.requiredHeight(typography: typography)
         case let .turnChangesSummary(_, _, summary):
             height = AgentTurnChangesSummaryCellView.requiredHeight(summary: summary, typography: typography)
         }
-        cachedHeights[item.id] = (widthBucket, typography.baseFontSize, isShowingRaw, item, height)
+        cachedHeights[item.id] = (widthBucket, typography, isShowingRaw, item, height)
         return height
     }
 
@@ -933,7 +1451,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let item = rows[row]
 
         switch item {
-        case let .userMessage(_, text, imagePaths):
+        case let .userMessage(_, text, imagePaths, timestamp):
             let cell = (tableView.makeView(withIdentifier: AgentUserMessageCellView.reuseID, owner: self) as? AgentUserMessageCellView)
                 ?? AgentUserMessageCellView()
             cell.identifier = AgentUserMessageCellView.reuseID
@@ -950,7 +1468,12 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                     }
                 )
             }
-            cell.configure(text: text, imagePaths: imagePaths, typography: typography)
+            cell.configure(
+                text: text,
+                imagePaths: imagePaths,
+                timestamp: timestamp,
+                typography: typography
+            )
             return cell
 
         case let .turnWorkHeader(id, title, isExpanded):
@@ -977,6 +1500,13 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 indentLevel: indentLevel,
                 workingDirectory: workingDirectory
             )
+            return cell
+
+        case let .markdownDivider(_, indentLevel):
+            let cell = (tableView.makeView(withIdentifier: AgentMarkdownDividerCellView.reuseID, owner: self) as? AgentMarkdownDividerCellView)
+                ?? AgentMarkdownDividerCellView()
+            cell.identifier = AgentMarkdownDividerCellView.reuseID
+            cell.configure(typography: typography, indentLevel: indentLevel)
             return cell
 
         case let .markdownTable(_, source, isFinal, indentLevel):
@@ -1090,6 +1620,15 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.configure(request: request, resolution: resolution, typography: typography, indentLevel: indentLevel)
             return cell
 
+        case let .question(_, request, resolution, indentLevel):
+            let cell = (tableView.makeView(withIdentifier: AgentQuestionFeedbackCellView.reuseID, owner: self) as? AgentQuestionFeedbackCellView)
+                ?? AgentQuestionFeedbackCellView()
+            cell.identifier = AgentQuestionFeedbackCellView.reuseID
+            cell.onFocusClick = onFocusRequest
+            cell.onReturnFocusToComposer = onReturnFocusToComposer
+            cell.configure(request: request, resolution: resolution, typography: typography, indentLevel: indentLevel)
+            return cell
+
         case let .plan(_, entries, indentLevel):
             let cell = (tableView.makeView(withIdentifier: AgentPlanCellView.reuseID, owner: self) as? AgentPlanCellView)
                 ?? AgentPlanCellView()
@@ -1113,7 +1652,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.configure(text: text, isError: isError, typography: typography, indentLevel: indentLevel)
             return cell
 
-        case let .turnStatus(_, status, usage):
+        case let .turnStatus(_, status):
             let cell = (tableView.makeView(withIdentifier: AgentNoticeCellView.reuseID, owner: self) as? AgentNoticeCellView)
                 ?? AgentNoticeCellView()
             cell.identifier = AgentNoticeCellView.reuseID
@@ -1122,9 +1661,24 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             let isShimmering: Bool
             if case .running = status { isShimmering = true } else { isShimmering = false }
             cell.configure(
-                text: Self.statusLine(status: status, usage: usage),
+                text: Self.statusLine(status: status),
                 isError: isError,
                 isShimmering: isShimmering,
+                typography: typography
+            )
+            return cell
+
+        case let .turnFooter(_, turnID, copyText, timestamp):
+            let cell = (tableView.makeView(withIdentifier: AgentTurnFooterCellView.reuseID, owner: self) as? AgentTurnFooterCellView)
+                ?? AgentTurnFooterCellView()
+            cell.identifier = AgentTurnFooterCellView.reuseID
+            cell.onFocusClick = onFocusRequest
+            cell.onReturnFocusToComposer = onReturnFocusToComposer
+            cell.configure(
+                turnID: turnID,
+                copyText: copyText,
+                timestamp: timestamp,
+                isHovered: hoveredAssistantTurnID == turnID,
                 typography: typography
             )
             return cell
@@ -1142,7 +1696,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
     }
 
-    private static func statusLine(status: AgentTurnStatus, usage: AgentTokenUsage?) -> String {
+    private static func statusLine(status: AgentTurnStatus) -> String {
         switch status {
         case .running:
             return "Working…"
@@ -1151,14 +1705,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         case let .failed(message):
             return "✕ \(message)"
         case .completed:
-            var parts: [String] = []
-            if let input = usage?.inputTokens, let output = usage?.outputTokens {
-                parts.append("tokens \(input) in / \(output) out")
-            }
-            if let cost = usage?.costUSD {
-                parts.append(String(format: "$%.4f", cost))
-            }
-            return parts.joined(separator: " · ")
+            return ""
         }
     }
 }

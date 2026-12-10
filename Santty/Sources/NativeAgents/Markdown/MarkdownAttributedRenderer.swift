@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 import Markdown
 
@@ -7,6 +8,11 @@ extension NSAttributedString.Key {
     /// renders it without underline, draws a rounded Chip background on hover, shows a
     /// pointing-hand cursor, and opens the target file on click.
     static let santtyFileLink = NSAttributedString.Key("santty.markdown.fileLink")
+
+    /// Marks an inline/nested Markdown thematic break paragraph (e.g. inside a blockquote
+    /// or list item) so `SelectableDisplayTextView` draws a full-width hairline rule
+    /// instead of Unicode dash text.
+    static let santtyThematicBreak = NSAttributedString.Key("santty.markdown.thematicBreak")
 }
 
 /// Shared vertical and horizontal metrics so Markdown file-link Chips keep their icon,
@@ -202,12 +208,16 @@ final class MarkdownAttributedRenderer {
     private struct CacheKey: Hashable {
         let source: String
         let baseFontSize: CGFloat
+        let bodyFontFamily: String?
+        let codeFontFamily: String?
         let schemeID: MarkdownColorSchemeID
     }
 
     private struct TableCacheKey: Hashable {
         let source: String
         let baseFontSize: CGFloat
+        let bodyFontFamily: String?
+        let codeFontFamily: String?
         let widthBucket: Int
         let schemeID: MarkdownColorSchemeID
     }
@@ -219,11 +229,21 @@ final class MarkdownAttributedRenderer {
     func renderProse(
         _ source: String,
         baseFontSize: CGFloat = 13,
+        bodyFontFamily: String? = nil,
+        codeFontFamily: String? = nil,
         scheme: MarkdownColorScheme? = nil,
         cacheable: Bool = true
     ) -> NSAttributedString {
         let activeScheme = scheme ?? MarkdownColorScheme.current
-        let key = CacheKey(source: source, baseFontSize: baseFontSize, schemeID: activeScheme.id)
+        let normalizedBodyFamily = NativeAgentFontSettings.normalizedFontFamily(bodyFontFamily)
+        let normalizedCodeFamily = NativeAgentFontSettings.normalizedFontFamily(codeFontFamily)
+        let key = CacheKey(
+            source: source,
+            baseFontSize: baseFontSize,
+            bodyFontFamily: normalizedBodyFamily,
+            codeFontFamily: normalizedCodeFamily,
+            schemeID: activeScheme.id
+        )
         if cacheable, let hit = cache[key] {
             return hit
         }
@@ -231,6 +251,8 @@ final class MarkdownAttributedRenderer {
         let document = Document(parsing: source)
         var visitor = AttributedMarkdownVisitor(
             baseFontSize: baseFontSize,
+            bodyFontFamily: normalizedBodyFamily,
+            codeFontFamily: normalizedCodeFamily,
             scheme: activeScheme
         )
         let result = visitor.visit(document)
@@ -248,15 +270,21 @@ final class MarkdownAttributedRenderer {
     func renderTable(
         _ source: String,
         baseFontSize: CGFloat = 13,
+        bodyFontFamily: String? = nil,
+        codeFontFamily: String? = nil,
         availableWidth: CGFloat,
         scheme: MarkdownColorScheme? = nil,
         cacheable: Bool = true
     ) -> RenderedMarkdownTable {
         let activeScheme = scheme ?? MarkdownColorScheme.current
+        let normalizedBodyFamily = NativeAgentFontSettings.normalizedFontFamily(bodyFontFamily)
+        let normalizedCodeFamily = NativeAgentFontSettings.normalizedFontFamily(codeFontFamily)
         let clampedWidth = max(120, floor(availableWidth))
         let key = TableCacheKey(
             source: source,
             baseFontSize: baseFontSize,
+            bodyFontFamily: normalizedBodyFamily,
+            codeFontFamily: normalizedCodeFamily,
             widthBucket: Int(clampedWidth.rounded()),
             schemeID: activeScheme.id
         )
@@ -267,6 +295,8 @@ final class MarkdownAttributedRenderer {
         let document = Document(parsing: source)
         var visitor = AttributedMarkdownVisitor(
             baseFontSize: baseFontSize,
+            bodyFontFamily: normalizedBodyFamily,
+            codeFontFamily: normalizedCodeFamily,
             scheme: activeScheme
         )
 
@@ -313,7 +343,11 @@ final class MarkdownAttributedRenderer {
         return mutable
     }
 
-    nonisolated fileprivate static func measureAttributedSize(_ attributed: NSAttributedString, width: CGFloat) -> NSSize {
+    nonisolated fileprivate static func measureAttributedSize(
+        _ attributed: NSAttributedString,
+        width: CGFloat,
+        ignoringTrailingEmptyLine: Bool = false
+    ) -> NSSize {
         guard width > 4, attributed.length > 0 else { return NSSize(width: max(40, width), height: 20) }
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
@@ -323,7 +357,11 @@ final class MarkdownAttributedRenderer {
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
         let used = layoutManager.usedRect(for: container)
-        return NSSize(width: ceil(used.width), height: ceil(used.height))
+        var height = used.height
+        if ignoringTrailingEmptyLine, layoutManager.extraLineFragmentTextContainer === container {
+            height = min(used.maxY, layoutManager.extraLineFragmentRect.minY)
+        }
+        return NSSize(width: ceil(used.width), height: ceil(height))
     }
 }
 
@@ -331,6 +369,8 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     typealias Result = NSMutableAttributedString
 
     let baseFontSize: CGFloat
+    let bodyFontFamily: String?
+    let codeFontFamily: String?
     let scheme: MarkdownColorScheme
     var listDepth: Int = 0
     var inTableCell: Bool = false
@@ -344,8 +384,14 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     private var activeFontSize: CGFloat {
         inTableCell ? max(8, baseFontSize - 0.5) : baseFontSize
     }
-    private var bodyFont: NSFont { NSFont.systemFont(ofSize: activeFontSize, weight: .regular) }
-    private var monoFont: NSFont { NSFont.monospacedSystemFont(ofSize: max(7, activeFontSize - 1), weight: .regular) }
+    private func resolvedBodyFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        NativeAgentFontResolver.bodyFont(family: bodyFontFamily, size: size, weight: weight)
+    }
+    private func resolvedCodeFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        NativeAgentFontResolver.codeFont(family: codeFontFamily, size: size, weight: weight)
+    }
+    private var bodyFont: NSFont { resolvedBodyFont(size: activeFontSize, weight: .regular) }
+    private var monoFont: NSFont { resolvedCodeFont(size: max(7, activeFontSize - 1), weight: .regular) }
     private var scale: CGFloat { baseFontSize / 13.0 }
 
     private var bodyLineSpacing: CGFloat {
@@ -400,7 +446,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         case 3: sizeDelta = 1.5
         default: sizeDelta = 0
         }
-        let font = NSFont.systemFont(ofSize: baseFontSize + sizeDelta * scale, weight: .semibold)
+        let font = resolvedBodyFont(size: baseFontSize + sizeDelta * scale, weight: .semibold)
         let output = NSMutableAttributedString()
         for child in heading.children {
             output.append(visit(child))
@@ -475,7 +521,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     private func renderFileLinkChip(link: Link, fileLink: MarkdownFileLink) -> NSMutableAttributedString {
-        let chipFont = NSFont.systemFont(ofSize: activeFontSize, weight: .medium)
+        let chipFont = resolvedBodyFont(size: activeFontSize, weight: .medium)
         let chipAttrs: [NSAttributedString.Key: Any] = [
             .font: chipFont,
             .foregroundColor: primaryTextColor,
@@ -564,10 +610,17 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     mutating func visitThematicBreak(_ thematicBreak: ThematicBreak) -> NSMutableAttributedString {
-        NSMutableAttributedString(string: "──────────\n", attributes: [
-            .font: monoFont,
-            .foregroundColor: scheme.thematicBreak,
-            .paragraphStyle: bodyParagraphStyle(spacingBefore: 4, spacingAfter: 10),
+        let ruleHeight = max(12, (15 * scale).rounded())
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = ruleHeight
+        style.maximumLineHeight = ruleHeight
+        style.paragraphSpacingBefore = max(2, (4 * scale).rounded())
+        style.paragraphSpacing = max(4, (8 * scale).rounded())
+        return NSMutableAttributedString(string: "\u{00A0}\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 1),
+            .foregroundColor: NSColor.clear,
+            .paragraphStyle: style,
+            .santtyThematicBreak: scheme.thematicBreak,
         ])
     }
 
@@ -576,6 +629,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
             codeBlock.code.trimmingCharacters(in: .newlines),
             language: codeBlock.language,
             fontSize: max(7, baseFontSize - 1),
+            fontFamily: codeFontFamily,
             scheme: scheme
         )
         let mutable = NSMutableAttributedString(attributedString: highlighted)
@@ -724,7 +778,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
                     cellContent = NSMutableAttributedString()
                 }
                 cellContent.append(NSAttributedString(string: "\n", attributes: [
-                    .font: isHeaderRow ? NSFont.systemFont(ofSize: activeFontSize, weight: .semibold) : bodyFont,
+                    .font: isHeaderRow ? resolvedBodyFont(size: activeFontSize, weight: .semibold) : bodyFont,
                     .foregroundColor: isHeaderRow ? headerTextColor : primaryTextColor,
                 ]))
                 cellContent.addAttribute(
@@ -736,7 +790,11 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
             }
         }
 
-        let measured = MarkdownAttributedRenderer.measureAttributedSize(output, width: totalTableWidth)
+        let measured = MarkdownAttributedRenderer.measureAttributedSize(
+            output,
+            width: totalTableWidth,
+            ignoringTrailingEmptyLine: true
+        )
         return RenderedMarkdownTable(
             attributedString: output,
             contentWidth: max(totalTableWidth, measured.width),
@@ -761,7 +819,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
 
     private func applyHeaderStyling(to attributed: NSMutableAttributedString) {
         let full = NSRange(location: 0, length: attributed.length)
-        let headerBodyFont = NSFont.systemFont(ofSize: activeFontSize, weight: .semibold)
+        let headerBodyFont = resolvedBodyFont(size: activeFontSize, weight: .semibold)
         attributed.enumerateAttribute(.font, in: full, options: []) { value, range, _ in
             guard let current = value as? NSFont else {
                 attributed.addAttribute(.font, value: headerBodyFont, range: range)
@@ -894,7 +952,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         } else {
             markerToken = marker
         }
-        let markerFont = NSFont.systemFont(ofSize: activeFontSize, weight: .medium)
+        let markerFont = resolvedBodyFont(size: activeFontSize, weight: .medium)
         let markerWidth = (markerToken as NSString).size(withAttributes: [.font: markerFont]).width
         let minColumnWidth = max(14, (markerToken.hasSuffix(".") ? 20 : 16) * scale).rounded()
         let markerColumnWidth = max(minColumnWidth, ceil(markerWidth + max(5, (7 * scale).rounded())))
@@ -1027,8 +1085,14 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
             if trait == .boldFontMask { traits.insert(.bold) }
             if trait == .italicFontMask { traits.insert(.italic) }
             let descriptor = current.fontDescriptor.withSymbolicTraits(traits)
-            if let converted = NSFont(descriptor: descriptor, size: current.pointSize) {
+            if let converted = NSFont(descriptor: descriptor, size: current.pointSize),
+               converted.fontDescriptor.symbolicTraits.contains(trait == .boldFontMask ? .bold : .italic) {
                 attributed.addAttribute(.font, value: converted, range: range)
+            } else {
+                let ctTrait: CTFontSymbolicTraits = (trait == .boldFontMask) ? .traitBold : .traitItalic
+                if let copy = CTFontCreateCopyWithSymbolicTraits(current as CTFont, current.pointSize, nil, ctTrait, ctTrait) {
+                    attributed.addAttribute(.font, value: copy as NSFont, range: range)
+                }
             }
         }
     }

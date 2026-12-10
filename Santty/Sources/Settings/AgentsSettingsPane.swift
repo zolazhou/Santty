@@ -5,6 +5,11 @@ import SwiftUI
 struct AgentsSettingsPane: View {
     @ObservedObject var store: NativeAgentSettingsStore = .shared
 
+    @State private var bodyFontFamily: String? = NativeAgentFontSettings.bodyFontFamily
+    @State private var codeFontFamily: String? = NativeAgentFontSettings.codeFontFamily
+    @State private var baseFontSize: Double = Double(NativeAgentFontSettings.baseFontSize)
+    @State private var fontPanelTarget = FontPanelTarget()
+
     @State private var registryQuery = ""
     @State private var customName = ""
     @State private var customExecutable = ""
@@ -24,6 +29,105 @@ struct AgentsSettingsPane: View {
 
     var body: some View {
         Form {
+            Section {
+                LabeledContent("Body Font") {
+                    HStack {
+                        Text(bodyFontFamily ?? NativeAgentFontSettings.defaultBodyFontLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button("Choose...") {
+                            let initialFont = NativeAgentFontResolver.bodyFont(
+                                family: bodyFontFamily,
+                                size: CGFloat(baseFontSize),
+                                weight: .regular
+                            )
+                            fontPanelTarget.showFontPanel(initialFont: initialFont) { selectedFont in
+                                let nextFamily = NativeAgentFontSettings.normalizedFontFamily(
+                                    selectedFont.familyName ?? selectedFont.fontName
+                                )
+                                bodyFontFamily = nextFamily
+                                NativeAgentFontSettings.bodyFontFamily = nextFamily
+
+                                let selectedSize = selectedFont.pointSize.rounded()
+                                if abs(selectedSize - baseFontSize) >= 0.5 {
+                                    baseFontSize = Double(NativeAgentFontSettings.clampedFontSize(selectedSize))
+                                    NativeAgentFontSettings.baseFontSize = CGFloat(baseFontSize)
+                                }
+                            }
+                        }
+
+                        Button("Reset") {
+                            NativeAgentFontSettings.resetBodyFontFamily()
+                            bodyFontFamily = NativeAgentFontSettings.bodyFontFamily
+                        }
+                    }
+                }
+
+                LabeledContent("Code Font") {
+                    HStack {
+                        Text(codeFontFamily ?? NativeAgentFontSettings.defaultCodeFontLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button("Choose...") {
+                            let codeSize = AgentPaneTypography(baseFontSize: CGFloat(baseFontSize)).codeFontSize
+                            let initialFont = NativeAgentFontResolver.codeFont(
+                                family: codeFontFamily,
+                                size: codeSize,
+                                weight: .regular
+                            )
+                            fontPanelTarget.showFontPanel(initialFont: initialFont) { selectedFont in
+                                let nextFamily = NativeAgentFontSettings.normalizedFontFamily(
+                                    selectedFont.familyName ?? selectedFont.fontName
+                                )
+                                codeFontFamily = nextFamily
+                                NativeAgentFontSettings.codeFontFamily = nextFamily
+                            }
+                        }
+
+                        Button("Reset") {
+                            NativeAgentFontSettings.resetCodeFontFamily()
+                            codeFontFamily = NativeAgentFontSettings.codeFontFamily
+                        }
+                    }
+                }
+
+                LabeledContent("Font Size") {
+                    HStack {
+                        Slider(
+                            value: Binding(
+                                get: { baseFontSize },
+                                set: { newValue in
+                                    let rounded = newValue.rounded()
+                                    baseFontSize = rounded
+                                    NativeAgentFontSettings.baseFontSize = CGFloat(rounded)
+                                }
+                            ),
+                            in: Double(NativeAgentFontSettings.fontSizeRange.lowerBound)...Double(
+                                NativeAgentFontSettings.fontSizeRange.upperBound
+                            ),
+                            step: 1
+                        )
+
+                        Text("\(Int(baseFontSize)) pt")
+                            .monospacedDigit()
+                            .frame(width: 48, alignment: .trailing)
+
+                        Button("Reset") {
+                            NativeAgentFontSettings.resetBaseFontSize()
+                            baseFontSize = Double(NativeAgentFontSettings.baseFontSize)
+                        }
+                    }
+                }
+            } header: {
+                Text("Fonts")
+            } footer: {
+                Text("Applies immediately to all Native Agent panes. Per-pane zoom (⌘+, ⌘−, ⌘0) scales relative to the base font size.")
+            }
+
             Section {
                 ForEach(NativeAgentProviderDescriptor.builtInDefaults, id: \.id) { descriptor in
                     builtInRow(descriptor)
@@ -139,11 +243,21 @@ struct AgentsSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear {
+            syncFontSettings()
             for descriptor in NativeAgentProviderDescriptor.builtInDefaults {
                 overrideDrafts[descriptor.id.rawValue] = store.executableOverride(for: descriptor.id) ?? ""
             }
             Task { await store.refreshInstalledAdapters() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NativeAgentFontSettings.didChangeNotification)) { _ in
+            syncFontSettings()
+        }
+    }
+
+    private func syncFontSettings() {
+        bodyFontFamily = NativeAgentFontSettings.bodyFontFamily
+        codeFontFamily = NativeAgentFontSettings.codeFontFamily
+        baseFontSize = Double(NativeAgentFontSettings.baseFontSize)
     }
 
     @ViewBuilder

@@ -33,6 +33,7 @@ enum AgentTimelineItem: Sendable, Equatable, Identifiable {
     )
     case toolCall(AgentToolCallSnapshot)
     case approval(request: AgentApprovalRequest, resolution: AgentApprovalDecision?)
+    case question(request: AgentQuestionRequest, resolution: AgentQuestionResolution?)
     case plan(id: String, entries: [AgentPlanEntry])
     case handoff(id: String, fromProvider: NativeAgentProviderID, toProvider: NativeAgentProviderID)
     case notice(id: String, text: String)
@@ -44,6 +45,7 @@ enum AgentTimelineItem: Sendable, Equatable, Identifiable {
         case let .thinking(id, _, _, _, _): id
         case let .toolCall(call): "tool:\(call.id)"
         case let .approval(request, _): "approval:\(request.id)"
+        case let .question(request, _): "question:\(request.id)"
         case let .plan(id, _): id
         case let .handoff(id, _, _): id
         case let .notice(id, _): id
@@ -94,6 +96,7 @@ struct AgentTurn: Sendable, Equatable, Identifiable {
 
 enum AgentNotableTransition: Sendable, Equatable {
     case waitingApproval(request: AgentApprovalRequest)
+    case waitingQuestion(request: AgentQuestionRequest)
     case turnCompleted(turnID: String, stopReason: AgentStopReason)
     case turnFailed(turnID: String?, message: String)
 }
@@ -143,6 +146,7 @@ final class AgentThreadState {
     private(set) var availableCommands: [AgentSlashCommand] = []
     private(set) var turns: [AgentTurn] = []
     private(set) var pendingApprovals: [AgentApprovalRequest] = []
+    private(set) var pendingQuestions: [AgentQuestionRequest] = []
     private(set) var providerBindings: [NativeAgentProviderID: ProviderSessionBinding] = [:]
     private(set) var pendingHandoff: AgentPendingHandoff?
     var pendingHandoffFrom: NativeAgentProviderID? { pendingHandoff?.fromProvider }
@@ -296,6 +300,7 @@ final class AgentThreadState {
         selectedReasoningEffort = nil
         availableCommands = []
         pendingApprovals = []
+        pendingQuestions = []
 
         if !turns.isEmpty {
             let handoffItem = AgentTimelineItem.handoff(
@@ -342,6 +347,7 @@ final class AgentThreadState {
         availableModels = []
         availableCommands = []
         pendingApprovals = []
+        pendingQuestions = []
         turns = persisted.turns.map { $0.toDomain(defaultProviderID: persisted.summary.activeProviderID) }
 
         var restoredBindings: [NativeAgentProviderID: ProviderSessionBinding] = [:]
@@ -428,6 +434,7 @@ final class AgentThreadState {
         availableCommands = []
         turns = []
         pendingApprovals = []
+        pendingQuestions = []
         providerBindings = [:]
         pendingHandoff = nil
         bumpRevision()
@@ -452,8 +459,12 @@ final class AgentThreadState {
                 self.permissionMode = supportedModes.contains(.ask) ? .ask : supportedModes[0]
             }
             self.availableModels = models
-            self.selectedModelID = selectedModelID ?? self.selectedModelID
-            self.selectedReasoningEffort = selectedReasoningEffort ?? self.selectedReasoningEffort
+            if let selectedModelID {
+                self.selectedModelID = selectedModelID
+                self.selectedReasoningEffort = selectedReasoningEffort
+            } else if let selectedReasoningEffort {
+                self.selectedReasoningEffort = selectedReasoningEffort
+            }
             self.connectionState = .ready(sessionID: sessionID)
             let existingSync = providerBindings[providerID]?.nativeSessionID == sessionID
                 ? providerBindings[providerID]?.lastSyncedTurnID
@@ -548,7 +559,39 @@ final class AgentThreadState {
                     break
                 }
             }
-            if pendingApprovals.isEmpty {
+            if pendingApprovals.isEmpty, pendingQuestions.isEmpty {
+                for turnIdx in turns.indices where turns[turnIdx].status == .waitingApproval {
+                    turns[turnIdx].status = .running
+                }
+            }
+            bumpRevision()
+
+        case let .questionRequested(request):
+            let turnIndex = ensureActiveTurnIndex(for: nil)
+            closeStreamingTextItems(in: turnIndex)
+            if !pendingQuestions.contains(where: { $0.id == request.id }) {
+                pendingQuestions.append(request)
+            }
+            if let existingIndex = turns[turnIndex].items.firstIndex(where: { $0.id == "question:\(request.id)" }) {
+                turns[turnIndex].items[existingIndex] = .question(request: request, resolution: nil)
+            } else {
+                turns[turnIndex].items.append(.question(request: request, resolution: nil))
+            }
+            turns[turnIndex].status = .waitingApproval
+            bumpRevision()
+            onNotableTransition?(.waitingQuestion(request: request))
+
+        case let .questionResolved(requestID, resolution):
+            pendingQuestions.removeAll { $0.id == requestID }
+            for turnIdx in turns.indices.reversed() {
+                if let itemIdx = turns[turnIdx].items.firstIndex(where: { $0.id == "question:\(requestID)" }),
+                   case let .question(request, _) = turns[turnIdx].items[itemIdx] {
+                    let sanitized = resolution.sanitizedForDisplay(using: request)
+                    turns[turnIdx].items[itemIdx] = .question(request: request, resolution: sanitized)
+                    break
+                }
+            }
+            if pendingApprovals.isEmpty, pendingQuestions.isEmpty {
                 for turnIdx in turns.indices where turns[turnIdx].status == .waitingApproval {
                     turns[turnIdx].status = .running
                 }
@@ -618,6 +661,7 @@ final class AgentThreadState {
                 turns[turnIndex].finishedAt = Date()
             }
             pendingApprovals.removeAll()
+            pendingQuestions.removeAll()
             connectionState = reason.map { .failed($0) } ?? .closed
             bumpRevision()
         }
@@ -813,15 +857,25 @@ final class AgentThreadState {
     }
 
     private func resolveOutstandingApprovalsAsCancelled(in turnIndex: Int) {
-        var resolvedIDs = Set<String>()
+        var resolvedApprovalIDs = Set<String>()
+        var resolvedQuestionIDs = Set<String>()
         for idx in turns[turnIndex].items.indices {
-            if case let .approval(request, nil) = turns[turnIndex].items[idx] {
+            switch turns[turnIndex].items[idx] {
+            case let .approval(request, nil):
                 turns[turnIndex].items[idx] = .approval(request: request, resolution: .cancelled)
-                resolvedIDs.insert(request.id)
+                resolvedApprovalIDs.insert(request.id)
+            case let .question(request, nil):
+                turns[turnIndex].items[idx] = .question(request: request, resolution: .cancelled)
+                resolvedQuestionIDs.insert(request.id)
+            default:
+                break
             }
         }
-        if !resolvedIDs.isEmpty {
-            pendingApprovals.removeAll { resolvedIDs.contains($0.id) }
+        if !resolvedApprovalIDs.isEmpty {
+            pendingApprovals.removeAll { resolvedApprovalIDs.contains($0.id) }
+        }
+        if !resolvedQuestionIDs.isEmpty {
+            pendingQuestions.removeAll { resolvedQuestionIDs.contains($0.id) }
         }
     }
 

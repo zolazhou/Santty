@@ -37,13 +37,19 @@ enum AgentActivityStep: Equatable, Sendable {
     }
 }
 
+struct AgentTimelineTurnAnchor: Equatable, Sendable {
+    let turnID: String
+    let rowRange: Range<Int>
+}
+
 /// Flattened row model consumed by `AgentTimelineTableView` (`NSTableView`).
 /// Keeping rows granular allows finalized Markdown blocks to stay cached while only
 /// the trailing active block invalidates during streaming.
 enum AgentTimelineRow: Equatable {
-    case userMessage(id: String, text: String, imagePaths: [String])
+    case userMessage(id: String, text: String, imagePaths: [String], timestamp: Date)
     case turnWorkHeader(id: String, title: String, isExpanded: Bool)
     case markdownProse(id: String, source: String, isFinal: Bool, indentLevel: Int = 0)
+    case markdownDivider(id: String, indentLevel: Int = 0)
     case markdownTable(id: String, source: String, isFinal: Bool, indentLevel: Int = 0)
     case codeBlock(id: String, language: String?, code: String, isFinal: Bool, indentLevel: Int = 0)
     case thinking(
@@ -72,17 +78,20 @@ enum AgentTimelineRow: Equatable {
     )
     case toolCall(id: String, call: AgentToolCallSnapshot, isExpanded: Bool)
     case approval(id: String, request: AgentApprovalRequest, resolution: AgentApprovalDecision?, indentLevel: Int = 0)
+    case question(id: String, request: AgentQuestionRequest, resolution: AgentQuestionResolution, indentLevel: Int = 0)
     case plan(id: String, entries: [AgentPlanEntry], indentLevel: Int = 0)
     case handoff(id: String, fromProvider: NativeAgentProviderID, toProvider: NativeAgentProviderID)
     case notice(id: String, text: String, isError: Bool, indentLevel: Int = 0)
-    case turnStatus(id: String, status: AgentTurnStatus, usage: AgentTokenUsage?)
+    case turnStatus(id: String, status: AgentTurnStatus)
+    case turnFooter(id: String, turnID: String, copyText: String, timestamp: Date)
     case turnChangesSummary(id: String, turnID: String, summary: AgentTurnChangesSummary)
 
     var id: String {
         switch self {
-        case let .userMessage(id, _, _): id
+        case let .userMessage(id, _, _, _): id
         case let .turnWorkHeader(id, _, _): id
         case let .markdownProse(id, _, _, _): id
+        case let .markdownDivider(id, _): id
         case let .markdownTable(id, _, _, _): id
         case let .codeBlock(id, _, _, _, _): id
         case let .thinking(id, _, _, _, _, _): id
@@ -90,10 +99,12 @@ enum AgentTimelineRow: Equatable {
         case let .activityStep(id, _, _, _, _, _, _): id
         case let .toolCall(id, _, _): id
         case let .approval(id, _, _, _): id
+        case let .question(id, _, _, _): id
         case let .plan(id, _, _): id
         case let .handoff(id, _, _): id
         case let .notice(id, _, _, _): id
-        case let .turnStatus(id, _, _): id
+        case let .turnStatus(id, _): id
+        case let .turnFooter(id, _, _, _): id
         case let .turnChangesSummary(id, _, _): id
         }
     }
@@ -115,10 +126,23 @@ enum AgentTimelineRow: Equatable {
         turns: [AgentTurn],
         expandedRowIDs: Set<String>
     ) -> [AgentTimelineRow] {
+        flattenWithTurnAnchors(turns: turns, expandedRowIDs: expandedRowIDs).rows
+    }
+
+    static func flattenWithTurnAnchors(
+        turns: [AgentTurn],
+        expandedRowIDs: Set<String>
+    ) -> (rows: [AgentTimelineRow], turnAnchors: [AgentTimelineTurnAnchor]) {
         var rows: [AgentTimelineRow] = []
         rows.reserveCapacity(turns.count * 4)
+        var turnAnchors: [AgentTimelineTurnAnchor] = []
+        turnAnchors.reserveCapacity(turns.count)
 
         for turn in turns {
+            let turnStartRow = rows.count
+            defer {
+                turnAnchors.append(AgentTimelineTurnAnchor(turnID: turn.id, rowRange: turnStartRow..<rows.count))
+            }
             let displayText: String
             let displayImages: [String]
             if !turn.userImages.isEmpty {
@@ -134,7 +158,12 @@ enum AgentTimelineRow: Equatable {
             }
 
             if !displayText.isEmpty || !displayImages.isEmpty {
-                rows.append(.userMessage(id: "user:\(turn.id)", text: displayText, imagePaths: displayImages))
+                rows.append(.userMessage(
+                    id: "user:\(turn.id)",
+                    text: displayText,
+                    imagePaths: displayImages,
+                    timestamp: turn.startedAt
+                ))
             }
 
             // Collect tool call IDs that were explicitly approved in this turn so
@@ -148,128 +177,239 @@ enum AgentTimelineRow: Equatable {
                 }
             }
 
-            let lastWorkIndex = turn.items.lastIndex(where: Self.isWorkPhaseItem)
-
-            guard let lastWorkIndex else {
-                // Pure conversational turn (no thinking, tool calls, plans, or resolved approvals).
-                for item in turn.items {
-                    appendStandaloneItem(item, indentLevel: 0, expandedRowIDs: expandedRowIDs, to: &rows)
-                }
-                if (turn.status.isActive && turn.items.isEmpty) || (!turn.status.isActive && turn.usage != nil) {
-                    rows.append(.turnStatus(id: "status:\(turn.id)", status: turn.status, usage: turn.usage))
-                }
-                if !turn.status.isActive, let changesSummary = turn.changesSummary, !changesSummary.isEmpty {
-                    rows.append(.turnChangesSummary(id: "changes:\(turn.id)", turnID: turn.id, summary: changesSummary))
-                }
-                continue
-            }
-
-            let workSlice = turn.items[...lastWorkIndex]
-            let trailingSlice = turn.items[(lastWorkIndex + 1)...]
-            let hasTrailingAssistantText = trailingSlice.contains { item in
-                if case let .assistantText(_, text, _) = item {
-                    return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                }
+            let hasResolvedQuestion = turn.items.contains { item in
+                if case let .question(_, resolution) = item { return resolution != nil }
                 return false
             }
 
-            // Group contiguous thinking + tool calls inside the work phase,
-            // splitting only on intermediate assistant text or non-absorbed items.
-            var workEntries: [WorkEntry] = []
-            var pendingSteps: [AgentActivityStep] = []
-            var pendingCallIDs = Set<String>()
-
-            func flushPendingSteps() {
-                guard !pendingSteps.isEmpty else { return }
-                let seedID = pendingSteps[0].groupSeedID
-                let groupID = "activity:\(turn.id):\(seedID)"
-                let relevantApprovedIDs = approvedToolCallIDs.intersection(pendingCallIDs)
-                workEntries.append(.activitySegment(
-                    id: groupID,
-                    steps: pendingSteps,
-                    approvedToolCallIDs: relevantApprovedIDs
-                ))
-                pendingSteps.removeAll(keepingCapacity: true)
-                pendingCallIDs.removeAll(keepingCapacity: true)
+            if hasResolvedQuestion {
+                emitTurnItemsSplitByQuestions(
+                    turn: turn,
+                    approvedToolCallIDs: approvedToolCallIDs,
+                    expandedRowIDs: expandedRowIDs,
+                    to: &rows
+                )
+            } else {
+                emitTurnItemsSegment(
+                    items: ArraySlice(turn.items),
+                    turn: turn,
+                    approvedToolCallIDs: approvedToolCallIDs,
+                    allowWorkDurationTitle: true,
+                    isFinalSegmentOfTurn: true,
+                    segmentSeedPrefix: nil,
+                    expandedRowIDs: expandedRowIDs,
+                    to: &rows
+                )
             }
 
-            for item in workSlice {
-                switch item {
-                case let .toolCall(call):
-                    pendingSteps.append(.toolCall(call))
-                    pendingCallIDs.insert(call.id)
-
-                case let .thinking(itemID, text, isStreaming, _, durationSeconds):
-                    // Keep contiguous work segments intact across thinking steps.
-                    pendingSteps.append(.thinking(
-                        id: itemID,
-                        text: text,
-                        isStreaming: isStreaming,
-                        durationSeconds: durationSeconds
+            if turn.status.isActive && turn.items.isEmpty {
+                rows.append(.turnStatus(id: "status:\(turn.id)", status: turn.status))
+            }
+            if !turn.status.isActive {
+                let copyText = Self.copyableAssistantText(for: turn)
+                if !copyText.isEmpty {
+                    rows.append(.turnFooter(
+                        id: "footer:\(turn.id)",
+                        turnID: turn.id,
+                        copyText: copyText,
+                        timestamp: turn.finishedAt ?? turn.startedAt
                     ))
-
-                case let .approval(request, resolution):
-                    // Active pending approvals render in the docked approval card above Composer.
-                    guard let resolution else { continue }
-                    // Keep contiguous activity groups intact when a resolved approval belongs to
-                    // one of the calls already in the active segment.
-                    if case .selected = resolution,
-                       let toolCallID = request.toolCallID,
-                       pendingCallIDs.contains(toolCallID) {
-                        continue
-                    }
-                    flushPendingSteps()
-                    workEntries.append(.approval(request: request, resolution: resolution))
-
-                case let .assistantText(itemID, text, isStreaming):
-                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        continue
-                    }
-                    flushPendingSteps()
-                    workEntries.append(.assistantText(id: itemID, text: text, isStreaming: isStreaming))
-
-                case let .plan(itemID, entries):
-                    guard !entries.isEmpty else { continue }
-                    flushPendingSteps()
-                    workEntries.append(.plan(id: itemID, entries: entries))
-
-                case let .handoff(itemID, fromProvider, toProvider):
-                    flushPendingSteps()
-                    workEntries.append(.handoff(id: itemID, fromProvider: fromProvider, toProvider: toProvider))
-
-                case let .notice(itemID, text):
-                    flushPendingSteps()
-                    workEntries.append(.notice(id: itemID, text: text, isError: false))
-
-                case let .error(itemID, text):
-                    flushPendingSteps()
-                    workEntries.append(.notice(id: itemID, text: text, isError: true))
                 }
-            }
-            flushPendingSteps()
-
-            emitWorkEntries(
-                workEntries,
-                turn: turn,
-                hasTrailingAssistantText: hasTrailingAssistantText,
-                expandedRowIDs: expandedRowIDs,
-                to: &rows
-            )
-
-            // Final assistant reply + any trailing handoff/error/notice stay outside the work group.
-            for item in trailingSlice {
-                appendStandaloneItem(item, indentLevel: 0, expandedRowIDs: expandedRowIDs, to: &rows)
-            }
-
-            if !turn.status.isActive, turn.usage != nil {
-                rows.append(.turnStatus(id: "status:\(turn.id)", status: turn.status, usage: turn.usage))
             }
             if !turn.status.isActive, let changesSummary = turn.changesSummary, !changesSummary.isEmpty {
                 rows.append(.turnChangesSummary(id: "changes:\(turn.id)", turnID: turn.id, summary: changesSummary))
             }
         }
 
-        return rows
+        return (rows, turnAnchors)
+    }
+
+    /// Extracts the assistant's copyable response text for a turn, intentionally
+    /// excluding tool calls, reasoning/thinking blocks, approvals, and status notices.
+    static func copyableAssistantText(for turn: AgentTurn) -> String {
+        var parts: [String] = []
+        for item in turn.items {
+            if case let .assistantText(_, text, _) = item {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    parts.append(trimmed)
+                }
+            }
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Splits a turn's items around resolved `.question` cards so Q&A feedback remains
+    /// directly visible at top level between adjacent work segments (even after the turn finishes).
+    private static func emitTurnItemsSplitByQuestions(
+        turn: AgentTurn,
+        approvedToolCallIDs: Set<String>,
+        expandedRowIDs: Set<String>,
+        to rows: inout [AgentTimelineRow]
+    ) {
+        var segmentStart = turn.items.startIndex
+        var segmentIndex = 0
+        for idx in turn.items.indices {
+            if case let .question(request, resolution) = turn.items[idx], let resolution {
+                if segmentStart < idx {
+                    emitTurnItemsSegment(
+                        items: turn.items[segmentStart..<idx],
+                        turn: turn,
+                        approvedToolCallIDs: approvedToolCallIDs,
+                        allowWorkDurationTitle: false,
+                        isFinalSegmentOfTurn: false,
+                        segmentSeedPrefix: "seg\(segmentIndex)",
+                        expandedRowIDs: expandedRowIDs,
+                        to: &rows
+                    )
+                    segmentIndex += 1
+                }
+                rows.append(.question(
+                    id: "question:\(request.id)",
+                    request: request,
+                    resolution: resolution,
+                    indentLevel: 0
+                ))
+                segmentStart = turn.items.index(after: idx)
+            }
+        }
+        if segmentStart < turn.items.endIndex {
+            emitTurnItemsSegment(
+                items: turn.items[segmentStart..<turn.items.endIndex],
+                turn: turn,
+                approvedToolCallIDs: approvedToolCallIDs,
+                allowWorkDurationTitle: false,
+                isFinalSegmentOfTurn: true,
+                segmentSeedPrefix: "seg\(segmentIndex)",
+                expandedRowIDs: expandedRowIDs,
+                to: &rows
+            )
+        }
+    }
+
+    private static func emitTurnItemsSegment(
+        items: ArraySlice<AgentTimelineItem>,
+        turn: AgentTurn,
+        approvedToolCallIDs: Set<String>,
+        allowWorkDurationTitle: Bool,
+        isFinalSegmentOfTurn: Bool,
+        segmentSeedPrefix: String?,
+        expandedRowIDs: Set<String>,
+        to rows: inout [AgentTimelineRow]
+    ) {
+        let lastWorkIndex = items.lastIndex(where: Self.isWorkPhaseItem)
+
+        guard let lastWorkIndex else {
+            // Pure conversational segment (no thinking, tool calls, plans, or resolved approvals).
+            for item in items {
+                appendStandaloneItem(item, indentLevel: 0, expandedRowIDs: expandedRowIDs, to: &rows)
+            }
+            return
+        }
+
+        let workSlice = items[...lastWorkIndex]
+        let trailingSlice = items[items.index(after: lastWorkIndex)...]
+        let hasTrailingAssistantText = trailingSlice.contains { item in
+            if case let .assistantText(_, text, _) = item {
+                return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return false
+        }
+
+        // Group contiguous thinking + tool calls inside the work phase,
+        // splitting only on intermediate assistant text or non-absorbed items.
+        var workEntries: [WorkEntry] = []
+        var pendingSteps: [AgentActivityStep] = []
+        var pendingCallIDs = Set<String>()
+
+        func flushPendingSteps() {
+            guard !pendingSteps.isEmpty else { return }
+            let seedID = pendingSteps[0].groupSeedID
+            let groupID = "activity:\(turn.id):\(seedID)"
+            let relevantApprovedIDs = approvedToolCallIDs.intersection(pendingCallIDs)
+            workEntries.append(.activitySegment(
+                id: groupID,
+                steps: pendingSteps,
+                approvedToolCallIDs: relevantApprovedIDs
+            ))
+            pendingSteps.removeAll(keepingCapacity: true)
+            pendingCallIDs.removeAll(keepingCapacity: true)
+        }
+
+        for item in workSlice {
+            switch item {
+            case let .toolCall(call):
+                pendingSteps.append(.toolCall(call))
+                pendingCallIDs.insert(call.id)
+
+            case let .thinking(itemID, text, isStreaming, _, durationSeconds):
+                // Keep contiguous work segments intact across thinking steps.
+                pendingSteps.append(.thinking(
+                    id: itemID,
+                    text: text,
+                    isStreaming: isStreaming,
+                    durationSeconds: durationSeconds
+                ))
+
+            case let .approval(request, resolution):
+                // Active pending approvals render in the docked approval card above Composer.
+                guard let resolution else { continue }
+                // Keep contiguous activity groups intact when a resolved approval belongs to
+                // one of the calls already in the active segment.
+                if case .selected = resolution,
+                   let toolCallID = request.toolCallID,
+                   pendingCallIDs.contains(toolCallID) {
+                    continue
+                }
+                flushPendingSteps()
+                workEntries.append(.approval(request: request, resolution: resolution))
+
+            case .question:
+                // Pending questions render in the docked question card; resolved questions split segments above.
+                continue
+
+            case let .assistantText(itemID, text, isStreaming):
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    continue
+                }
+                flushPendingSteps()
+                workEntries.append(.assistantText(id: itemID, text: text, isStreaming: isStreaming))
+
+            case let .plan(itemID, entries):
+                guard !entries.isEmpty else { continue }
+                flushPendingSteps()
+                workEntries.append(.plan(id: itemID, entries: entries))
+
+            case let .handoff(itemID, fromProvider, toProvider):
+                flushPendingSteps()
+                workEntries.append(.handoff(id: itemID, fromProvider: fromProvider, toProvider: toProvider))
+
+            case let .notice(itemID, text):
+                flushPendingSteps()
+                workEntries.append(.notice(id: itemID, text: text, isError: false))
+
+            case let .error(itemID, text):
+                flushPendingSteps()
+                workEntries.append(.notice(id: itemID, text: text, isError: true))
+            }
+        }
+        flushPendingSteps()
+
+        emitWorkEntries(
+            workEntries,
+            turn: turn,
+            hasTrailingAssistantText: hasTrailingAssistantText,
+            allowWorkDurationTitle: allowWorkDurationTitle,
+            isFinalSegmentOfTurn: isFinalSegmentOfTurn,
+            segmentSeedPrefix: segmentSeedPrefix,
+            expandedRowIDs: expandedRowIDs,
+            to: &rows
+        )
+
+        // Final assistant reply + any trailing handoff/error/notice stay outside the work group.
+        for item in trailingSlice {
+            appendStandaloneItem(item, indentLevel: 0, expandedRowIDs: expandedRowIDs, to: &rows)
+        }
     }
 
     private static func isWorkPhaseItem(_ item: AgentTimelineItem) -> Bool {
@@ -280,7 +420,7 @@ enum AgentTimelineRow: Equatable {
             return !entries.isEmpty
         case let .approval(_, resolution):
             return resolution != nil
-        case .assistantText, .handoff, .notice, .error:
+        case .question, .assistantText, .handoff, .notice, .error:
             return false
         }
     }
@@ -289,6 +429,9 @@ enum AgentTimelineRow: Equatable {
         _ workEntries: [WorkEntry],
         turn: AgentTurn,
         hasTrailingAssistantText: Bool,
+        allowWorkDurationTitle: Bool,
+        isFinalSegmentOfTurn: Bool,
+        segmentSeedPrefix: String?,
         expandedRowIDs: Set<String>,
         to rows: inout [AgentTimelineRow]
     ) {
@@ -310,10 +453,13 @@ enum AgentTimelineRow: Equatable {
             return
         }
 
-        if turn.status.isActive {
-            // Active turn: show live progress directly without an outer "Worked for ..." wrapper yet.
+        if turn.status.isActive || !allowWorkDurationTitle {
+            // Active turn (or work segment adjacent to a resolved Q&A card): show activity groups directly.
             for (index, entry) in workEntries.enumerated() {
-                let isTrailingActive = (index == workEntries.count - 1) && !hasTrailingAssistantText
+                let isTrailingActive = turn.status.isActive
+                    && isFinalSegmentOfTurn
+                    && (index == workEntries.count - 1)
+                    && !hasTrailingAssistantText
                 appendWorkEntry(
                     entry,
                     indentLevel: 0,
@@ -349,7 +495,7 @@ enum AgentTimelineRow: Equatable {
 
         // Multi-segment work phase (split by intermediate assistant text / plan / approval):
         // wrap the whole turn's work under one outer "Worked for Xm" header.
-        let workID = "work:\(turn.id)"
+        let workID = segmentSeedPrefix.map { "work:\(turn.id):\($0)" } ?? "work:\(turn.id)"
         let isWorkExpanded = expandedRowIDs.contains(workID)
         let headerTitle = workDurationTitle ?? "Worked"
         rows.append(.turnWorkHeader(id: workID, title: headerTitle, isExpanded: isWorkExpanded))
@@ -487,6 +633,15 @@ enum AgentTimelineRow: Equatable {
                 indentLevel: indentLevel
             ))
 
+        case let .question(request, resolution):
+            guard let resolution else { return }
+            rows.append(.question(
+                id: "question:\(request.id)",
+                request: request,
+                resolution: resolution,
+                indentLevel: indentLevel
+            ))
+
         case let .plan(itemID, entries):
             if !entries.isEmpty {
                 rows.append(.plan(id: itemID, entries: entries, indentLevel: indentLevel))
@@ -518,6 +673,11 @@ enum AgentTimelineRow: Equatable {
                     id: "\(itemID):p:\(index)",
                     source: source,
                     isFinal: isFinal,
+                    indentLevel: indentLevel
+                ))
+            case let .thematicBreak(index, _):
+                rows.append(.markdownDivider(
+                    id: "\(itemID):hr:\(index)",
                     indentLevel: indentLevel
                 ))
             case let .table(index, source, isFinal):

@@ -22,6 +22,7 @@ enum SQLiteValue: Sendable {
 /// Owned exclusively by `actor AgentThreadStore`; pointers never escape actor isolation.
 final class SQLiteDatabase {
     private static let transientDestructor = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static let busyTimeoutMilliseconds = 5000
 
     private var handle: OpaquePointer?
     let fileURL: URL
@@ -46,7 +47,10 @@ final class SQLiteDatabase {
         self.handle = db
 
         do {
-            try execute("PRAGMA busy_timeout = 5000;")
+            try execute("PRAGMA busy_timeout = \(Self.busyTimeoutMilliseconds);")
+            if try queryScalarInt("PRAGMA page_count;") == 0 {
+                try execute("PRAGMA auto_vacuum = INCREMENTAL;")
+            }
             try execute("PRAGMA journal_mode = WAL;")
             try execute("PRAGMA synchronous = NORMAL;")
             try execute("PRAGMA foreign_keys = ON;")
@@ -144,6 +148,12 @@ final class SQLiteDatabase {
             try? execute("ROLLBACK;")
             throw error
         }
+    }
+
+    func withoutBusyWait(_ body: () throws -> Void) throws {
+        try execute("PRAGMA busy_timeout = 0;")
+        defer { try? execute("PRAGMA busy_timeout = \(Self.busyTimeoutMilliseconds);") }
+        try body()
     }
 
     private func prepare(_ sql: String, bindings: [SQLiteValue]) throws -> OpaquePointer {

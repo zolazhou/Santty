@@ -103,7 +103,7 @@ final class AgentApprovalPanelView: NSView {
         attentionDotView.layer?.cornerRadius = 3
         iconContainerView.addSubview(attentionDotView)
 
-        titleLabel.font = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
+        titleLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
         titleLabel.textColor = ListPaneStyle.primaryTextColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 2
@@ -111,12 +111,12 @@ final class AgentApprovalPanelView: NSView {
         titleLabel.isSelectable = false
         cardView.addSubview(titleLabel)
 
-        queueBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
+        queueBadgeLabel.font = typography.codeFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
         queueBadgeLabel.textColor = ListPaneStyle.tertiaryTextColor
         queueBadgeLabel.alignment = .right
         cardView.addSubview(queueBadgeLabel)
 
-        subtitleLabel.font = NSFont.systemFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
+        subtitleLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
         subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.maximumNumberOfLines = 2
@@ -172,9 +172,9 @@ final class AgentApprovalPanelView: NSView {
     func applyTypography(_ typography: AgentPaneTypography) {
         guard self.typography != typography else { return }
         self.typography = typography
-        titleLabel.font = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
-        subtitleLabel.font = NSFont.systemFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
-        queueBadgeLabel.font = NSFont.monospacedSystemFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
+        titleLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
+        subtitleLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
+        queueBadgeLabel.font = typography.codeFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
         skipButton.applyTypography(typography)
         submitButton.applyTypography(typography)
         if let request = currentRequest {
@@ -458,10 +458,10 @@ final class AgentApprovalPanelView: NSView {
         }
         if presentationMode == .standalone {
             glassBackgroundView.blendingMode = .withinWindow
-            glassBackgroundView.material = isFloatingPane ? .popover : .hudWindow
+            glassBackgroundView.material = .hudWindow
             glassBackgroundView.state = .active
         }
-        let tintAlpha: CGFloat = isFloatingPane ? 0.30 : 0.52
+        let tintAlpha: CGFloat = 0.52
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             cardView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -582,7 +582,7 @@ final class AgentApprovalPanelView: NSView {
         let titleX = padX + iconSize + iconGap
         let titleW = max(40, cardWidth - padX - badgeW - (hasBadge ? 6 : 0) - titleX)
         let formattedTitle = Self.formattedTitle(request.title)
-        let titleFont = NSFont.systemFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
+        let titleFont = typography.bodyFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
         let singleLineTitleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 3)
         let measuredTitleH = SelectableDisplayTextView.measureHeight(
             for: NSAttributedString(string: formattedTitle, attributes: [.font: titleFont]),
@@ -610,7 +610,7 @@ final class AgentApprovalPanelView: NSView {
         var subtitleFrame = NSRect.zero
         if let subtitle = trimmedNonEmpty(request.subtitle) {
             y += 7
-            let subFont = NSFont.systemFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
+            let subFont = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
             let singleLineSubH = ceil(subFont.ascender - subFont.descender + subFont.leading + 2)
             let measuredSubH = SelectableDisplayTextView.measureHeight(
                 for: NSAttributedString(string: subtitle, attributes: [.font: subFont]),
@@ -746,6 +746,7 @@ final class AgentApprovalPanelView: NSView {
         case .execute: "terminal"
         case .edit, .delete, .move: "pencil.line"
         case .read, .search: "doc.text.magnifyingglass"
+        case .mcp: "puzzlepiece.extension"
         default: "checkmark.shield"
         }
     }
@@ -765,7 +766,7 @@ final class AgentApprovalPanelView: NSView {
     ) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = max(2.5, (3.5 * typography.scale).rounded())
-        let font = NSFont.monospacedSystemFont(ofSize: typography.approvalDetailFontSize, weight: .regular)
+        let font = typography.codeFont(ofSize: typography.approvalDetailFontSize, weight: .regular)
         let baseColor = NSColor.white.withAlphaComponent(0.90)
         let baseAttrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -1035,13 +1036,13 @@ private final class AgentApprovalOptionRowView: NSView {
     }
 
     private func updateAppearance() {
-        let keycapFont = NSFont.monospacedSystemFont(ofSize: typography.approvalKeycapFontSize, weight: .medium)
+        let keycapFont = typography.codeFont(ofSize: typography.approvalKeycapFontSize, weight: .medium)
         keycapLabel.font = keycapFont
         keycapLabel.textColor = isSelectedOption
             ? ListPaneStyle.primaryTextColor
             : (isHovered ? NSColor.white.withAlphaComponent(0.82) : ListPaneStyle.secondaryTextColor)
 
-        textLabel.font = NSFont.systemFont(
+        textLabel.font = typography.bodyFont(
             ofSize: typography.approvalOptionFontSize,
             weight: isSelectedOption ? .medium : .regular
         )
@@ -1077,7 +1078,7 @@ private final class AgentApprovalOptionRowView: NSView {
     }
 
     static func singleLineTextHeight(for typography: AgentPaneTypography) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: typography.approvalOptionFontSize, weight: .medium)
+        let font = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .medium)
         return ceil(font.ascender - font.descender + font.leading + 2)
     }
 
@@ -1106,7 +1107,7 @@ private final class AgentApprovalOptionRowView: NSView {
         isHovered: Bool,
         typography: AgentPaneTypography
     ) -> NSAttributedString {
-        let mainFont = NSFont.systemFont(
+        let mainFont = typography.bodyFont(
             ofSize: typography.approvalOptionFontSize,
             weight: isSelected ? .medium : .regular
         )
@@ -1121,7 +1122,7 @@ private final class AgentApprovalOptionRowView: NSView {
                 .font: mainFont,
                 .foregroundColor: mainColor,
             ])
-            let hintFont = NSFont.systemFont(ofSize: typography.approvalOptionFontSize, weight: .regular)
+            let hintFont = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .regular)
             let hintColor: NSColor = isSelected
                 ? NSColor.white.withAlphaComponent(0.56)
                 : ListPaneStyle.tertiaryTextColor
@@ -1179,7 +1180,7 @@ private final class AgentApprovalSkipButton: NSControl {
     }
 
     func preferredSize(typography: AgentPaneTypography) -> NSSize {
-        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
+        let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
         let textW = ceil(NSAttributedString(string: "Skip", attributes: [.font: font]).size().width)
         let h = max(30, ceil(30 * typography.chromeScale))
         return NSSize(width: max(50, textW + 20), height: h)
@@ -1236,7 +1237,7 @@ private final class AgentApprovalSkipButton: NSControl {
     }
 
     func updateAppearance() {
-        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
+        let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
         let color = isHovered ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
         label.attributedStringValue = NSAttributedString(string: "Skip", attributes: [
             .font: font,
@@ -1304,7 +1305,7 @@ private final class AgentApprovalSubmitButton: NSControl {
     }
 
     func preferredSize(typography: AgentPaneTypography) -> NSSize {
-        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
+        let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
         let textW = ceil(NSAttributedString(string: "Submit", attributes: [.font: font]).size().width) + 4
         let iconW = ceil(12 * typography.chromeScale)
         let h = max(32, ceil(32 * typography.chromeScale))
@@ -1386,7 +1387,7 @@ private final class AgentApprovalSubmitButton: NSControl {
     }
 
     func updateAppearance() {
-        let font = NSFont.systemFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
+        let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
         titleLabel.attributedStringValue = NSAttributedString(string: "Submit", attributes: [
             .font: font,
             .foregroundColor: NSColor.white.withAlphaComponent(isEnabled ? 1.0 : 0.6),

@@ -1209,6 +1209,260 @@ enum AgentFileIconRenderer {
     }
 }
 
+// MARK: - Semantic Tool Call Icon Renderer (Vector-Drawn, Retina-Sharp)
+
+@MainActor
+enum AgentToolIconRenderer {
+    private struct CacheKey: Hashable {
+        let kind: AgentToolIconKind
+        let pixelSize: Int
+    }
+
+    private static var cache: [CacheKey: NSImage] = [:]
+
+    static func image(for kind: AgentToolIconKind, pointSize: CGFloat) -> NSImage {
+        if let mappedFileKind = delegatedFileIconKind(for: kind) {
+            return AgentFileIconRenderer.image(for: mappedFileKind, pointSize: pointSize)
+        }
+
+        let quantized = max(10, Int((pointSize * 2).rounded()))
+        let key = CacheKey(kind: kind, pixelSize: quantized)
+        if let hit = cache[key] {
+            return hit
+        }
+
+        let size = CGFloat(quantized) / 2.0
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
+            switch kind {
+            case .terminal:
+                drawTerminalIcon(in: rect)
+            case .mcp:
+                drawMCPIcon(in: rect)
+            case .search:
+                drawSearchIcon(in: rect)
+            case .web:
+                drawWebGlobeIcon(in: rect)
+            case .agent:
+                drawAgentSparkleIcon(in: rect)
+            case .tool:
+                drawGenericToolIcon(in: rect)
+            default:
+                drawGenericToolIcon(in: rect)
+            }
+            return true
+        }
+        img.isTemplate = false
+        cache[key] = img
+        return img
+    }
+
+    private static func delegatedFileIconKind(for kind: AgentToolIconKind) -> AgentFileIconKind? {
+        switch kind {
+        case let .file(fileKind): fileKind
+        case .python: .python
+        case .node: .nodePackage
+        case .typescript: .typescript
+        case .swift: .swift
+        case .rust: .rust
+        case .go: .go
+        case .ruby: .ruby
+        case .java: .java
+        case .kotlin: .kotlin
+        case .php: .php
+        case .git: .git
+        case .docker: .docker
+        case .database: .sql
+        case .vite: .vite
+        case .vitest: .vitest
+        case .terminal, .mcp, .search, .web, .agent, .tool: nil
+        }
+    }
+
+    private static func drawTerminalIcon(in rect: NSRect) {
+        let s = min(rect.width, rect.height)
+        let frameColor = NSColor(srgbRed: 0.64, green: 0.72, blue: 0.80, alpha: 0.92)
+        let promptColor = NSColor(srgbRed: 0.40, green: 0.84, blue: 0.54, alpha: 1.0)
+
+        let box = NSBezierPath(
+            roundedRect: NSRect(
+                x: rect.minX + s * 0.10,
+                y: rect.minY + s * 0.16,
+                width: s * 0.80,
+                height: s * 0.68
+            ),
+            xRadius: s * 0.14,
+            yRadius: s * 0.14
+        )
+        NSColor.white.withAlphaComponent(0.08).setFill()
+        box.fill()
+        box.lineWidth = max(0.95, s * 0.085)
+        frameColor.setStroke()
+        box.stroke()
+
+        let prompt = NSBezierPath()
+        prompt.move(to: NSPoint(x: rect.minX + s * 0.27, y: rect.minY + s * 0.36))
+        prompt.line(to: NSPoint(x: rect.minX + s * 0.45, y: rect.midY))
+        prompt.line(to: NSPoint(x: rect.minX + s * 0.27, y: rect.maxY - s * 0.36))
+        prompt.move(to: NSPoint(x: rect.minX + s * 0.52, y: rect.maxY - s * 0.35))
+        prompt.line(to: NSPoint(x: rect.maxX - s * 0.25, y: rect.maxY - s * 0.35))
+        prompt.lineWidth = max(1.1, s * 0.095)
+        prompt.lineCapStyle = .round
+        prompt.lineJoinStyle = .round
+        promptColor.setStroke()
+        prompt.stroke()
+    }
+
+    /// Crisp geometric plug/node connector glyph representing Model Context Protocol (MCP).
+    private static func drawMCPIcon(in rect: NSRect) {
+        let s = min(rect.width, rect.height)
+        let violet = NSColor(srgbRed: 0.66, green: 0.56, blue: 0.98, alpha: 1.0)
+        let cyan = NSColor(srgbRed: 0.42, green: 0.82, blue: 0.96, alpha: 1.0)
+
+        // Left & right protocol nodes
+        let leftCenter = NSPoint(x: rect.minX + s * 0.25, y: rect.midY)
+        let rightTop = NSPoint(x: rect.maxX - s * 0.24, y: rect.minY + s * 0.28)
+        let rightBot = NSPoint(x: rect.maxX - s * 0.24, y: rect.maxY - s * 0.28)
+        let midHub = NSPoint(x: rect.midX + s * 0.02, y: rect.midY)
+
+        let links = NSBezierPath()
+        links.move(to: leftCenter)
+        links.line(to: midHub)
+        links.move(to: midHub)
+        links.line(to: rightTop)
+        links.move(to: midHub)
+        links.line(to: rightBot)
+        links.lineWidth = max(1.05, s * 0.095)
+        links.lineCapStyle = .round
+        links.lineJoinStyle = .round
+        violet.setStroke()
+        links.stroke()
+
+        // Left source dot (cyan)
+        let nodeR = max(1.3, s * 0.125)
+        cyan.setFill()
+        NSBezierPath(ovalIn: NSRect(
+            x: leftCenter.x - nodeR,
+            y: leftCenter.y - nodeR,
+            width: nodeR * 2,
+            height: nodeR * 2
+        )).fill()
+
+        // Hub & right tool endpoint dots (violet)
+        let hubR = max(1.15, s * 0.105)
+        violet.setFill()
+        for pt in [midHub, rightTop, rightBot] {
+            NSBezierPath(ovalIn: NSRect(
+                x: pt.x - hubR,
+                y: pt.y - hubR,
+                width: hubR * 2,
+                height: hubR * 2
+            )).fill()
+        }
+    }
+
+    private static func drawSearchIcon(in rect: NSRect) {
+        let s = min(rect.width, rect.height)
+        let sky = NSColor(srgbRed: 0.44, green: 0.78, blue: 0.98, alpha: 1.0)
+        let r = s * 0.27
+        let center = NSPoint(x: rect.minX + s * 0.43, y: rect.minY + s * 0.43)
+        let lens = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+        sky.withAlphaComponent(0.16).setFill()
+        lens.fill()
+        lens.lineWidth = max(1.1, s * 0.095)
+        sky.setStroke()
+        lens.stroke()
+
+        let handle = NSBezierPath()
+        let offset = r * 0.72
+        handle.move(to: NSPoint(x: center.x + offset, y: center.y + offset))
+        handle.line(to: NSPoint(x: rect.maxX - s * 0.15, y: rect.maxY - s * 0.15))
+        handle.lineWidth = max(1.3, s * 0.115)
+        handle.lineCapStyle = .round
+        handle.stroke()
+    }
+
+    private static func drawWebGlobeIcon(in rect: NSRect) {
+        let s = min(rect.width, rect.height)
+        let blue = NSColor(srgbRed: 0.38, green: 0.72, blue: 0.96, alpha: 1.0)
+        let r = s * 0.37
+        let cx = rect.midX
+        let cy = rect.midY
+        let lw = max(0.95, s * 0.08)
+
+        let outer = NSBezierPath(ovalIn: NSRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+        blue.withAlphaComponent(0.14).setFill()
+        outer.fill()
+        outer.lineWidth = lw
+        blue.setStroke()
+        outer.stroke()
+
+        let meridian = NSBezierPath(ovalIn: NSRect(x: cx - r * 0.46, y: cy - r, width: r * 0.92, height: r * 2))
+        meridian.lineWidth = max(0.8, s * 0.068)
+        meridian.stroke()
+
+        let equator = NSBezierPath()
+        equator.move(to: NSPoint(x: cx - r, y: cy))
+        equator.line(to: NSPoint(x: cx + r, y: cy))
+        equator.lineWidth = max(0.8, s * 0.068)
+        equator.stroke()
+    }
+
+    private static func drawAgentSparkleIcon(in rect: NSRect) {
+        let s = min(rect.width, rect.height)
+        let lavender = NSColor(srgbRed: 0.78, green: 0.58, blue: 0.98, alpha: 1.0)
+        let cx = rect.midX - s * 0.06
+        let cy = rect.midY + s * 0.04
+        let arm = s * 0.34
+        let pinch = s * 0.09
+
+        let star = NSBezierPath()
+        star.move(to: NSPoint(x: cx, y: cy - arm))
+        star.curve(to: NSPoint(x: cx + arm, y: cy), controlPoint1: NSPoint(x: cx + pinch, y: cy - pinch), controlPoint2: NSPoint(x: cx + pinch, y: cy - pinch))
+        star.curve(to: NSPoint(x: cx, y: cy + arm), controlPoint1: NSPoint(x: cx + pinch, y: cy + pinch), controlPoint2: NSPoint(x: cx + pinch, y: cy + pinch))
+        star.curve(to: NSPoint(x: cx - arm, y: cy), controlPoint1: NSPoint(x: cx - pinch, y: cy + pinch), controlPoint2: NSPoint(x: cx - pinch, y: cy + pinch))
+        star.curve(to: NSPoint(x: cx, y: cy - arm), controlPoint1: NSPoint(x: cx - pinch, y: cy - pinch), controlPoint2: NSPoint(x: cx - pinch, y: cy - pinch))
+        star.close()
+        lavender.setFill()
+        star.fill()
+
+        let miniX = rect.maxX - s * 0.24
+        let miniY = rect.minY + s * 0.25
+        let miniArm = s * 0.13
+        let mini = NSBezierPath()
+        mini.move(to: NSPoint(x: miniX, y: miniY - miniArm))
+        mini.line(to: NSPoint(x: miniX + miniArm * 0.35, y: miniY - miniArm * 0.35))
+        mini.line(to: NSPoint(x: miniX + miniArm, y: miniY))
+        mini.line(to: NSPoint(x: miniX + miniArm * 0.35, y: miniY + miniArm * 0.35))
+        mini.line(to: NSPoint(x: miniX, y: miniY + miniArm))
+        mini.line(to: NSPoint(x: miniX - miniArm * 0.35, y: miniY + miniArm * 0.35))
+        mini.line(to: NSPoint(x: miniX - miniArm, y: miniY))
+        mini.line(to: NSPoint(x: miniX - miniArm * 0.35, y: miniY - miniArm * 0.35))
+        mini.close()
+        lavender.withAlphaComponent(0.85).setFill()
+        mini.fill()
+    }
+
+    private static func drawGenericToolIcon(in rect: NSRect) {
+        let s = min(rect.width, rect.height)
+        let silver = NSColor(srgbRed: 0.72, green: 0.76, blue: 0.82, alpha: 0.92)
+        let shaft = NSBezierPath()
+        shaft.move(to: NSPoint(x: rect.minX + s * 0.22, y: rect.maxY - s * 0.22))
+        shaft.line(to: NSPoint(x: rect.midX + s * 0.12, y: rect.midY - s * 0.12))
+        shaft.lineWidth = max(1.6, s * 0.145)
+        shaft.lineCapStyle = .round
+        silver.setStroke()
+        shaft.stroke()
+
+        let headCenter = NSPoint(x: rect.maxX - s * 0.30, y: rect.minY + s * 0.30)
+        let r = s * 0.20
+        let head = NSBezierPath()
+        head.appendArc(withCenter: headCenter, radius: r, startAngle: 60, endAngle: 330, clockwise: false)
+        head.lineWidth = max(1.25, s * 0.105)
+        head.lineCapStyle = .round
+        head.stroke()
+    }
+}
+
 // MARK: - Duration Formatting
 
 enum AgentDurationFormatter {
@@ -1318,6 +1572,7 @@ enum AgentToolCallDisplayStyle: Sendable, Equatable {
     )
     case action(
         verb: String?,
+        iconKind: AgentToolIconKind,
         summary: String,
         showShield: Bool,
         showChevron: Bool
@@ -1368,16 +1623,30 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             )
         }
 
-        let (verb, summary) = formatActionVerbAndSummary(for: call, isRunning: isRunning)
-        let isCommandBacked = call.kind == .execute
-            || approvedToolCallIDs.contains(call.id)
-            || hasCommandInput(call.rawInput)
-            || (call.kind == .search && verb == "Ran")
-        let showChevron = hasDetails || call.kind == .execute || call.kind == .search
+        let trimmedTitle = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedRaw = stripLeadingVerb(from: trimmedTitle)
+        let classification = AgentToolCallClassifier.classify(
+            call: call,
+            strippedTitle: strippedRaw,
+            approvedToolCallIDs: approvedToolCallIDs
+        )
+        let (verb, summary) = formatActionVerbAndSummary(
+            for: call,
+            classification: classification,
+            isRunning: isRunning
+        )
+        let isCommandBacked = classification.isCommandBacked
+            || (call.kind == .search && (verb == "Ran" || verb == "Running"))
+        let showChevron = hasDetails
+            || call.kind == .execute
+            || call.kind == .search
+            || classification.mcpReference != nil
+        let toolTip = classification.normalizedCommand?.rawCommand ?? call.title
 
         return AgentToolCallPresentation(
             style: .action(
                 verb: verb,
+                iconKind: classification.iconKind,
                 summary: summary,
                 showShield: isCommandBacked,
                 showChevron: showChevron
@@ -1385,7 +1654,7 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             isRunning: isRunning,
             isFailed: isFailed,
             hasDetails: hasDetails,
-            toolTip: call.title,
+            toolTip: toolTip,
             diffStats: computedDiffStats
         )
     }
@@ -1423,7 +1692,7 @@ struct AgentToolCallPresentation: Sendable, Equatable {
                     }
                     break scan
                 }
-            case .approval, .plan, .handoff, .notice, .error:
+            case .approval, .question, .plan, .handoff, .notice, .error:
                 continue
             }
         }
@@ -1500,7 +1769,7 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             switch pres.style {
             case let .file(verb, ref, _):
                 return "\(verb) \(ref.displayName)"
-            case let .action(verb, summary, _, _):
+            case let .action(verb, _, summary, _, _):
                 return verb.map { "\($0) \(summary)" } ?? summary
             }
         }
@@ -1520,19 +1789,40 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             return "\(verb) \(fileRef.displayName)"
         }
 
+        let trimmedTitle = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedRaw = stripLeadingVerb(from: trimmedTitle)
+        let classification = AgentToolCallClassifier.classify(call: call, strippedTitle: strippedRaw)
+
+        if let mcpRef = classification.mcpReference {
+            return "Calling \(mcpRef.displayName)"
+        }
+
         let singleLine = singleLineSummary(from: call.title)
         let clean = stripLeadingVerb(from: singleLine).trimmingCharacters(in: .whitespacesAndNewlines)
         let body = clean.isEmpty ? singleLine : clean
+
         switch call.kind {
         case .execute:
-            return body.isEmpty ? "Running command" : "Running \(body)"
+            let displayBody = resolveCommandDisplaySummary(
+                strippedRaw: strippedRaw,
+                fallbackBody: body,
+                normalized: classification.normalizedCommand,
+                hasRawCommandInput: AgentShellCommandNormalizer.hasCommandInput(call.rawInput)
+            )
+            return displayBody.isEmpty ? "Running command" : "Running \(displayBody)"
         case .search:
             if body.lowercased().hasPrefix("search ") {
                 return "Searching \(String(body.dropFirst("search ".count)))"
             }
             return body.isEmpty ? "Searching" : "Searching \(body)"
         case .fetch:
+            if singleLine.lowercased().hasPrefix("search:") {
+                let query = String(singleLine.dropFirst("search:".count)).trimmingCharacters(in: .whitespaces)
+                return query.isEmpty ? "Searching" : "Searching \(query)"
+            }
             return body.isEmpty ? "Fetching" : "Fetching \(body)"
+        case .mcp:
+            return body.isEmpty ? "Calling tool" : "Calling \(body)"
         case .think:
             return "Thinking…"
         case .read:
@@ -1544,6 +1834,16 @@ struct AgentToolCallPresentation: Sendable, Equatable {
         case .move:
             return body.isEmpty ? "Moving" : "Moving \(body)"
         case .other:
+            if let normalized = classification.normalizedCommand,
+               shouldUseNormalizedCommandDisplay(
+                   strippedRaw: strippedRaw,
+                   normalized: normalized,
+                   hasRawCommandInput: AgentShellCommandNormalizer.hasCommandInput(call.rawInput)
+               ),
+               !normalized.displayCommand.isEmpty
+            {
+                return "Running \(normalized.displayCommand)"
+            }
             return singleLine.isEmpty ? "Working…" : singleLine
         }
     }
@@ -1568,7 +1868,7 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             case .edit, .delete, .move: edits += 1
             case .execute: commands += 1
             case .search: searches += 1
-            case .fetch, .think, .other: others += 1
+            case .fetch, .think, .mcp, .other: others += 1
             }
         }
 
@@ -1602,7 +1902,7 @@ struct AgentToolCallPresentation: Sendable, Equatable {
         case .other:
             let lower = call.title.lowercased()
             return lower.hasPrefix("read ") || lower.hasPrefix("view ") || lower.hasPrefix("analyzed ") || lower.hasPrefix("reading ")
-        case .execute, .search, .think, .fetch:
+        case .execute, .search, .think, .fetch, .mcp:
             return false
         }
     }
@@ -1677,35 +1977,53 @@ struct AgentToolCallPresentation: Sendable, Equatable {
 
     private static func formatActionVerbAndSummary(
         for call: AgentToolCallSnapshot,
+        classification: AgentToolCallClassification,
         isRunning: Bool
     ) -> (verb: String?, summary: String) {
-        let singleLine = call.title
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mcpRef = classification.mcpReference {
+            return (isRunning ? "Calling" : "Called", mcpRef.displayName)
+        }
+
+        let trimmedTitle = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let singleLine = singleLineSummary(from: trimmedTitle)
         let rawTitle = singleLine.isEmpty ? "Tool" : singleLine
-        let stripped = stripLeadingVerb(from: rawTitle)
+        let strippedRaw = stripLeadingVerb(from: trimmedTitle)
+        let strippedSingle = stripLeadingVerb(from: rawTitle)
+        let hasRawCmd = AgentShellCommandNormalizer.hasCommandInput(call.rawInput)
 
         switch call.kind {
         case .execute:
-            return (isRunning ? "Running" : "Ran", stripped.isEmpty ? rawTitle : stripped)
+            let display = resolveCommandDisplaySummary(
+                strippedRaw: strippedRaw,
+                fallbackBody: strippedSingle.isEmpty ? rawTitle : strippedSingle,
+                normalized: classification.normalizedCommand,
+                hasRawCommandInput: hasRawCmd
+            )
+            return (isRunning ? "Running" : "Ran", display.isEmpty ? rawTitle : display)
 
         case .search:
-            let lower = stripped.lowercased()
+            let lower = strippedSingle.lowercased()
             if lower.hasPrefix("search ") || lower.hasPrefix("find ") || lower.hasPrefix("list ") || lower.hasPrefix("grep ") {
-                return (isRunning ? "Running" : "Ran", stripped)
+                return (isRunning ? "Running" : "Ran", strippedSingle)
             }
             if rawTitle.lowercased().hasPrefix("search:") {
                 let query = String(rawTitle.dropFirst("search:".count)).trimmingCharacters(in: .whitespaces)
                 return (isRunning ? "Searching" : "Searched", query.isEmpty ? rawTitle : query)
             }
-            return (isRunning ? "Searching" : "Searched", stripped.isEmpty ? rawTitle : stripped)
+            return (isRunning ? "Searching" : "Searched", strippedSingle.isEmpty ? rawTitle : strippedSingle)
 
         case .fetch:
-            return (isRunning ? "Fetching" : "Fetched", stripped.isEmpty ? rawTitle : stripped)
+            if rawTitle.lowercased().hasPrefix("search:") {
+                let query = String(rawTitle.dropFirst("search:".count)).trimmingCharacters(in: .whitespaces)
+                return (isRunning ? "Searching" : "Searched", query.isEmpty ? rawTitle : query)
+            }
+            return (isRunning ? "Fetching" : "Fetched", strippedSingle.isEmpty ? rawTitle : strippedSingle)
+
+        case .mcp:
+            return (isRunning ? "Calling" : "Called", strippedSingle.isEmpty ? rawTitle : strippedSingle)
 
         case .think:
-            return (isRunning ? "Thinking" : "Thought", stripped.isEmpty ? rawTitle : stripped)
+            return (isRunning ? "Thinking" : "Thought", strippedSingle.isEmpty ? rawTitle : strippedSingle)
 
         case .read, .edit, .delete, .move, .other:
             let lower = rawTitle.lowercased()
@@ -1718,15 +2036,75 @@ struct AgentToolCallPresentation: Sendable, Equatable {
                 ("searching ", "Searching"),
                 ("edited ", "Edited"),
                 ("fetched ", "Fetched"),
+                ("called ", "Called"),
+                ("calling ", "Calling"),
             ]
             for (prefix, verb) in recognizedPrefixes where lower.hasPrefix(prefix) {
                 let rest = String(rawTitle.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
                 if !rest.isEmpty {
+                    if let normalized = classification.normalizedCommand,
+                       shouldUseNormalizedCommandDisplay(
+                           strippedRaw: strippedRaw,
+                           normalized: normalized,
+                           hasRawCommandInput: hasRawCmd
+                       ),
+                       !normalized.displayCommand.isEmpty
+                    {
+                        return (verb, normalized.displayCommand)
+                    }
                     return (verb, rest)
                 }
             }
+            if let normalized = classification.normalizedCommand,
+               shouldUseNormalizedCommandDisplay(
+                   strippedRaw: strippedRaw,
+                   normalized: normalized,
+                   hasRawCommandInput: hasRawCmd
+               ),
+               !normalized.displayCommand.isEmpty
+            {
+                return (isRunning ? "Running" : "Ran", normalized.displayCommand)
+            }
             return (nil, rawTitle)
         }
+    }
+
+    private static func resolveCommandDisplaySummary(
+        strippedRaw: String,
+        fallbackBody: String,
+        normalized: AgentNormalizedShellCommand?,
+        hasRawCommandInput: Bool
+    ) -> String {
+        guard let normalized,
+              !normalized.displayCommand.isEmpty,
+              shouldUseNormalizedCommandDisplay(
+                  strippedRaw: strippedRaw,
+                  normalized: normalized,
+                  hasRawCommandInput: hasRawCommandInput
+              )
+        else {
+            return fallbackBody
+        }
+        return normalized.displayCommand
+    }
+
+    private static func shouldUseNormalizedCommandDisplay(
+        strippedRaw: String,
+        normalized: AgentNormalizedShellCommand,
+        hasRawCommandInput: Bool
+    ) -> Bool {
+        let trimmed = strippedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if !hasRawCommandInput {
+            return true
+        }
+        if AgentShellCommandNormalizer.isShellWrapped(trimmed) {
+            return true
+        }
+        let singleTitle = singleLineSummary(from: trimmed)
+        let singleRaw = singleLineSummary(from: normalized.rawCommand)
+        let singleUnwrapped = singleLineSummary(from: normalized.unwrappedCommand)
+        return singleTitle == singleRaw || singleTitle == singleUnwrapped
     }
 
     private static func stripLeadingVerb(from title: String) -> String {
@@ -1749,13 +2127,5 @@ struct AgentToolCallPresentation: Sendable, Equatable {
             }
         }
         return title
-    }
-
-    private static func hasCommandInput(_ rawInput: AgentJSONValue?) -> Bool {
-        guard let rawInput else { return false }
-        return rawInput["command"] != nil
-            || rawInput["CommandLine"] != nil
-            || rawInput["commandLine"] != nil
-            || rawInput["cmd"] != nil
     }
 }

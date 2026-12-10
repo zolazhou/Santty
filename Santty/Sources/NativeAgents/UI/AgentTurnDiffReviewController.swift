@@ -124,11 +124,11 @@ private final class AgentReviewFileListCellView: NSTableCellView {
         let fileName = nsPath.lastPathComponent
         let parentDir = nsPath.deletingLastPathComponent
 
-        nameLabel.font = NSFont.monospacedSystemFont(ofSize: max(11, typography.codeHeaderFontSize + 0.5), weight: isSelected ? .semibold : .medium)
+        nameLabel.font = typography.codeFont(ofSize: max(11, typography.codeHeaderFontSize + 0.5), weight: isSelected ? .semibold : .medium)
         nameLabel.textColor = isSelected ? scheme.primaryText : scheme.primaryText.withAlphaComponent(0.88)
         nameLabel.stringValue = fileName.isEmpty ? file.path : fileName
 
-        pathLabel.font = NSFont.monospacedSystemFont(ofSize: max(9.5, typography.codeHeaderFontSize - 1), weight: .regular)
+        pathLabel.font = typography.codeFont(ofSize: max(9.5, typography.codeHeaderFontSize - 1), weight: .regular)
         pathLabel.textColor = ListPaneStyle.tertiaryTextColor
         if file.kind == .renamed, let previousPath = file.previousPath, !previousPath.isEmpty {
             let prevName = (previousPath as NSString).lastPathComponent
@@ -142,7 +142,7 @@ private final class AgentReviewFileListCellView: NSTableCellView {
             pathLabel.isHidden = true
         }
 
-        kindLabel.font = NSFont.monospacedSystemFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .semibold)
+        kindLabel.font = typography.codeFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .semibold)
         kindLabel.stringValue = file.kind.shortBadge
         kindLabel.textColor = Self.kindColor(file.kind, scheme: scheme)
 
@@ -150,7 +150,7 @@ private final class AgentReviewFileListCellView: NSTableCellView {
             statsLabel.attributedStringValue = NSAttributedString(
                 string: "BIN",
                 attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .medium),
+                    .font: typography.codeFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .medium),
                     .foregroundColor: ListPaneStyle.tertiaryTextColor,
                 ]
             )
@@ -158,6 +158,7 @@ private final class AgentReviewFileListCellView: NSTableCellView {
             statsLabel.attributedStringValue = AgentDiffViewerView.attributedStats(
                 file.stats,
                 fontSize: max(9.5, typography.codeHeaderFontSize - 0.5),
+                typography: typography,
                 scheme: scheme
             )
         }
@@ -425,11 +426,18 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     }
 
     private func updateHeaderSummary() {
+        titleLabel.font = typography.bodyFont(ofSize: typography.chromeScaled(13), weight: .semibold)
+        fileCountLabel.font = typography.bodyFont(ofSize: typography.chromeScaled(12), weight: .regular)
+        emptyDiffTitleLabel.font = typography.bodyFont(ofSize: typography.scaled(14), weight: .semibold)
+        emptyDiffDetailLabel.font = typography.bodyFont(ofSize: typography.scaled(12), weight: .regular)
+        openFileButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
+        copyAllButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
         let count = summary.fileCount
         fileCountLabel.stringValue = count == 1 ? "·  1 file" : "·  \(count) files"
         totalStatsLabel.attributedStringValue = AgentDiffViewerView.attributedStats(
             summary.stats,
-            fontSize: 12,
+            fontSize: typography.chromeScaled(12),
+            typography: typography,
             scheme: .current
         )
         copyAllButton.isHidden = summary.copyablePatch.isEmpty
@@ -438,6 +446,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     func applyTypography(_ next: AgentPaneTypography) {
         guard typography != next else { return }
         typography = next
+        updateHeaderSummary()
         sidebarTableView.reloadData()
         if !summary.files.isEmpty {
             sidebarTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<summary.files.count))

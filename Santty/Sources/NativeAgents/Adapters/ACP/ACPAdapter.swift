@@ -19,6 +19,7 @@ actor ACPAdapter: AgentProviderAdapter {
     private var knownModels: [NativeAgentModelInfo] = []
     private var modeState: ACPProtocol.SessionModeState = .empty
     private var permissionMode: NativeAgentPermissionMode = .ask
+    private var isSyncingServerMode = false
     private var activeTurnID: String?
     private var isSuppressingReplay = false
     private struct SessionPrefixGrant: Sendable {
@@ -33,8 +34,10 @@ actor ACPAdapter: AgentProviderAdapter {
     }
 
     private var pendingApprovals: [String: PendingApproval] = [:]
+    private var pendingQuestions: [String: CheckedContinuation<AgentQuestionResolution, Never>] = [:]
     private var sessionAllowedCommandPrefixes: Set<ACPProtocol.CommandPrefix> = []
     private var approvalCounter: UInt64 = 0
+    private var questionCounter: UInt64 = 0
     private var isStopped = false
 
     init(
@@ -185,15 +188,23 @@ actor ACPAdapter: AgentProviderAdapter {
                 self.permissionMode = .ask
             }
 
-            await syncServerMode(for: self.permissionMode)
+            await syncServerMode()
 
             var effectiveModelID = openResult.selectedModelID
             var effectiveReasoning = openResult.selectedReasoningEffort
-            if let requestedModel = request.modelID, !requestedModel.isEmpty,
-               (requestedModel != openResult.selectedModelID || request.reasoningEffort != openResult.selectedReasoningEffort) {
-                try? await setModel(requestedModel, reasoningEffort: request.reasoningEffort)
-                effectiveModelID = requestedModel
-                effectiveReasoning = request.reasoningEffort ?? effectiveReasoning
+            if let resolved = NativeAgentModelInfo.resolveSelection(
+                requestedModelID: request.modelID,
+                requestedReasoningEffort: request.reasoningEffort,
+                in: openResult.models
+            ),
+               (resolved.modelID != openResult.selectedModelID || resolved.reasoningEffort != openResult.selectedReasoningEffort) {
+                do {
+                    try await setModel(resolved.modelID, reasoningEffort: resolved.reasoningEffort)
+                    effectiveModelID = resolved.modelID
+                    effectiveReasoning = resolved.reasoningEffort
+                } catch {
+                    // Keep the backend's default selection if applying the requested model fails.
+                }
             }
 
             let startResult = AgentSessionStartResult(
@@ -285,6 +296,7 @@ actor ACPAdapter: AgentProviderAdapter {
     func cancelTurn() async throws {
         guard let client = rpcClient, let sessionID else { return }
         cancelAllPendingApprovals()
+        cancelAllPendingQuestions()
         try await client.notify(
             method: "session/cancel",
             params: .object(["sessionId": .string(sessionID)])
@@ -323,6 +335,14 @@ actor ACPAdapter: AgentProviderAdapter {
         }
     }
 
+    func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
+        guard let waiting = pendingQuestions.removeValue(forKey: requestID) else {
+            return
+        }
+        continuation.yield(.questionResolved(requestID: requestID, resolution: resolution))
+        waiting.resume(returning: resolution)
+    }
+
     func setModel(_ modelID: String, reasoningEffort: String?) async throws {
         guard let client = rpcClient, let sessionID else {
             throw AgentTransportError("ACP session is not connected", kind: .closed)
@@ -345,11 +365,17 @@ actor ACPAdapter: AgentProviderAdapter {
     }
 
     func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {
+        guard sessionID != nil else {
+            // Handshake is still in flight; preserve the user's requested mode so
+            // `startSession` validates and syncs it once `modeState` arrives.
+            permissionMode = mode
+            return
+        }
         let effectiveMode: NativeAgentPermissionMode = (mode == .auto && !modeState.supportsNativeAuto)
             ? .ask
             : mode
         permissionMode = effectiveMode
-        await syncServerMode(for: effectiveMode)
+        await syncServerMode()
     }
 
     private func targetServerModeID(for mode: NativeAgentPermissionMode) -> String? {
@@ -366,41 +392,55 @@ actor ACPAdapter: AgentProviderAdapter {
         }
     }
 
-    private func syncServerMode(for mode: NativeAgentPermissionMode) async {
-        guard let client = rpcClient, let sessionID else { return }
-        guard let targetModeID = targetServerModeID(for: mode),
-              targetModeID != modeState.currentModeID
-        else {
-            return
-        }
+    private func syncServerMode() async {
+        guard !isSyncingServerMode else { return }
+        isSyncingServerMode = true
+        defer { isSyncingServerMode = false }
 
-        if let configOptionID = modeState.configOptionID {
-            if let response = try? await client.call(
-                method: "session/set_config_option",
-                params: .object([
-                    "sessionId": .string(sessionID),
-                    "configId": .string(configOptionID),
-                    "value": .string(targetModeID),
-                ]),
-                timeout: .seconds(10)
-            ) {
+        // Loop so a mode change arriving while an RPC is suspended converges to the latest mode.
+        for _ in 0..<16 {
+            guard !isStopped, let client = rpcClient, let sessionID else { return }
+            let requestedMode = permissionMode
+            guard let targetModeID = targetServerModeID(for: requestedMode),
+                  targetModeID != modeState.currentModeID
+            else {
+                return
+            }
+
+            if let configOptionID = modeState.configOptionID {
+                guard let response = try? await client.call(
+                    method: "session/set_config_option",
+                    params: .object([
+                        "sessionId": .string(sessionID),
+                        "configId": .string(configOptionID),
+                        "value": .string(targetModeID),
+                    ]),
+                    timeout: .seconds(10)
+                ) else {
+                    return
+                }
                 let updated = ACPProtocol.parseSessionModeState(from: response)
                 if !updated.availableModeIDs.isEmpty {
                     modeState = updated
                 } else {
                     modeState = modeState.withCurrentModeID(targetModeID)
                 }
-            }
-        } else {
-            if (try? await client.call(
-                method: "session/set_mode",
-                params: .object([
-                    "sessionId": .string(sessionID),
-                    "modeId": .string(targetModeID),
-                ]),
-                timeout: .seconds(10)
-            )) != nil {
+            } else {
+                guard (try? await client.call(
+                    method: "session/set_mode",
+                    params: .object([
+                        "sessionId": .string(sessionID),
+                        "modeId": .string(targetModeID),
+                    ]),
+                    timeout: .seconds(10)
+                )) != nil else {
+                    return
+                }
                 modeState = modeState.withCurrentModeID(targetModeID)
+            }
+
+            if permissionMode == requestedMode {
+                return
             }
         }
     }
@@ -410,6 +450,7 @@ actor ACPAdapter: AgentProviderAdapter {
         isStopped = true
         sessionAllowedCommandPrefixes.removeAll()
         cancelAllPendingApprovals()
+        cancelAllPendingQuestions()
         if let client = rpcClient {
             await client.close()
             rpcClient = nil
@@ -456,6 +497,10 @@ actor ACPAdapter: AgentProviderAdapter {
         switch request.method {
         case "session/request_permission", "request_permission":
             return await handlePermissionRequest(request.params)
+        case "elicitation/create", "session/elicitation":
+            return await handleElicitationRequest(request.params)
+        case "session/request_user_input", "ask_question":
+            return await handleStructuredQuestionRequest(request.params)
         default:
             return .failure(
                 JSONRPCErrorObject(
@@ -463,6 +508,43 @@ actor ACPAdapter: AgentProviderAdapter {
                     message: "Santty ACP client does not implement method '\(request.method)'"
                 )
             )
+        }
+    }
+
+    private func handleElicitationRequest(_ params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
+        questionCounter &+= 1
+        let requestID = "acp-elicit-\(UUID().uuidString.prefix(8))-\(questionCounter)"
+        guard let parsed = AgentQuestionProtocol.parseFormElicitation(requestID: requestID, params: params) else {
+            return .failure(JSONRPCErrorObject(code: -32602, message: "Unsupported or malformed elicitation request"))
+        }
+        let resolution = await awaitQuestionResolution(for: parsed.request)
+        return .success(AgentQuestionProtocol.encodeElicitationResponse(resolution, fieldTypes: parsed.fieldTypes))
+    }
+
+    private func handleStructuredQuestionRequest(_ params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
+        questionCounter &+= 1
+        let requestID = "acp-q-\(UUID().uuidString.prefix(8))-\(questionCounter)"
+        guard let questionRequest = AgentQuestionProtocol.parseStructuredQuestions(requestID: requestID, params: params) else {
+            return .failure(JSONRPCErrorObject(code: -32602, message: "Malformed user input question request"))
+        }
+        let resolution = await awaitQuestionResolution(for: questionRequest)
+        return .success(AgentQuestionProtocol.encodeCodexUserInputResponse(resolution))
+    }
+
+    private func awaitQuestionResolution(for request: AgentQuestionRequest) async -> AgentQuestionResolution {
+        continuation.yield(.questionRequested(request))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<AgentQuestionResolution, Never>) in
+                if isStopped {
+                    cont.resume(returning: .cancelled)
+                } else {
+                    pendingQuestions[request.id] = cont
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelPendingQuestion(requestID: request.id)
+            }
         }
     }
 
@@ -586,7 +668,7 @@ actor ACPAdapter: AgentProviderAdapter {
                     return .selected(optionID: option.id)
                 }
                 return nil
-            case .execute, .fetch, .other:
+            case .execute, .fetch, .mcp, .other:
                 return nil
             }
         case .fullAccess:
@@ -610,6 +692,21 @@ actor ACPAdapter: AgentProviderAdapter {
         for (requestID, waiting) in all {
             continuation.yield(.approvalResolved(requestID: requestID, decision: .cancelled))
             waiting.continuation.resume(returning: .cancelled)
+        }
+    }
+
+    private func cancelPendingQuestion(requestID: String) {
+        guard let waiting = pendingQuestions.removeValue(forKey: requestID) else { return }
+        continuation.yield(.questionResolved(requestID: requestID, resolution: .cancelled))
+        waiting.resume(returning: .cancelled)
+    }
+
+    private func cancelAllPendingQuestions() {
+        let all = pendingQuestions
+        pendingQuestions.removeAll()
+        for (requestID, waiting) in all {
+            continuation.yield(.questionResolved(requestID: requestID, resolution: .cancelled))
+            waiting.resume(returning: .cancelled)
         }
     }
 

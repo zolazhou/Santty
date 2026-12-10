@@ -240,7 +240,7 @@ enum CodexAppServerProtocol {
             return AgentToolCallSnapshot(
                 id: id,
                 title: "\(server)/\(tool)",
-                kind: .other,
+                kind: .mcp,
                 status: status,
                 rawInput: item["arguments"],
                 outputText: output

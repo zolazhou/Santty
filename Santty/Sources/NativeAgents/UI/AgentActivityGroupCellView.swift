@@ -279,7 +279,7 @@ private final class AgentActivityItemRowView: NSView {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = max(2, (3 * typography.scale).rounded())
         return NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: typography.thinkingFontSize, weight: .regular),
+            .font: typography.bodyFont(ofSize: typography.thinkingFontSize, weight: .regular),
             .foregroundColor: ListPaneStyle.secondaryTextColor,
             .paragraphStyle: style,
         ])
@@ -292,7 +292,7 @@ private final class AgentActivityItemRowView: NSView {
         showChevron: Bool,
         typography: AgentPaneTypography
     ) -> NSAttributedString {
-        let font = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
+        let font = typography.bodyFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
         let titleColor = isStreaming
             ? NSColor.white.withAlphaComponent(0.90)
             : NSColor.white.withAlphaComponent(0.56)
@@ -322,8 +322,8 @@ private final class AgentActivityItemRowView: NSView {
         isExpanded: Bool,
         typography: AgentPaneTypography
     ) -> NSAttributedString {
-        let font = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
-        let suffixFont = NSFont.systemFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular)
+        let font = typography.bodyFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
+        let suffixFont = typography.bodyFont(ofSize: typography.toolHeaderSuffixFontSize, weight: .regular)
 
         let verbColor = presentation.isRunning
             ? NSColor.white.withAlphaComponent(0.90)
@@ -377,6 +377,7 @@ private final class AgentActivityItemRowView: NSView {
                 let statsAttr = NSMutableAttributedString(attributedString: AgentDiffViewerView.attributedStats(
                     diffStats,
                     fontSize: typography.toolHeaderSuffixFontSize,
+                    typography: typography,
                     scheme: .current
                 ))
                 statsAttr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: statsAttr.length))
@@ -395,15 +396,26 @@ private final class AgentActivityItemRowView: NSView {
                 paragraph: paragraph
             )
 
-        case let .action(verb, summary, showShield, showChevron):
+        case let .action(verb, iconKind, summary, showShield, showChevron):
             if let verb {
-                out.append(NSAttributedString(string: verb + " ", attributes: [
+                out.append(NSAttributedString(string: verb + "  ", attributes: [
                     .font: font,
                     .foregroundColor: verbColor,
                     .paragraphStyle: paragraph,
                 ]))
             }
-            out.append(NSAttributedString(string: summary, attributes: [
+
+            let iconSize = max(12, ceil(typography.toolHeaderFontSize * 1.08))
+            let iconImage = AgentToolIconRenderer.image(for: iconKind, pointSize: iconSize)
+            let iconAttachment = NSTextAttachment()
+            iconAttachment.image = iconImage
+            let iconYOffset = floor((font.capHeight - iconSize) / 2)
+            iconAttachment.bounds = NSRect(x: 0, y: iconYOffset, width: iconSize, height: iconSize)
+            let iconString = NSMutableAttributedString(attachment: iconAttachment)
+            iconString.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: iconString.length))
+            out.append(iconString)
+
+            out.append(NSAttributedString(string: " " + summary, attributes: [
                 .font: font,
                 .foregroundColor: targetColor,
                 .paragraphStyle: paragraph,
@@ -431,6 +443,7 @@ private final class AgentActivityItemRowView: NSView {
                 let statsAttr = NSMutableAttributedString(attributedString: AgentDiffViewerView.attributedStats(
                     diffStats,
                     fontSize: typography.toolHeaderSuffixFontSize,
+                    typography: typography,
                     scheme: .current
                 ))
                 statsAttr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: statsAttr.length))
@@ -590,7 +603,7 @@ final class AgentActivityGroupHeaderCellView: NSTableCellView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
 
-        let headerFont = NSFont.systemFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
+        let headerFont = typography.bodyFont(ofSize: typography.toolHeaderFontSize, weight: .regular)
         let out = NSMutableAttributedString(string: title, attributes: [
             .font: headerFont,
             .foregroundColor: titleColor,
@@ -707,6 +720,18 @@ final class AgentActivityStepCellView: NSTableCellView {
         )
         return baseH + (isDirect ? 4 : 1)
     }
+
+    static func attributedHeaderTitle(
+        for presentation: AgentToolCallPresentation,
+        isExpanded: Bool,
+        typography: AgentPaneTypography = .default
+    ) -> NSAttributedString {
+        AgentActivityItemRowView.attributedTitle(
+            for: presentation,
+            isExpanded: isExpanded,
+            typography: typography
+        )
+    }
 }
 
 // MARK: - Sticky Activity Group Header Overlay (Pinned Below Top Header While Scrolled Inside Group)
@@ -813,9 +838,9 @@ final class AgentStickyActivityHeaderView: NSView {
             isFloatingPane = isFloating
         }
         glassView.blendingMode = .withinWindow
-        glassView.material = isFloatingPane ? .popover : .hudWindow
+        glassView.material = .hudWindow
         glassView.state = .active
-        let tintAlpha: CGFloat = isFloatingPane ? 0.36 : 0.56
+        let tintAlpha: CGFloat = 0.56
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             tintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor

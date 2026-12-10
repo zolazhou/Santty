@@ -1,34 +1,46 @@
 import AppKit
 
-/// Searchable, 100% keyboard-driven floating key panel for choosing a Model + Reasoning Effort tier.
-/// - Type immediately to filter models (supports large model catalogs like Pi / OpenCode).
-/// - `↑` / `↓` (or `Ctrl-P` / `Ctrl-N`) selects the model.
-/// - `Tab` / `Shift-Tab` (or `←` / `→` when search is empty) cycles reasoning effort.
-/// - `Return` commits `(modelID, reasoningEffort)` and restores Composer focus.
-/// - `Esc` cancels and restores Composer focus.
+/// Searchable, 100% keyboard-driven floating key panel merging Agent + Model + Thinking Level selection.
+/// - Left rail shows available Agents (collapses automatically while searching globally across all cached agents).
+/// - Middle column filters models (`Search models…`) with `⌘1`–`⌘9` quick-commit badges.
+/// - Right column displays Thinking Level options for the highlighted model.
+/// - `↑` / `↓` (or `⌃P` / `⌃N`) navigates models; `Tab` / `⇧Tab` cycles Thinking Level;
+///   `←` / `→` (when search is empty) or `⌘[` / `⌘]` / `⌃←` / `⌃→` switches Agents;
+///   `⌘1`–`⌘9` or `Return` commits; `Esc` cancels and restores Composer focus.
 @MainActor
 final class AgentModelPickerPopoverController: NSObject {
+    static let panelSize = NSSize(width: 564, height: 364)
+
     private var panelController: AgentFloatingPanelController?
-    private let pickerView: AgentModelPickerView
+    let pickerView: AgentModelPickerView
 
     init(
-        models: [NativeAgentModelInfo],
-        selectedModelID: String?,
-        selectedReasoningEffort: String?,
+        providers: [NativeAgentProviderDescriptor],
+        activeProviderID: NativeAgentProviderID,
+        activeModelID: String?,
+        activeReasoningEffort: String?,
+        modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]],
+        rememberedSelectionByProvider: [NativeAgentProviderID: NativeAgentModelSelection] = [:],
+        isBusy: Bool = false,
         previousFirstResponder: NSResponder?,
-        onCommit: @escaping (String, String?) -> Void,
+        onRequestProbeProvider: ((NativeAgentProviderID) -> Void)? = nil,
+        onCommit: @escaping (NativeAgentProviderID, String?, String?) -> Void,
         onClose: @escaping () -> Void = {}
     ) {
         self.pickerView = AgentModelPickerView(
-            models: models,
-            selectedModelID: selectedModelID,
-            selectedReasoningEffort: selectedReasoningEffort
+            providers: providers,
+            activeProviderID: activeProviderID,
+            activeModelID: activeModelID,
+            activeReasoningEffort: activeReasoningEffort,
+            modelsByProvider: modelsByProvider,
+            rememberedSelectionByProvider: rememberedSelectionByProvider,
+            isBusy: isBusy
         )
         super.init()
 
         let controller = AgentFloatingPanelController(
             contentView: pickerView,
-            initialSize: NSSize(width: 360, height: pickerView.preferredHeight),
+            initialSize: Self.panelSize,
             previousFirstResponder: previousFirstResponder,
             onKeyDown: { [weak self] event in
                 guard let self, self.panelController?.hasActiveMarkedText != true else { return false }
@@ -38,15 +50,13 @@ final class AgentModelPickerPopoverController: NSObject {
         )
         self.panelController = controller
 
-        pickerView.onCommit = { [weak self] modelID, reasoning in
+        pickerView.onRequestProbeProvider = onRequestProbeProvider
+        pickerView.onCommit = { [weak self] providerID, modelID, reasoning in
             self?.panelController?.close(restoreFocus: true)
-            onCommit(modelID, reasoning)
+            onCommit(providerID, modelID, reasoning)
         }
         pickerView.onCancel = { [weak self] in
             self?.panelController?.close(restoreFocus: true)
-        }
-        pickerView.onPreferredHeightChange = { [weak self] height in
-            self?.panelController?.updateSize(NSSize(width: 360, height: height), keepBottomEdgePinned: true)
         }
     }
 
@@ -55,9 +65,21 @@ final class AgentModelPickerPopoverController: NSObject {
     func show(relativeTo anchorView: NSView) {
         panelController?.show(
             placement: .aboveView(anchorView, alignment: .leading),
-            size: NSSize(width: 360, height: pickerView.preferredHeight),
+            size: Self.panelSize,
             initialFirstResponder: { [weak pickerView] in pickerView?.searchField }
         )
+    }
+
+    func setProviderLoading(_ providerID: NativeAgentProviderID, isLoading: Bool) {
+        pickerView.setProviderLoading(providerID, isLoading: isLoading)
+    }
+
+    func updateModels(
+        _ models: [NativeAgentModelInfo],
+        for providerID: NativeAgentProviderID,
+        errorMessage: String? = nil
+    ) {
+        pickerView.updateModels(models, for: providerID, errorMessage: errorMessage)
     }
 
     func close() {
@@ -67,67 +89,126 @@ final class AgentModelPickerPopoverController: NSObject {
 
 @MainActor
 final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
-    private let allModels: [NativeAgentModelInfo]
-    private var filteredModels: [NativeAgentModelInfo]
+    struct Entry: Equatable {
+        let provider: NativeAgentProviderDescriptor
+        let model: NativeAgentModelInfo
+    }
+
+    private struct ModelKey: Hashable {
+        let providerID: NativeAgentProviderID
+        let modelID: String
+    }
+
+    private static let railWidth: CGFloat = 52
+    private static let rightColumnWidth: CGFloat = 182
+    private static let headerHeight: CGFloat = 46
+
+    let providers: [NativeAgentProviderDescriptor]
+    private let providersByID: [NativeAgentProviderID: NativeAgentProviderDescriptor]
+    let activeProviderID: NativeAgentProviderID
     private let activeModelID: String?
     private let activeReasoningEffort: String?
+    private let rememberedSelectionByProvider: [NativeAgentProviderID: NativeAgentModelSelection]
+    let isBusy: Bool
 
+    private(set) var selectedProviderID: NativeAgentProviderID
+    private var modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]]
+    private var loadingProviders: Set<NativeAgentProviderID> = []
+    private var errorByProvider: [NativeAgentProviderID: String] = [:]
+    private var probedProviders: Set<NativeAgentProviderID> = []
+
+    private var currentQuery: String = ""
+    private(set) var displayedEntries: [Entry] = []
     private var highlightedIndex: Int = 0
-    private var selectedReasoningByModel: [String: String] = [:]
+    private var selectedReasoningByKey: [ModelKey: String] = [:]
+    private var lastHoveredTableRow: Int = -1
+    private var tableTrackingArea: NSTrackingArea?
 
-    private let headerLabel = NSTextField(labelWithString: "Model")
-    private let searchContainer = FlippedContainerView()
+    // Left provider rail
+    private let railScrollView = NSScrollView()
+    private let railContentView = FlippedContainerView()
+    private var railButtons: [AgentProviderRailButton] = []
+    private let railDivider = NSView()
+
+    // Middle search & model list
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
+    private let searchUnderline = NSView()
     private let scrollView = NSScrollView()
     private let tableView = NSTableView()
-    private let emptyLabel = NSTextField(labelWithString: "No matching models")
-    private let reasoningDivider = NSView()
-    private let reasoningTitleLabel = NSTextField(labelWithString: "Reasoning")
-    private let reasoningHintLabel = NSTextField(labelWithString: "Tab · ←→")
-    private let reasoningStack = NSStackView()
-    private var reasoningButtons: [NSButton] = []
+    private let statusContainer = FlippedContainerView()
+    private let loadingIndicator = NSProgressIndicator()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let retryButton = AgentPickerActionButton(title: "Retry")
+    private let switchFallbackButton = AgentPickerActionButton(title: "Switch Agent")
 
-    var onCommit: ((String, String?) -> Void)?
+    // Right thinking level column
+    private let rightDivider = NSView()
+    private let rightHeaderLabel = NSTextField(labelWithString: "Thinking Level")
+    private let rightModelLabel = NSTextField(labelWithString: "")
+    private let rightHeaderDivider = NSView()
+    private let rightScrollView = NSScrollView()
+    private let rightContentView = FlippedContainerView()
+    private var thinkingRowViews: [AgentThinkingLevelRowView] = []
+    private let thinkingEmptyLabel = NSTextField(labelWithString: "Default")
+
+    var onRequestProbeProvider: ((NativeAgentProviderID) -> Void)?
+    var onCommit: ((NativeAgentProviderID, String?, String?) -> Void)?
     var onCancel: (() -> Void)?
-    var onPreferredHeightChange: ((CGFloat) -> Void)?
 
     override var isFlipped: Bool { true }
 
-    var preferredHeight: CGFloat {
-        let visibleRows = min(7, max(1, filteredModels.count))
-        let listHeight = CGFloat(visibleRows) * 34 + 6
-        let reasoningHeight: CGFloat = currentReasoningOptions.isEmpty ? 0 : 62
-        return 76 + listHeight + reasoningHeight + 8
+    var isGlobalSearchActive: Bool {
+        !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var highlightedEntry: Entry? {
+        guard displayedEntries.indices.contains(highlightedIndex) else { return nil }
+        return displayedEntries[highlightedIndex]
     }
 
     init(
-        models: [NativeAgentModelInfo],
-        selectedModelID: String?,
-        selectedReasoningEffort: String?
+        providers: [NativeAgentProviderDescriptor],
+        activeProviderID: NativeAgentProviderID,
+        activeModelID: String?,
+        activeReasoningEffort: String?,
+        modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]],
+        rememberedSelectionByProvider: [NativeAgentProviderID: NativeAgentModelSelection] = [:],
+        isBusy: Bool = false
     ) {
-        self.allModels = models
-        self.filteredModels = models
-        self.activeModelID = selectedModelID
-        self.activeReasoningEffort = selectedReasoningEffort
-
-        for model in models {
-            if model.id == selectedModelID, let selectedReasoningEffort, !selectedReasoningEffort.isEmpty {
-                selectedReasoningByModel[model.id] = selectedReasoningEffort
-            } else if let def = model.defaultReasoningID {
-                selectedReasoningByModel[model.id] = def
-            } else if let first = model.reasoningOptions.first?.id {
-                selectedReasoningByModel[model.id] = first
-            }
-        }
-        if let selectedModelID, let idx = models.firstIndex(where: { $0.id == selectedModelID }) {
-            self.highlightedIndex = idx
+        var resolvedProviders = providers
+        if !resolvedProviders.contains(where: { $0.id == activeProviderID }) {
+            let fallback = NativeAgentProviderDescriptor.builtIn(for: activeProviderID)
+                ?? NativeAgentProviderDescriptor(
+                    id: activeProviderID,
+                    displayName: activeProviderID.rawValue,
+                    brandIcon: nil,
+                    executableName: activeProviderID.rawValue,
+                    defaultArguments: [],
+                    protocolKind: .acp
+                )
+            resolvedProviders.insert(fallback, at: 0)
         }
 
-        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 260))
+        self.providers = resolvedProviders
+        self.providersByID = Dictionary(uniqueKeysWithValues: resolvedProviders.map { ($0.id, $0) })
+        self.activeProviderID = activeProviderID
+        self.activeModelID = activeModelID
+        self.activeReasoningEffort = activeReasoningEffort
+        self.modelsByProvider = modelsByProvider
+        self.rememberedSelectionByProvider = rememberedSelectionByProvider
+        self.isBusy = isBusy
+        self.selectedProviderID = activeProviderID
+
+        super.init(frame: NSRect(origin: .zero, size: AgentModelPickerPopoverController.panelSize))
         wantsLayer = true
+
+        for (providerID, models) in modelsByProvider {
+            seedReasoningDefaults(for: models, providerID: providerID)
+        }
+
         configureSubviews()
-        rebuildReasoningBar()
+        rebuildDisplayedEntries(preserveHighlight: false)
     }
 
     @available(*, unavailable)
@@ -137,34 +218,93 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         window?.makeFirstResponder(searchField)
     }
 
+    private func seedReasoningDefaults(for models: [NativeAgentModelInfo], providerID: NativeAgentProviderID) {
+        let remembered = rememberedSelectionByProvider[providerID]
+        for model in models {
+            let key = ModelKey(providerID: providerID, modelID: model.id)
+            if selectedReasoningByKey[key] != nil { continue }
+            if providerID == activeProviderID,
+               model.id == activeModelID,
+               let activeReasoningEffort, !activeReasoningEffort.isEmpty,
+               model.reasoningOptions.contains(where: { $0.id.lowercased() == activeReasoningEffort.lowercased() }) {
+                selectedReasoningByKey[key] = model.reasoningOptions.first {
+                    $0.id.lowercased() == activeReasoningEffort.lowercased()
+                }?.id
+            } else if remembered?.modelID == model.id,
+                      let rememberedEffort = remembered?.reasoningEffort, !rememberedEffort.isEmpty,
+                      let matched = model.reasoningOptions.first(where: { $0.id.lowercased() == rememberedEffort.lowercased() }) {
+                selectedReasoningByKey[key] = matched.id
+            } else if let def = model.defaultReasoningID {
+                selectedReasoningByKey[key] = def
+            } else if let first = model.reasoningOptions.first?.id {
+                selectedReasoningByKey[key] = first
+            }
+        }
+    }
+
     private func configureSubviews() {
-        headerLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        headerLabel.textColor = ListPaneStyle.secondaryTextColor
-        addSubview(headerLabel)
+        let typography = NativeAgentFontSettings.currentTypography()
 
-        searchContainer.wantsLayer = true
-        searchContainer.layer?.cornerRadius = 8
-        addSubview(searchContainer)
+        // Left provider rail
+        railScrollView.drawsBackground = false
+        railScrollView.contentView.drawsBackground = false
+        railScrollView.borderType = .noBorder
+        railScrollView.hasVerticalScroller = true
+        railScrollView.hasHorizontalScroller = false
+        railScrollView.autohidesScrollers = true
+        railScrollView.scrollerStyle = .overlay
+        railScrollView.documentView = railContentView
+        addSubview(railScrollView)
 
+        for provider in providers {
+            let button = AgentProviderRailButton(descriptor: provider)
+            let disabled = isBusy && provider.id != activeProviderID
+            button.isDisabled = disabled
+            button.isSelectedProvider = (provider.id == selectedProviderID)
+            button.toolTip = disabled
+                ? "\(provider.displayName) — Wait for current turn to finish to switch agent"
+                : provider.displayName
+            button.onClick = { [weak self] in
+                guard let self else { return }
+                if disabled {
+                    NSSound.beep()
+                    return
+                }
+                self.selectProvider(provider.id)
+            }
+            railContentView.addSubview(button)
+            railButtons.append(button)
+        }
+
+        railDivider.wantsLayer = true
+        addSubview(railDivider)
+
+        // Middle search header
+        searchIcon.unregisterDraggedTypes()
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")
+        searchIcon.imageScaling = .scaleProportionallyDown
         searchIcon.contentTintColor = ListPaneStyle.tertiaryTextColor
-        searchContainer.addSubview(searchIcon)
+        addSubview(searchIcon)
 
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        searchField.font = typography.bodyFont(ofSize: 13.5, weight: .regular)
         searchField.textColor = ListPaneStyle.primaryTextColor
         searchField.placeholderString = "Search models…"
         searchField.delegate = self
-        searchContainer.addSubview(searchField)
+        addSubview(searchField)
 
+        searchUnderline.wantsLayer = true
+        addSubview(searchUnderline)
+
+        // Model table
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("model"))
         col.resizingMask = .autoresizingMask
         tableView.addTableColumn(col)
         tableView.headerView = nil
         tableView.style = .plain
-        tableView.rowHeight = 34
+        tableView.rowHeight = 38
         tableView.intercellSpacing = .zero
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
@@ -178,204 +318,566 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         scrollView.contentView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
         scrollView.documentView = tableView
         addSubview(scrollView)
 
-        emptyLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        emptyLabel.textColor = ListPaneStyle.tertiaryTextColor
-        emptyLabel.alignment = .center
-        emptyLabel.isHidden = !filteredModels.isEmpty
-        addSubview(emptyLabel)
+        // Empty / loading / error status overlay
+        statusContainer.isHidden = true
+        addSubview(statusContainer)
 
-        reasoningDivider.wantsLayer = true
-        addSubview(reasoningDivider)
+        loadingIndicator.style = .spinning
+        loadingIndicator.controlSize = .small
+        loadingIndicator.isDisplayedWhenStopped = false
+        statusContainer.addSubview(loadingIndicator)
 
-        reasoningTitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        reasoningTitleLabel.textColor = ListPaneStyle.secondaryTextColor
-        addSubview(reasoningTitleLabel)
+        statusLabel.font = typography.bodyFont(ofSize: 12.5, weight: .regular)
+        statusLabel.textColor = ListPaneStyle.secondaryTextColor
+        statusLabel.alignment = .center
+        statusLabel.maximumNumberOfLines = 3
+        statusLabel.lineBreakMode = .byWordWrapping
+        statusContainer.addSubview(statusLabel)
 
-        reasoningHintLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
-        reasoningHintLabel.textColor = ListPaneStyle.tertiaryTextColor
-        reasoningHintLabel.alignment = .right
-        addSubview(reasoningHintLabel)
+        retryButton.onPress = { [weak self] in
+            guard let self else { return }
+            self.errorByProvider.removeValue(forKey: self.selectedProviderID)
+            self.probedProviders.insert(self.selectedProviderID)
+            self.onRequestProbeProvider?(self.selectedProviderID)
+            self.refreshStatusOverlay()
+        }
+        statusContainer.addSubview(retryButton)
 
-        reasoningStack.orientation = .horizontal
-        reasoningStack.spacing = 6
-        reasoningStack.alignment = .centerY
-        reasoningStack.distribution = .fillEqually
-        addSubview(reasoningStack)
+        switchFallbackButton.isPrimary = true
+        switchFallbackButton.onPress = { [weak self] in
+            guard let self, !self.isBusy, self.selectedProviderID != self.activeProviderID else { return }
+            self.onCommit?(self.selectedProviderID, nil, nil)
+        }
+        statusContainer.addSubview(switchFallbackButton)
+
+        // Right column: Thinking Level
+        rightDivider.wantsLayer = true
+        addSubview(rightDivider)
+
+        rightHeaderLabel.font = typography.bodyFont(ofSize: 12.5, weight: .medium)
+        rightHeaderLabel.textColor = ListPaneStyle.secondaryTextColor
+        rightHeaderLabel.lineBreakMode = .byClipping
+        addSubview(rightHeaderLabel)
+
+        rightModelLabel.font = typography.bodyFont(ofSize: 12, weight: .regular)
+        rightModelLabel.textColor = ListPaneStyle.tertiaryTextColor
+        rightModelLabel.alignment = .right
+        rightModelLabel.lineBreakMode = .byTruncatingTail
+        addSubview(rightModelLabel)
+
+        rightHeaderDivider.wantsLayer = true
+        addSubview(rightHeaderDivider)
+
+        rightScrollView.drawsBackground = false
+        rightScrollView.contentView.drawsBackground = false
+        rightScrollView.borderType = .noBorder
+        rightScrollView.hasVerticalScroller = true
+        rightScrollView.hasHorizontalScroller = false
+        rightScrollView.autohidesScrollers = true
+        rightScrollView.scrollerStyle = .overlay
+        rightScrollView.documentView = rightContentView
+        addSubview(rightScrollView)
+
+        thinkingEmptyLabel.font = typography.bodyFont(ofSize: 12.5, weight: .regular)
+        thinkingEmptyLabel.textColor = ListPaneStyle.tertiaryTextColor
+        thinkingEmptyLabel.isHidden = true
+        rightContentView.addSubview(thinkingEmptyLabel)
 
         updateAppearance()
     }
 
-    private var highlightedModel: NativeAgentModelInfo? {
-        guard filteredModels.indices.contains(highlightedIndex) else { return nil }
-        return filteredModels[highlightedIndex]
+    // MARK: - Provider & Model State Updates
+
+    func selectProvider(_ providerID: NativeAgentProviderID) {
+        guard providersByID[providerID] != nil else { return }
+        if isBusy && providerID != activeProviderID {
+            NSSound.beep()
+            return
+        }
+        selectedProviderID = providerID
+        if !currentQuery.isEmpty {
+            currentQuery = ""
+            searchField.stringValue = ""
+        }
+        refreshRailSelection()
+        triggerProbeIfNeeded(for: providerID)
+        rebuildDisplayedEntries(preserveHighlight: false)
     }
 
-    private var currentReasoningOptions: [NativeAgentReasoningOption] {
-        highlightedModel?.reasoningOptions ?? []
+    func cycleProvider(by delta: Int) {
+        guard !isBusy, providers.count > 1 else { return }
+        let currentIndex = providers.firstIndex(where: { $0.id == selectedProviderID }) ?? 0
+        let nextIndex = (currentIndex + delta + providers.count) % providers.count
+        selectProvider(providers[nextIndex].id)
     }
 
-    private func selectedReasoning(for model: NativeAgentModelInfo) -> String? {
-        guard !model.reasoningOptions.isEmpty else { return nil }
-        if let saved = selectedReasoningByModel[model.id],
-           model.reasoningOptions.contains(where: { $0.id == saved }) {
+    func setProviderLoading(_ providerID: NativeAgentProviderID, isLoading: Bool) {
+        if isLoading {
+            loadingProviders.insert(providerID)
+            errorByProvider.removeValue(forKey: providerID)
+        } else {
+            loadingProviders.remove(providerID)
+        }
+        if !isGlobalSearchActive && selectedProviderID == providerID {
+            refreshStatusOverlay()
+        }
+    }
+
+    func updateModels(
+        _ models: [NativeAgentModelInfo],
+        for providerID: NativeAgentProviderID,
+        errorMessage: String? = nil
+    ) {
+        loadingProviders.remove(providerID)
+        if !models.isEmpty {
+            modelsByProvider[providerID] = models
+            errorByProvider.removeValue(forKey: providerID)
+            seedReasoningDefaults(for: models, providerID: providerID)
+        } else if let errorMessage, !errorMessage.isEmpty {
+            errorByProvider[providerID] = errorMessage
+        }
+        if isGlobalSearchActive || selectedProviderID == providerID {
+            rebuildDisplayedEntries(preserveHighlight: true)
+        }
+    }
+
+    private func triggerProbeIfNeeded(for providerID: NativeAgentProviderID) {
+        let existing = modelsByProvider[providerID] ?? []
+        guard existing.isEmpty,
+              !loadingProviders.contains(providerID),
+              !probedProviders.contains(providerID)
+        else { return }
+        probedProviders.insert(providerID)
+        onRequestProbeProvider?(providerID)
+    }
+
+    private func selectedReasoning(for entry: Entry) -> String? {
+        guard !entry.model.reasoningOptions.isEmpty else { return nil }
+        let key = ModelKey(providerID: entry.provider.id, modelID: entry.model.id)
+        if let saved = selectedReasoningByKey[key],
+           entry.model.reasoningOptions.contains(where: { $0.id == saved }) {
             return saved
         }
-        return model.defaultReasoningID ?? model.reasoningOptions.first?.id
+        return entry.model.defaultReasoningID ?? entry.model.reasoningOptions.first?.id
     }
 
     func applySearchFilter(_ query: String) {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        currentQuery = query
+        rebuildDisplayedEntries(preserveHighlight: false)
+    }
+
+    private func rebuildDisplayedEntries(preserveHighlight: Bool) {
+        let previousHighlighted = preserveHighlight ? highlightedEntry : nil
+        let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
         if trimmed.isEmpty {
-            filteredModels = allModels
+            if let descriptor = providersByID[selectedProviderID] {
+                let models = modelsByProvider[selectedProviderID] ?? []
+                displayedEntries = models.map { Entry(provider: descriptor, model: $0) }
+            } else {
+                displayedEntries = []
+            }
         } else {
             let terms = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-            filteredModels = allModels.filter { model in
-                let haystack = [model.displayName, model.id, model.detail ?? ""].joined(separator: " ").lowercased()
-                return terms.allSatisfy { CommandPaletteFilter.matches(query: $0, title: haystack) }
+            let normalizedQuery = trimmed.lowercased()
+            let eligibleProviders = isBusy
+                ? providers.filter { $0.id == activeProviderID }
+                : providers
+
+            var scored: [(rank: Int, activeBonus: Int, order: Int, entry: Entry)] = []
+            var orderIndex = 0
+            for provider in eligibleProviders {
+                let models = modelsByProvider[provider.id] ?? []
+                for model in models {
+                    let visibleHaystack = [
+                        model.displayName,
+                        model.detail ?? "",
+                        provider.displayName,
+                    ].joined(separator: " ").lowercased()
+                    let idHaystack = [model.id, provider.id.rawValue].joined(separator: " ").lowercased()
+                    guard terms.allSatisfy({
+                        CommandPaletteFilter.matches(query: $0, title: visibleHaystack)
+                            || CommandPaletteFilter.matches(query: $0, title: idHaystack)
+                    }) else {
+                        orderIndex += 1
+                        continue
+                    }
+                    let lowerName = model.displayName.lowercased()
+                    let lowerID = model.id.lowercased()
+                    let rank: Int
+                    if lowerName == normalizedQuery || lowerID == normalizedQuery {
+                        rank = 0
+                    } else if lowerName.hasPrefix(normalizedQuery) || lowerID.hasPrefix(normalizedQuery) {
+                        rank = 1
+                    } else if lowerName.contains(normalizedQuery) || lowerID.contains(normalizedQuery) {
+                        rank = 2
+                    } else {
+                        rank = 3
+                    }
+                    let isActive = (provider.id == activeProviderID && model.id == activeModelID)
+                    let activeBonus = isActive ? 0 : (provider.id == activeProviderID ? 1 : 2)
+                    scored.append((rank, activeBonus, orderIndex, Entry(provider: provider, model: model)))
+                    orderIndex += 1
+                }
             }
+            scored.sort { lhs, rhs in
+                if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+                if lhs.activeBonus != rhs.activeBonus { return lhs.activeBonus < rhs.activeBonus }
+                return lhs.order < rhs.order
+            }
+            displayedEntries = scored.map(\.entry)
         }
-        if let activeModelID, let idx = filteredModels.firstIndex(where: { $0.id == activeModelID }) {
-            highlightedIndex = idx
+
+        if let previousHighlighted,
+           let preservedIndex = displayedEntries.firstIndex(where: {
+               $0.provider.id == previousHighlighted.provider.id && $0.model.id == previousHighlighted.model.id
+           }) {
+            highlightedIndex = preservedIndex
+        } else if let activeModelID,
+                  let activeIndex = displayedEntries.firstIndex(where: {
+                      $0.provider.id == activeProviderID && $0.model.id == activeModelID
+                  }) {
+            highlightedIndex = activeIndex
+        } else if !isGlobalSearchActive,
+                  let rememberedID = rememberedSelectionByProvider[selectedProviderID]?.modelID,
+                  let rememberedIndex = displayedEntries.firstIndex(where: { $0.model.id == rememberedID }) {
+            highlightedIndex = rememberedIndex
         } else {
             highlightedIndex = 0
         }
-        emptyLabel.isHidden = !filteredModels.isEmpty
+
+        lastHoveredTableRow = -1
+        let hideRail = isGlobalSearchActive
+        railScrollView.isHidden = hideRail
+        railDivider.isHidden = hideRail
+
         tableView.reloadData()
-        if !filteredModels.isEmpty {
+        if displayedEntries.indices.contains(highlightedIndex) {
             tableView.scrollRowToVisible(highlightedIndex)
         }
-        rebuildReasoningBar()
-        onPreferredHeightChange?(preferredHeight)
+        refreshRailSelection()
+        refreshStatusOverlay()
+        rebuildThinkingColumn()
+        needsLayout = true
+    }
+
+    private func refreshRailSelection() {
+        for button in railButtons {
+            button.isSelectedProvider = (button.descriptor.id == selectedProviderID)
+        }
+    }
+
+    private func refreshStatusOverlay() {
+        let isEmpty = displayedEntries.isEmpty
+        statusContainer.isHidden = !isEmpty
+        scrollView.isHidden = isEmpty
+        guard isEmpty else {
+            loadingIndicator.stopAnimation(nil)
+            return
+        }
+
+        if isGlobalSearchActive {
+            loadingIndicator.stopAnimation(nil)
+            loadingIndicator.isHidden = true
+            statusLabel.stringValue = "No matching models"
+            retryButton.isHidden = true
+            switchFallbackButton.isHidden = true
+        } else {
+            let providerName = providersByID[selectedProviderID]?.displayName ?? selectedProviderID.rawValue
+            let canFallbackSwitch = !isBusy && selectedProviderID != activeProviderID
+            switchFallbackButton.titleText = "Switch to \(providerName)"
+
+            if loadingProviders.contains(selectedProviderID) {
+                loadingIndicator.isHidden = false
+                loadingIndicator.startAnimation(nil)
+                statusLabel.stringValue = "Loading \(providerName) models…"
+                retryButton.isHidden = true
+                switchFallbackButton.isHidden = !canFallbackSwitch
+            } else {
+                loadingIndicator.stopAnimation(nil)
+                loadingIndicator.isHidden = true
+                if let error = errorByProvider[selectedProviderID], !error.isEmpty {
+                    statusLabel.stringValue = error
+                } else {
+                    statusLabel.stringValue = "No models available for \(providerName)"
+                }
+                retryButton.isHidden = (onRequestProbeProvider == nil)
+                switchFallbackButton.isHidden = !canFallbackSwitch
+            }
+        }
         needsLayout = true
     }
 
     func moveHighlight(by delta: Int) {
-        guard !filteredModels.isEmpty else { return }
-        highlightedIndex = (highlightedIndex + delta + filteredModels.count) % filteredModels.count
+        guard !displayedEntries.isEmpty else { return }
+        highlightedIndex = (highlightedIndex + delta + displayedEntries.count) % displayedEntries.count
         tableView.reloadData()
         tableView.scrollRowToVisible(highlightedIndex)
-        rebuildReasoningBar()
-        onPreferredHeightChange?(preferredHeight)
-        needsLayout = true
+        rebuildThinkingColumn()
     }
 
     func cycleReasoning(by delta: Int) {
-        guard let model = highlightedModel else { return }
-        let options = model.reasoningOptions
+        guard let entry = highlightedEntry else { return }
+        let options = entry.model.reasoningOptions
         guard options.count > 1 else { return }
-        let currentID = selectedReasoning(for: model)
+        let currentID = selectedReasoning(for: entry)
         let currentIndex = options.firstIndex(where: { $0.id == currentID }) ?? 0
         let nextIndex = (currentIndex + delta + options.count) % options.count
-        selectedReasoningByModel[model.id] = options[nextIndex].id
-        tableView.reloadData(forRowIndexes: IndexSet(integer: highlightedIndex), columnIndexes: IndexSet(integer: 0))
-        rebuildReasoningBar()
+        let key = ModelKey(providerID: entry.provider.id, modelID: entry.model.id)
+        selectedReasoningByKey[key] = options[nextIndex].id
+        rebuildThinkingColumn()
     }
 
     func commitSelection() {
-        guard let model = highlightedModel else { return }
-        onCommit?(model.id, selectedReasoning(for: model))
+        if let entry = highlightedEntry {
+            if isBusy && entry.provider.id != activeProviderID {
+                NSSound.beep()
+                return
+            }
+            onCommit?(entry.provider.id, entry.model.id, selectedReasoning(for: entry))
+            return
+        }
+        // Allow switching to an empty/unprobed non-active provider on Return when not searching.
+        if !isGlobalSearchActive, !isBusy, selectedProviderID != activeProviderID {
+            onCommit?(selectedProviderID, nil, nil)
+        }
     }
 
-    private func rebuildReasoningBar() {
-        for view in reasoningStack.arrangedSubviews {
-            reasoningStack.removeArrangedSubview(view)
+    @discardableResult
+    func commitVisibleRow(at index: Int) -> Bool {
+        guard displayedEntries.indices.contains(index) else { return false }
+        highlightedIndex = index
+        commitSelection()
+        return true
+    }
+
+    private func rebuildThinkingColumn() {
+        for view in thinkingRowViews {
             view.removeFromSuperview()
         }
-        reasoningButtons.removeAll()
+        thinkingRowViews.removeAll()
 
-        let options = currentReasoningOptions
-        let hasReasoning = !options.isEmpty
-        reasoningDivider.isHidden = !hasReasoning
-        reasoningTitleLabel.isHidden = !hasReasoning
-        reasoningHintLabel.isHidden = !hasReasoning
-        reasoningStack.isHidden = !hasReasoning
-
-        guard hasReasoning, let model = highlightedModel else { return }
-        let chosenID = selectedReasoning(for: model)
-
-        for (idx, option) in options.enumerated() {
-            let button = NSButton(title: option.label, target: self, action: #selector(reasoningButtonTapped(_:)))
-            button.isBordered = false
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 6
-            button.font = NSFont.systemFont(ofSize: 11.5, weight: option.id == chosenID ? .semibold : .regular)
-            button.tag = idx
-            let isSelected = option.id == chosenID
-            button.contentTintColor = isSelected ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                button.layer?.backgroundColor = (isSelected
-                    ? AppAppearanceSettings.accentColor.withAlphaComponent(0.32)
-                    : NSColor.white.withAlphaComponent(0.06)).cgColor
-                button.layer?.borderWidth = 1
-                button.layer?.borderColor = (isSelected
-                    ? AppAppearanceSettings.accentColor.withAlphaComponent(0.65)
-                    : NSColor.white.withAlphaComponent(0.08)).cgColor
-            }
-            reasoningStack.addArrangedSubview(button)
-            reasoningButtons.append(button)
+        guard let entry = highlightedEntry else {
+            rightModelLabel.stringValue = ""
+            thinkingEmptyLabel.stringValue = "—"
+            thinkingEmptyLabel.isHidden = false
+            needsLayout = true
+            return
         }
+
+        rightModelLabel.stringValue = Self.shortModelLabel(for: entry.model.displayName)
+        let options = entry.model.reasoningOptions
+        if options.isEmpty {
+            thinkingEmptyLabel.stringValue = "Default"
+            thinkingEmptyLabel.isHidden = false
+            needsLayout = true
+            return
+        }
+
+        thinkingEmptyLabel.isHidden = true
+        let chosenID = selectedReasoning(for: entry)
+        for option in options {
+            let row = AgentThinkingLevelRowView(
+                label: option.label,
+                isSelected: option.id == chosenID
+            )
+            row.onClick = { [weak self] in
+                guard let self, let current = self.highlightedEntry else { return }
+                if self.isBusy && current.provider.id != self.activeProviderID {
+                    NSSound.beep()
+                    return
+                }
+                let key = ModelKey(providerID: current.provider.id, modelID: current.model.id)
+                self.selectedReasoningByKey[key] = option.id
+                self.onCommit?(current.provider.id, current.model.id, option.id)
+            }
+            rightContentView.addSubview(row)
+            thinkingRowViews.append(row)
+        }
+        needsLayout = true
     }
 
-    @objc private func reasoningButtonTapped(_ sender: NSButton) {
-        guard let model = highlightedModel, model.reasoningOptions.indices.contains(sender.tag) else { return }
-        let option = model.reasoningOptions[sender.tag]
-        selectedReasoningByModel[model.id] = option.id
-        onCommit?(model.id, option.id)
+    static func shortModelLabel(for displayName: String) -> String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["Gemini ", "Claude ", "OpenAI "] {
+            if trimmed.hasPrefix(prefix) {
+                let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { return rest }
+            }
+        }
+        return trimmed
     }
 
     @objc private func tableClicked() {
         let clicked = tableView.clickedRow
-        guard filteredModels.indices.contains(clicked) else { return }
+        guard displayedEntries.indices.contains(clicked) else { return }
         highlightedIndex = clicked
         commitSelection()
     }
 
+    // MARK: - Hover Tracking for Model List
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tableTrackingArea { removeTrackingArea(tableTrackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tableTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !scrollView.isHidden else { return }
+        let pointInScroll = scrollView.convert(event.locationInWindow, from: nil)
+        guard scrollView.bounds.contains(pointInScroll) else { return }
+        let pointInTable = tableView.convert(event.locationInWindow, from: nil)
+        let row = tableView.row(at: pointInTable)
+        guard displayedEntries.indices.contains(row), row != lastHoveredTableRow else { return }
+        lastHoveredTableRow = row
+        if row != highlightedIndex {
+            highlightedIndex = row
+            tableView.reloadData()
+            rebuildThinkingColumn()
+        }
+    }
+
+    // MARK: - Layout & Appearance
+
     override func layout() {
         super.layout()
-        let pad: CGFloat = 12
-        let contentW = max(80, bounds.width - pad * 2)
+        let w = bounds.width
+        let h = bounds.height
+        let headerH = Self.headerHeight
+        let rightW = Self.rightColumnWidth
+        let showRail = !isGlobalSearchActive
+        let railW: CGFloat = showRail ? Self.railWidth : 0
 
-        headerLabel.frame = NSRect(x: pad, y: 10, width: contentW, height: 16)
-        searchContainer.frame = NSRect(x: pad, y: 32, width: contentW, height: 30)
-        searchIcon.frame = NSRect(x: 8, y: 8, width: 14, height: 14)
-        searchField.frame = NSRect(x: 28, y: 6, width: max(40, contentW - 36), height: 18)
-
-        let reasoningSectionH: CGFloat = reasoningStack.isHidden ? 0 : 62
-        let listY: CGFloat = 70
-        let listH = max(36, bounds.height - listY - reasoningSectionH - 8)
-        scrollView.frame = NSRect(x: pad, y: listY, width: contentW, height: listH)
-        tableView.tableColumns.first?.width = scrollView.contentSize.width
-        emptyLabel.frame = NSRect(x: pad, y: listY + 10, width: contentW, height: 20)
-
-        if !reasoningStack.isHidden {
-            let sectionY = scrollView.frame.maxY + 4
-            reasoningDivider.frame = NSRect(x: pad, y: sectionY, width: contentW, height: 1)
-            reasoningTitleLabel.frame = NSRect(x: pad, y: sectionY + 8, width: 100, height: 15)
-            reasoningHintLabel.frame = NSRect(x: bounds.width - pad - 100, y: sectionY + 8, width: 100, height: 15)
-            reasoningStack.frame = NSRect(x: pad, y: sectionY + 28, width: contentW, height: 26)
+        if showRail {
+            railScrollView.frame = NSRect(x: 0, y: 0, width: railW, height: h)
+            let buttonH: CGFloat = 44
+            var y: CGFloat = 8
+            for button in railButtons {
+                button.frame = NSRect(x: 0, y: y, width: railW, height: buttonH)
+                y += buttonH + 2
+            }
+            railContentView.frame = NSRect(x: 0, y: 0, width: railW, height: max(h, y + 8))
+            railDivider.frame = NSRect(x: railW, y: 0, width: 1, height: h)
+        } else {
+            railScrollView.frame = .zero
+            railDivider.frame = .zero
         }
+
+        let middleX = showRail ? railW + 1 : 0
+        let rightX = max(middleX + 120, w - rightW)
+        let middleW = max(120, rightX - middleX - 1)
+
+        // Search header
+        let searchPad: CGFloat = 14
+        searchIcon.frame = NSRect(x: middleX + searchPad, y: floor((headerH - 15) / 2), width: 15, height: 15)
+        let fieldX = searchIcon.frame.maxX + 8
+        searchField.frame = NSRect(
+            x: fieldX,
+            y: floor((headerH - 20) / 2),
+            width: max(40, middleX + middleW - fieldX - searchPad),
+            height: 20
+        )
+        searchUnderline.frame = NSRect(x: middleX + 12, y: headerH - 1.5, width: max(20, middleW - 24), height: 1.5)
+
+        // Middle content area
+        let listY = headerH + 6
+        let listH = max(40, h - listY - 8)
+        scrollView.frame = NSRect(x: middleX + 6, y: listY, width: max(40, middleW - 12), height: listH)
+        tableView.tableColumns.first?.width = scrollView.contentSize.width
+
+        // Status overlay
+        statusContainer.frame = NSRect(x: middleX + 14, y: listY, width: max(80, middleW - 28), height: listH)
+        let statusW = statusContainer.bounds.width
+        let centerY = floor(statusContainer.bounds.height * 0.40)
+        if !loadingIndicator.isHidden {
+            loadingIndicator.frame = NSRect(x: floor((statusW - 16) / 2), y: centerY - 24, width: 16, height: 16)
+        }
+        statusLabel.frame = NSRect(x: 8, y: centerY, width: max(40, statusW - 16), height: 40)
+
+        var visibleActions: [AgentPickerActionButton] = []
+        if !retryButton.isHidden { visibleActions.append(retryButton) }
+        if !switchFallbackButton.isHidden { visibleActions.append(switchFallbackButton) }
+        if !visibleActions.isEmpty {
+            let buttonH: CGFloat = 28
+            let spacing: CGFloat = 8
+            let widths = visibleActions.map { $0.fittingWidth() }
+            let totalW = widths.reduce(0, +) + CGFloat(max(0, visibleActions.count - 1)) * spacing
+            var bx = floor((statusW - totalW) / 2)
+            let by = statusLabel.frame.maxY + 8
+            for (idx, button) in visibleActions.enumerated() {
+                button.frame = NSRect(x: bx, y: by, width: widths[idx], height: buttonH)
+                bx += widths[idx] + spacing
+            }
+        }
+
+        // Right Thinking Level column
+        rightDivider.frame = NSRect(x: rightX - 1, y: 0, width: 1, height: h)
+        let rightPad: CGFloat = 14
+        let rightInnerW = max(40, w - rightX - rightPad * 2)
+        let titleW: CGFloat = 94
+        rightHeaderLabel.frame = NSRect(x: rightX + rightPad, y: floor((headerH - 18) / 2), width: titleW, height: 18)
+        rightModelLabel.frame = NSRect(
+            x: rightHeaderLabel.frame.maxX + 4,
+            y: floor((headerH - 17) / 2),
+            width: max(20, rightInnerW - titleW - 4),
+            height: 17
+        )
+        rightHeaderDivider.frame = NSRect(x: rightX, y: headerH - 1, width: w - rightX, height: 1)
+
+        rightScrollView.frame = NSRect(x: rightX, y: headerH + 8, width: w - rightX, height: max(40, h - headerH - 14))
+        var ry: CGFloat = 0
+        let rowPadX: CGFloat = 8
+        let rowW = max(40, rightScrollView.bounds.width - rowPadX * 2)
+        if !thinkingEmptyLabel.isHidden {
+            thinkingEmptyLabel.frame = NSRect(x: rightPad, y: 8, width: max(40, rightScrollView.bounds.width - rightPad * 2), height: 20)
+            ry = 36
+        } else {
+            for row in thinkingRowViews {
+                row.frame = NSRect(x: rowPadX, y: ry, width: rowW, height: 36)
+                ry += 38
+            }
+        }
+        rightContentView.frame = NSRect(x: 0, y: 0, width: rightScrollView.bounds.width, height: max(rightScrollView.bounds.height, ry + 8))
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateAppearance()
-        rebuildReasoningBar()
     }
 
     private func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            searchContainer.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-            searchContainer.layer?.borderWidth = 1
-            searchContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-            reasoningDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
+            let dividerColor = NSColor.white.withAlphaComponent(0.09).cgColor
+            railDivider.layer?.backgroundColor = dividerColor
+            rightDivider.layer?.backgroundColor = dividerColor
+            rightHeaderDivider.layer?.backgroundColor = dividerColor
+            searchUnderline.layer?.backgroundColor = AppAppearanceSettings.accentColor.withAlphaComponent(0.85).cgColor
         }
+        for button in railButtons {
+            button.updateAppearance()
+        }
+        for row in thinkingRowViews {
+            row.updateAppearance()
+        }
+        retryButton.updateAppearance()
+        switchFallbackButton.updateAppearance()
     }
 
-    // MARK: - NSTextFieldDelegate (Keyboard-Driven Navigation)
+    // MARK: - NSTextFieldDelegate & Keyboard Navigation
 
     func controlTextDidChange(_ obj: Notification) {
         applySearchFilter(searchField.stringValue)
@@ -398,12 +900,12 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
             cycleReasoning(by: -1)
             return true
         }
-        if commandSelector == #selector(NSResponder.moveLeft(_:)), searchField.stringValue.isEmpty {
-            cycleReasoning(by: -1)
+        if commandSelector == #selector(NSResponder.moveLeft(_:)), !isGlobalSearchActive {
+            cycleProvider(by: -1)
             return true
         }
-        if commandSelector == #selector(NSResponder.moveRight(_:)), searchField.stringValue.isEmpty {
-            cycleReasoning(by: 1)
+        if commandSelector == #selector(NSResponder.moveRight(_:)), !isGlobalSearchActive {
+            cycleProvider(by: 1)
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
@@ -418,7 +920,9 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
     }
 
     func handleKeyDown(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         if event.keyCode == 53 { // Escape
@@ -429,136 +933,554 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
             commitSelection()
             return true
         }
-        if event.keyCode == 126 || (mods == .control && ch == "p") { // Up / Ctrl-P
+        if (event.keyCode == 126 && mods.isEmpty) || (mods == .control && ch == "p") { // Up / Ctrl-P
             moveHighlight(by: -1)
             return true
         }
-        if event.keyCode == 125 || (mods == .control && ch == "n") { // Down / Ctrl-N
+        if (event.keyCode == 125 && mods.isEmpty) || (mods == .control && ch == "n") { // Down / Ctrl-N
             moveHighlight(by: 1)
             return true
         }
-        if event.keyCode == 48 { // Tab / Shift-Tab
+        if event.keyCode == 48 { // Tab / Shift-Tab -> Thinking Level
             cycleReasoning(by: mods.contains(.shift) ? -1 : 1)
             return true
         }
-        if event.keyCode == 123, mods.isEmpty, searchField.stringValue.isEmpty { // Left
-            cycleReasoning(by: -1)
+        // ⌘1 - ⌘9 -> Quick commit visible row 1..9
+        if mods == .command, let digit = Int(ch), (1...9).contains(digit) {
+            return commitVisibleRow(at: digit - 1)
+        }
+        // ⌘[ / ⌘] or ⌃← / ⌃→ -> Switch Agent
+        if (mods == .command && ch == "[") || (mods == .control && event.keyCode == 123) {
+            cycleProvider(by: -1)
             return true
         }
-        if event.keyCode == 124, mods.isEmpty, searchField.stringValue.isEmpty { // Right
-            cycleReasoning(by: 1)
+        if (mods == .command && ch == "]") || (mods == .control && event.keyCode == 124) {
+            cycleProvider(by: 1)
+            return true
+        }
+        // ← / → when search is empty -> Switch Agent
+        if event.keyCode == 123, mods.isEmpty, !isGlobalSearchActive {
+            cycleProvider(by: -1)
+            return true
+        }
+        if event.keyCode == 124, mods.isEmpty, !isGlobalSearchActive {
+            cycleProvider(by: 1)
             return true
         }
         return false
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        if mods == .control, ch == "p" {
-            moveHighlight(by: -1)
-            return true
-        }
-        if mods == .control, ch == "n" {
-            moveHighlight(by: 1)
-            return true
-        }
+        if handleKeyDown(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 
     // MARK: - NSTableViewDataSource & Delegate
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        filteredModels.count
+        displayedEntries.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard filteredModels.indices.contains(row) else { return nil }
-        let model = filteredModels[row]
+        guard displayedEntries.indices.contains(row) else { return nil }
+        let entry = displayedEntries[row]
         let cell = (tableView.makeView(withIdentifier: AgentModelPickerRowCell.reuseID, owner: self) as? AgentModelPickerRowCell)
             ?? AgentModelPickerRowCell()
         cell.identifier = AgentModelPickerRowCell.reuseID
-        let reasoningID = selectedReasoning(for: model)
-        let reasoningLabel = reasoningID.map { NativeAgentReasoningOption.displayLabel(for: $0) }
+        let isActive = (entry.provider.id == activeProviderID && entry.model.id == activeModelID)
         cell.configure(
-            name: model.displayName,
-            reasoningLabel: reasoningLabel,
-            detail: model.detail,
-            isActive: model.id == activeModelID,
+            provider: entry.provider,
+            model: entry.model,
+            shortcutIndex: row < 9 ? (row + 1) : nil,
+            isActive: isActive,
             isHighlighted: row == highlightedIndex
         )
         return cell
     }
 }
 
+// MARK: - Provider Icon Helper
+
+@MainActor
+private enum AgentProviderIconBadge {
+    static func iconImage(for descriptor: NativeAgentProviderDescriptor, size: CGFloat) -> NSImage {
+        if let brand = descriptor.brandIcon?.image(size: size) {
+            return brand
+        }
+        let monogram = monogramText(for: descriptor.displayName)
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: size * 0.28, yRadius: size * 0.28)
+            NSColor.white.withAlphaComponent(0.14).setFill()
+            path.fill()
+            NSColor.white.withAlphaComponent(0.24).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: max(8, floor(size * 0.44)), weight: .semibold),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.90),
+            ]
+            let attributed = NSAttributedString(string: monogram, attributes: attrs)
+            let textSize = attributed.size()
+            let pt = NSPoint(
+                x: floor((rect.width - textSize.width) / 2),
+                y: floor((rect.height - textSize.height) / 2)
+            )
+            attributed.draw(at: pt)
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+
+    private static func monogramText(for name: String) -> String {
+        let words = name.split { !$0.isLetter && !$0.isNumber }
+        if words.count >= 2 {
+            let a = words[0].prefix(1)
+            let b = words[1].prefix(1)
+            return (a + b).uppercased()
+        }
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty { return "A" }
+        return String(cleaned.prefix(2)).uppercased()
+    }
+}
+
+// MARK: - Left Rail Provider Button
+
+@MainActor
+private final class AgentProviderRailButton: NSView {
+    let descriptor: NativeAgentProviderDescriptor
+    private let hoverPill = NSView()
+    private let iconView = NSImageView()
+    private let activeIndicator = NSView()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+
+    var isSelectedProvider = false { didSet { updateAppearance() } }
+    var isDisabled = false { didSet { updateAppearance() } }
+    var onClick: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    init(descriptor: NativeAgentProviderDescriptor) {
+        self.descriptor = descriptor
+        super.init(frame: .zero)
+        wantsLayer = true
+
+        hoverPill.wantsLayer = true
+        hoverPill.layer?.cornerRadius = 8
+        addSubview(hoverPill)
+
+        iconView.unregisterDraggedTypes()
+        iconView.image = AgentProviderIconBadge.iconImage(for: descriptor, size: 22)
+        iconView.imageScaling = .scaleProportionallyDown
+        addSubview(iconView)
+
+        activeIndicator.wantsLayer = true
+        activeIndicator.layer?.cornerRadius = 1.25
+        addSubview(activeIndicator)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        let pillSize: CGFloat = 34
+        hoverPill.frame = NSRect(
+            x: floor((bounds.width - pillSize) / 2),
+            y: floor((bounds.height - pillSize) / 2),
+            width: pillSize,
+            height: pillSize
+        )
+        let iconSize: CGFloat = 22
+        iconView.frame = NSRect(
+            x: floor((bounds.width - iconSize) / 2),
+            y: floor((bounds.height - iconSize) / 2),
+            width: iconSize,
+            height: iconSize
+        )
+        let indH: CGFloat = 20
+        activeIndicator.frame = NSRect(
+            x: bounds.width - 4,
+            y: floor((bounds.height - indH) / 2),
+            width: 2.5,
+            height: indH
+        )
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        iconView.alphaValue = isDisabled ? 0.28 : (isSelectedProvider ? 1.0 : (isHovered ? 0.96 : 0.72))
+        activeIndicator.isHidden = !isSelectedProvider
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            activeIndicator.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
+            if isHovered && !isDisabled {
+                hoverPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+            } else {
+                hoverPill.layer?.backgroundColor = NSColor.clear.cgColor
+            }
+        }
+    }
+}
+
+// MARK: - Model Row Cell
+
 @MainActor
 private final class AgentModelPickerRowCell: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentModelPickerRowCell")
 
     private let bgView = FlippedContainerView()
+    private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
-    private let rightIndicator = NSTextField(labelWithString: "")
+    private let shortcutBadge = FlippedContainerView()
+    private let shortcutLabel = NSTextField(labelWithString: "")
+    private var isActiveRow = false
+    private var isHighlightedRow = false
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         bgView.wantsLayer = true
-        bgView.layer?.cornerRadius = 7
+        bgView.layer?.cornerRadius = 8
         addSubview(bgView)
+
+        iconView.unregisterDraggedTypes()
+        iconView.imageScaling = .scaleProportionallyDown
+        bgView.addSubview(iconView)
 
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
         bgView.addSubview(titleLabel)
 
-        rightIndicator.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        rightIndicator.alignment = .right
-        bgView.addSubview(rightIndicator)
+        shortcutBadge.wantsLayer = true
+        shortcutBadge.layer?.cornerRadius = 5
+        shortcutBadge.layer?.borderWidth = 1
+        bgView.addSubview(shortcutBadge)
+
+        shortcutLabel.alignment = .center
+        shortcutLabel.lineBreakMode = .byClipping
+        shortcutBadge.addSubview(shortcutLabel)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     func configure(
-        name: String,
-        reasoningLabel: String?,
-        detail: String?,
+        provider: NativeAgentProviderDescriptor,
+        model: NativeAgentModelInfo,
+        shortcutIndex: Int?,
         isActive: Bool,
         isHighlighted: Bool
     ) {
-        let attributed = NSMutableAttributedString(string: name, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: isActive ? .semibold : .medium),
+        isActiveRow = isActive
+        isHighlightedRow = isHighlighted
+        iconView.image = AgentProviderIconBadge.iconImage(for: provider, size: 18)
+
+        let typography = NativeAgentFontSettings.currentTypography()
+        let attributed = NSMutableAttributedString(string: model.displayName, attributes: [
+            .font: typography.bodyFont(ofSize: 13.5, weight: isActive ? .semibold : .medium),
             .foregroundColor: ListPaneStyle.primaryTextColor,
         ])
-        if let reasoningLabel, !reasoningLabel.isEmpty {
-            attributed.append(NSAttributedString(string: "  \(reasoningLabel)", attributes: [
-                .font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
-                .foregroundColor: ListPaneStyle.secondaryTextColor,
-            ]))
-        }
-        if let detail, !detail.isEmpty, detail.count <= 24 {
+        if let detail = model.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
             attributed.append(NSAttributedString(string: "  \(detail)", attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                .font: typography.bodyFont(ofSize: 12, weight: .regular),
                 .foregroundColor: ListPaneStyle.tertiaryTextColor,
             ]))
         }
-        titleLabel.attributedStringValue = attributed
-        rightIndicator.stringValue = isActive ? "✓" : ""
-        rightIndicator.textColor = ListPaneStyle.primaryTextColor
-
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            bgView.layer?.backgroundColor = (isHighlighted
-                ? NSColor.white.withAlphaComponent(0.11)
-                : NSColor.clear).cgColor
+        if isActive {
+            attributed.append(NSAttributedString(string: "  ✓", attributes: [
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+                .foregroundColor: ListPaneStyle.secondaryTextColor,
+            ]))
         }
+        titleLabel.attributedStringValue = attributed
+
+        if let shortcutIndex {
+            shortcutBadge.isHidden = false
+            shortcutLabel.stringValue = "⌘\(shortcutIndex)"
+            shortcutLabel.font = typography.codeFont(ofSize: 11, weight: .medium)
+            shortcutLabel.textColor = ListPaneStyle.tertiaryTextColor
+        } else {
+            shortcutBadge.isHidden = true
+            shortcutLabel.stringValue = ""
+        }
+
+        updateAppearance()
         needsLayout = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isHighlightedRow {
+                bgView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.11).cgColor
+            } else if isActiveRow {
+                bgView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+            } else {
+                bgView.layer?.backgroundColor = NSColor.clear.cgColor
+            }
+            shortcutBadge.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+            shortcutBadge.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        }
     }
 
     override func layout() {
         super.layout()
-        bgView.frame = NSRect(x: 0, y: 2, width: bounds.width, height: max(24, bounds.height - 4))
-        rightIndicator.frame = NSRect(x: bgView.bounds.width - 24, y: 6, width: 16, height: 18)
-        titleLabel.frame = NSRect(x: 10, y: 6, width: max(20, bgView.bounds.width - 38), height: 18)
+        bgView.frame = NSRect(x: 2, y: 2, width: max(20, bounds.width - 4), height: max(26, bounds.height - 4))
+        let h = bgView.bounds.height
+        let iconSize: CGFloat = 18
+        iconView.frame = NSRect(x: 10, y: floor((h - iconSize) / 2), width: iconSize, height: iconSize)
+
+        let badgeW: CGFloat = 28
+        let badgeH: CGFloat = 20
+        let rightLimit: CGFloat
+        if !shortcutBadge.isHidden {
+            shortcutBadge.frame = NSRect(
+                x: bgView.bounds.width - badgeW - 8,
+                y: floor((h - badgeH) / 2),
+                width: badgeW,
+                height: badgeH
+            )
+            shortcutLabel.frame = NSRect(x: 0, y: floor((badgeH - 14) / 2), width: badgeW, height: 14)
+            rightLimit = shortcutBadge.frame.minX - 8
+        } else {
+            shortcutBadge.frame = .zero
+            rightLimit = bgView.bounds.width - 10
+        }
+
+        let textX = iconView.frame.maxX + 9
+        let labelH: CGFloat = 19
+        titleLabel.frame = NSRect(
+            x: textX,
+            y: floor((h - labelH) / 2),
+            width: max(20, rightLimit - textX),
+            height: labelH
+        )
+    }
+}
+
+// MARK: - Right Column Thinking Level Row
+
+@MainActor
+private final class AgentThinkingLevelRowView: NSView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let checkLabel = NSTextField(labelWithString: "")
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private let isSelectedLevel: Bool
+
+    var onClick: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    init(label: String, isSelected: Bool) {
+        self.isSelectedLevel = isSelected
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+
+        let typography = NativeAgentFontSettings.currentTypography()
+        titleLabel.stringValue = label
+        titleLabel.font = typography.bodyFont(ofSize: 13.5, weight: isSelected ? .medium : .regular)
+        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(titleLabel)
+
+        checkLabel.stringValue = isSelected ? "✓" : ""
+        checkLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        checkLabel.textColor = ListPaneStyle.primaryTextColor
+        checkLabel.alignment = .right
+        addSubview(checkLabel)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        checkLabel.frame = NSRect(x: bounds.width - 26, y: floor((h - 18) / 2), width: 18, height: 18)
+        titleLabel.frame = NSRect(x: 10, y: floor((h - 19) / 2), width: max(20, checkLabel.frame.minX - 14), height: 19)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isHovered {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
+            } else if isSelectedLevel {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
+        }
+    }
+}
+
+// MARK: - Action Button for Empty/Error State
+
+@MainActor
+private final class AgentPickerActionButton: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    var isPrimary = false { didSet { updateAppearance() } }
+    var titleText: String {
+        get { label.stringValue }
+        set {
+            label.stringValue = newValue
+            needsLayout = true
+        }
+    }
+    var onPress: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    init(title: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+
+        let typography = NativeAgentFontSettings.currentTypography()
+        label.stringValue = title
+        label.font = typography.bodyFont(ofSize: 12, weight: .medium)
+        label.textColor = ListPaneStyle.primaryTextColor
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func fittingWidth() -> CGFloat {
+        max(68, ceil(label.attributedStringValue.size().width) + 24)
+    }
+
+    override func layout() {
+        super.layout()
+        label.frame = NSRect(x: 8, y: floor((bounds.height - 16) / 2), width: max(20, bounds.width - 16), height: 16)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isPrimary {
+                layer?.backgroundColor = AppAppearanceSettings.accentColor.withAlphaComponent(isHovered ? 0.36 : 0.24).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = AppAppearanceSettings.accentColor.withAlphaComponent(0.65).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(isHovered ? 0.12 : 0.06).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            }
+        }
     }
 }
 
@@ -640,11 +1562,12 @@ private final class AgentPermissionPickerView: NSView {
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: 288, height: max(88, 34 + CGFloat(resolvedModes.count) * 44 + 10))))
         wantsLayer = true
 
-        titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let typography = NativeAgentFontSettings.currentTypography()
+        titleLabel.font = typography.bodyFont(ofSize: 12, weight: .semibold)
         titleLabel.textColor = ListPaneStyle.secondaryTextColor
         addSubview(titleLabel)
 
-        hintLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        hintLabel.font = typography.codeFont(ofSize: 10.5, weight: .regular)
         hintLabel.textColor = ListPaneStyle.tertiaryTextColor
         hintLabel.alignment = .right
         addSubview(hintLabel)
@@ -732,18 +1655,19 @@ private final class AgentPermissionRowView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 7
 
+        let typography = NativeAgentFontSettings.currentTypography()
         titleLabel.stringValue = mode.displayName
-        titleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.font = typography.bodyFont(ofSize: 12.5, weight: .semibold)
         titleLabel.textColor = ListPaneStyle.primaryTextColor
         addSubview(titleLabel)
 
         subtitleLabel.stringValue = Self.subtitle(for: mode)
-        subtitleLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        subtitleLabel.font = typography.bodyFont(ofSize: 11, weight: .regular)
         subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
         addSubview(subtitleLabel)
 
         checkLabel.stringValue = isActive ? "✓" : ""
-        checkLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        checkLabel.font = typography.bodyFont(ofSize: 12, weight: .semibold)
         checkLabel.textColor = ListPaneStyle.primaryTextColor
         checkLabel.alignment = .right
         addSubview(checkLabel)

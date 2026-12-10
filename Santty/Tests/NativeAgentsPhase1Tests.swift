@@ -2,6 +2,15 @@ import Foundation
 import XCTest
 @testable import Santty
 
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func withLock<R>(_ body: (inout Value) -> R) -> R {
+        lock.withLock { body(&value) }
+    }
+}
+
 /// Deterministic in-memory transport for unit testing `JSONRPCClient` and `ACPAdapter`.
 private final class InMemoryLineTransport: AgentLineTransport, @unchecked Sendable {
     let incomingLines: AsyncStream<Data>
@@ -850,6 +859,205 @@ final class NativeAgentsPhase1Tests: XCTestCase {
         await adapter.stop()
     }
 
+    func testACPSetPermissionModeToAutoWhileConnectingSyncsAfterHandshake() async throws {
+        let transport = InMemoryLineTransport()
+        let adapter = ACPAdapter(providerID: .antigravity) { _ in transport }
+
+        let sessionNewReceived = expectation(description: "session/new received")
+        let setAutoCalled = expectation(description: "session/set_config_option auto called after handshake")
+        let pendingSessionNewID = LockedBox<Int?>(nil)
+
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let method = obj["method"] as? String,
+                  let id = obj["id"] as? Int
+            else { return }
+            let params = obj["params"] as? [String: Any]
+            switch method {
+            case "initialize":
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["protocolVersion": 1, "agentCapabilities": [:]],
+                ])
+            case "session/new":
+                pendingSessionNewID.withLock { $0 = id }
+                sessionNewReceived.fulfill()
+            case "session/set_config_option":
+                if (params?["configId"] as? String) == "mode",
+                   (params?["value"] as? String) == "auto"
+                {
+                    setAutoCalled.fulfill()
+                }
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": [
+                        "configOptions": [
+                            [
+                                "id": "mode",
+                                "category": "mode",
+                                "type": "select",
+                                "currentValue": params?["value"] as? String ?? "auto",
+                                "options": [
+                                    ["value": "default", "name": "Default"],
+                                    ["value": "accept-edits", "name": "Accept edits"],
+                                    ["value": "auto", "name": "Auto"],
+                                ],
+                            ],
+                        ],
+                    ],
+                ])
+            default:
+                break
+            }
+        }
+
+        let startTask = Task {
+            try await adapter.startSession(.init(workingDirectory: "/tmp", permissionMode: .ask))
+        }
+
+        await fulfillment(of: [sessionNewReceived], timeout: 3.0)
+
+        // User switches to Auto before `session/new` has responded (modeState is still `.empty`).
+        try await adapter.setPermissionMode(.auto)
+
+        let sessionNewID = try XCTUnwrap(pendingSessionNewID.withLock { $0 })
+        try transport.pushIncoming([
+            "jsonrpc": "2.0",
+            "id": sessionNewID,
+            "result": [
+                "sessionId": "sess-connecting-race",
+                "configOptions": [
+                    [
+                        "id": "mode",
+                        "category": "mode",
+                        "type": "select",
+                        "currentValue": "default",
+                        "options": [
+                            ["value": "default", "name": "Default"],
+                            ["value": "accept-edits", "name": "Accept edits"],
+                            ["value": "auto", "name": "Auto"],
+                        ],
+                    ],
+                ],
+            ],
+        ])
+
+        let startResult = try await startTask.value
+        XCTAssertEqual(startResult.capabilities.supportedPermissionModes, [.ask, .autoEdit, .auto, .fullAccess])
+        await fulfillment(of: [setAutoCalled], timeout: 3.0)
+        await adapter.stop()
+    }
+
+    func testACPConcurrentSetPermissionModeConvergesToLatestMode() async throws {
+        let transport = InMemoryLineTransport()
+        let adapter = ACPAdapter(providerID: .antigravity) { _ in transport }
+
+        let firstSyncSent = expectation(description: "first sync (auto) sent")
+        let secondSyncSent = expectation(description: "second sync (accept-edits) sent")
+        let pendingAutoSyncID = LockedBox<Int?>(nil)
+
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let method = obj["method"] as? String,
+                  let id = obj["id"] as? Int
+            else { return }
+            let params = obj["params"] as? [String: Any]
+            switch method {
+            case "initialize":
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["protocolVersion": 1, "agentCapabilities": [:]],
+                ])
+            case "session/new":
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": [
+                        "sessionId": "sess-converge",
+                        "configOptions": [
+                            [
+                                "id": "mode",
+                                "category": "mode",
+                                "type": "select",
+                                "currentValue": "default",
+                                "options": [
+                                    ["value": "default", "name": "Default"],
+                                    ["value": "accept-edits", "name": "Accept edits"],
+                                    ["value": "auto", "name": "Auto"],
+                                ],
+                            ],
+                        ],
+                    ],
+                ])
+            case "session/set_config_option":
+                let val = params?["value"] as? String ?? ""
+                if val == "auto" {
+                    pendingAutoSyncID.withLock { $0 = id }
+                    firstSyncSent.fulfill()
+                } else if val == "accept-edits" {
+                    secondSyncSent.fulfill()
+                    try? transport?.pushIncoming([
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": [
+                            "configOptions": [
+                                [
+                                    "id": "mode",
+                                    "category": "mode",
+                                    "type": "select",
+                                    "currentValue": "accept-edits",
+                                    "options": [
+                                        ["value": "default", "name": "Default"],
+                                        ["value": "accept-edits", "name": "Accept edits"],
+                                        ["value": "auto", "name": "Auto"],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ])
+                }
+            default:
+                break
+            }
+        }
+
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp", permissionMode: .ask))
+
+        let firstTask = Task { try await adapter.setPermissionMode(.auto) }
+        await fulfillment(of: [firstSyncSent], timeout: 3.0)
+
+        // Second mode change arrives while the first `session/set_config_option` is still in flight.
+        try await adapter.setPermissionMode(.autoEdit)
+
+        let autoID = try XCTUnwrap(pendingAutoSyncID.withLock { $0 })
+        try transport.pushIncoming([
+            "jsonrpc": "2.0",
+            "id": autoID,
+            "result": [
+                "configOptions": [
+                    [
+                        "id": "mode",
+                        "category": "mode",
+                        "type": "select",
+                        "currentValue": "auto",
+                        "options": [
+                            ["value": "default", "name": "Default"],
+                            ["value": "accept-edits", "name": "Accept edits"],
+                            ["value": "auto", "name": "Auto"],
+                        ],
+                    ],
+                ],
+            ],
+        ])
+
+        await fulfillment(of: [secondSyncSent], timeout: 3.0)
+        try await firstTask.value
+        await adapter.stop()
+    }
+
     @MainActor
     func testAutoApprovedEventNeverEntersWaitingApprovalAndDuplicateIDResolvesLatestTurn() {
         let state = AgentThreadState(providerID: .antigravity, workingDirectory: "/tmp", permissionMode: .fullAccess)
@@ -935,15 +1143,6 @@ final class NativeAgentsPhase1Tests: XCTestCase {
     }
 
     func testACPAdapterInjectsSessionPrefixOptionAndAutoApprovesMatchingCommands() async throws {
-        final class LockedBox<Value>: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: Value
-            init(_ value: Value) { self.value = value }
-            func withLock<R>(_ body: (inout Value) -> R) -> R {
-                lock.withLock { body(&value) }
-            }
-        }
-
         let transport = InMemoryLineTransport()
         let adapter = ACPAdapter(providerID: .antigravity) { _ in transport }
 
