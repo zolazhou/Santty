@@ -1,21 +1,6 @@
 import Foundation
 import os
 
-struct AgentDiffStats: Sendable, Equatable, Hashable {
-    let added: Int
-    let removed: Int
-
-    static let zero = AgentDiffStats(added: 0, removed: 0)
-
-    var isEmpty: Bool {
-        added == 0 && removed == 0
-    }
-
-    static func + (lhs: AgentDiffStats, rhs: AgentDiffStats) -> AgentDiffStats {
-        AgentDiffStats(added: lhs.added + rhs.added, removed: lhs.removed + rhs.removed)
-    }
-}
-
 enum AgentDiffLineKind: Sendable, Equatable, Hashable {
     case context
     case added

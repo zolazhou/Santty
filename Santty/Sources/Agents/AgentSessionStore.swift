@@ -14,6 +14,7 @@ struct AgentTerminalContext: Equatable {
 enum AgentSessionTarget: Hashable, Sendable {
     case herdr(HerdrTerminalBinding)
     case nativePane(PaneID)
+    case daemonThread(UUID)
 
     var herdrBinding: HerdrTerminalBinding? {
         if case let .herdr(binding) = self { return binding }
@@ -24,6 +25,22 @@ enum AgentSessionTarget: Hashable, Sendable {
         if case let .nativePane(paneID) = self { return paneID }
         return nil
     }
+
+    var daemonThreadID: UUID? {
+        if case let .daemonThread(threadID) = self { return threadID }
+        return nil
+    }
+}
+
+struct DaemonAgentSessionUpdate: Equatable, Sendable {
+    let threadID: UUID
+    let agent: AgentKind
+    let title: String
+    let workingDirectory: String
+    let state: AgentSessionDisplayState
+    let message: String?
+    let updatedAt: Date
+    let notableEvent: NativeAgentNotableEvent?
 }
 
 struct NativeAgentNotableEvent: Equatable, Sendable {
@@ -60,6 +77,7 @@ struct AgentSessionSnapshot: Equatable, Identifiable {
 
     var herdrBinding: HerdrTerminalBinding? { target.herdrBinding }
     var nativePaneID: PaneID? { target.nativePaneID }
+    var daemonThreadID: UUID? { target.daemonThreadID }
 }
 
 struct AgentMessage: Equatable, Identifiable {
@@ -77,6 +95,7 @@ struct AgentMessage: Equatable, Identifiable {
 
     var herdrBinding: HerdrTerminalBinding? { target.herdrBinding }
     var nativePaneID: PaneID? { target.nativePaneID }
+    var daemonThreadID: UUID? { target.daemonThreadID }
 }
 
 @MainActor
@@ -105,6 +124,7 @@ final class AgentSessionStore {
 
     static func key(_ binding: HerdrTerminalBinding) -> String { binding.coreID + "/" + binding.address }
     static func nativeKey(_ paneID: PaneID) -> String { "native/" + paneID.uuidString }
+    static func daemonKey(_ threadID: UUID) -> String { "daemon/" + threadID.uuidString }
     private func key(_ binding: HerdrTerminalBinding, _ record: String) -> String {
         Self.key(binding) + "#" + record
     }
@@ -343,6 +363,105 @@ final class AgentSessionStore {
         }
         for update in updates {
             upsertNativeAgent(update, notableEvent: nil, baseline: true, now: now, publish: false)
+        }
+        evictEndedRecordsIfNeeded()
+        if publish { publishIfChanged(before, oldMessages) }
+    }
+
+    /// Reconciles active `santtyd` background sessions that do not currently have an open pane.
+    func reconcileDaemonAgents(
+        _ updates: [DaemonAgentSessionUpdate],
+        baseline: Bool = false,
+        now: Date = Date(),
+        publish: Bool = true
+    ) {
+        let before = publish ? snapshots : [], oldMessages = publish ? messages : []
+        let activeIDs = Set(updates.map(\.threadID))
+        for id in Array(records.keys) {
+            guard case let .daemonThread(threadID) = records[id]?.target, !activeIDs.contains(threadID) else { continue }
+            if records[id]?.state != .sessionEnded {
+                revision += 1
+                records[id]?.revision = revision
+                records[id]?.updated = now
+            }
+            records[id]?.state = .sessionEnded
+            records[id]?.available = false
+        }
+        for update in updates {
+            let id = Self.daemonKey(update.threadID)
+            let target = AgentSessionTarget.daemonThread(update.threadID)
+            let old = records[id]
+
+            let notableEvent = update.notableEvent
+            let shouldEmitNotable = !baseline
+                && notableEvent != nil
+                && old?.lastNotableKey != notableEvent?.deduplicationKey
+            let resolvedState: AgentSessionDisplayState = {
+                if let notableEvent, shouldEmitNotable {
+                    return notableEvent.state
+                }
+                if update.state == .idle, old?.unread == true, old?.state == .turnCompleted {
+                    return .turnCompleted
+                }
+                return update.state
+            }()
+            let stateChanged = old == nil
+                || old?.state != resolvedState
+                || old?.agent != update.agent
+                || old?.available != true
+                || shouldEmitNotable
+            if stateChanged { revision += 1 }
+
+            let trimmedMessage = update.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedMessage = trimmedMessage?.isEmpty == false ? String(trimmedMessage!.prefix(16384)) : nil
+            let effectiveUpdatedAt: Date = {
+                if shouldEmitNotable { return now }
+                if let old, !stateChanged { return old.updated }
+                if old == nil { return update.updatedAt }
+                return now
+            }()
+
+            var record = Record(
+                target: target,
+                agent: update.agent,
+                word: nil,
+                lastNotableKey: shouldEmitNotable ? notableEvent?.deduplicationKey : (old?.lastNotableKey ?? (baseline ? notableEvent?.deduplicationKey : nil)),
+                title: update.title,
+                cwd: update.workingDirectory,
+                message: normalizedMessage,
+                state: resolvedState,
+                available: true,
+                unread: old?.unread ?? false,
+                revision: stateChanged ? revision : old?.revision ?? revision,
+                updated: effectiveUpdatedAt
+            )
+
+            if shouldEmitNotable, let notableEvent {
+                let trimmedBody = notableEvent.body?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = trimmedBody?.isEmpty == false ? String(trimmedBody!.prefix(16384)) : record.message
+                let message = AgentMessage(
+                    id: UUID().uuidString,
+                    agent: record.agent,
+                    title: record.agent.displayName + " " + notableEvent.verb,
+                    body: body,
+                    context: context?(target) ?? AgentTerminalContext(paneName: update.title, location: "Background · santtyd"),
+                    timestamp: now,
+                    isUnread: true,
+                    target: target,
+                    recordID: id,
+                    revision: record.revision,
+                    state: notableEvent.state
+                )
+                record.unread = true
+                record.state = notableEvent.state
+                if let body { record.message = body }
+                records[id] = record
+                messages.append(message)
+                if messages.count > 256 { messages.removeFirst(messages.count - 256) }
+                if isTargetVisible?(target) != true { onNotification?(message) }
+            } else {
+                records[id] = record
+            }
         }
         evictEndedRecordsIfNeeded()
         if publish { publishIfChanged(before, oldMessages) }

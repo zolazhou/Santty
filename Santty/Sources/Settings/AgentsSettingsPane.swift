@@ -15,6 +15,9 @@ struct AgentsSettingsPane: View {
     @State private var customExecutable = ""
     @State private var customArgs = ""
     @State private var overrideDrafts: [String: String] = [:]
+    @State private var daemonInfo: AgentDaemonInfo?
+    @State private var daemonError: String?
+    @State private var isCheckingDaemon = false
 
     private var filteredRegistry: [ACPRegistryEntry] {
         let trimmed = registryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,6 +132,44 @@ struct AgentsSettingsPane: View {
             }
 
             Section {
+                LabeledContent("Status") {
+                    if let daemonInfo {
+                        Text(daemonInfo.isInProcess ? "In-Process Fallback" : "Running (PID \(daemonInfo.pid))")
+                            .foregroundStyle(daemonInfo.isInProcess ? Color.secondary : Color.green)
+                    } else if let daemonError {
+                        Text(daemonError)
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    } else {
+                        Text("Not connected yet")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let daemonInfo {
+                    LabeledContent("Active Sessions") {
+                        Text("\(daemonInfo.activeSessionCount) (\(daemonInfo.runningTurnCount) running)")
+                            .monospacedDigit()
+                    }
+                    LabeledContent("Protocol / Version") {
+                        Text("v\(daemonInfo.protocolVersion) · \(daemonInfo.binaryVersion)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button(isCheckingDaemon ? "Checking…" : "Check Daemon") {
+                        Task { await refreshDaemonStatus() }
+                    }
+                    .disabled(isCheckingDaemon)
+                }
+            } header: {
+                Text("Background Daemon (santtyd)")
+            } footer: {
+                Text("santtyd keeps Native Agent sessions running across window closes and Santty restarts without interfering with herdr-core terminals.")
+            }
+
+            Section {
                 ForEach(NativeAgentProviderDescriptor.builtInDefaults, id: \.id) { descriptor in
                     builtInRow(descriptor)
                 }
@@ -162,7 +203,7 @@ struct AgentsSettingsPane: View {
             } header: {
                 Text("Installed ACP Adapters")
             } footer: {
-                Text("Managed adapters are stored inside ~/Library/Application Support/Santty/agent-adapters/ and appear automatically when creating a new Agent Chat Pane.")
+                Text("Managed adapters are stored inside ~/.santty/adapters/ and appear automatically when creating a new Agent Chat Pane.")
             }
 
             Section {
@@ -355,6 +396,20 @@ struct AgentsSettingsPane: View {
         case .acp: "ACP"
         case .codexAppServer: "App Server"
         case .piRPC: "RPC"
+        }
+    }
+
+    private func refreshDaemonStatus() async {
+        guard !isCheckingDaemon else { return }
+        isCheckingDaemon = true
+        defer { isCheckingDaemon = false }
+        let registry = SanttyAgentServiceRegistry.shared
+        if let info = await registry.refreshDaemonStatus() {
+            daemonInfo = info
+            daemonError = nil
+        } else {
+            daemonInfo = nil
+            daemonError = registry.lastDaemonError ?? "Daemon unavailable"
         }
     }
 }

@@ -18,6 +18,7 @@ enum AgentSessionsPalettePage {
         workingDirectory: String,
         activeThreadID: UUID? = nil,
         threadStore: AgentThreadStore = .shared,
+        sessionService: (any AgentSessionService)? = nil,
         beforeLoad: (@MainActor () async -> Void)? = nil,
         onSelectThread: @escaping @MainActor (AgentThreadSummary) -> Void,
         onDeleteThread: (@MainActor (UUID) async -> Void)? = nil
@@ -47,17 +48,41 @@ enum AgentSessionsPalettePage {
             loadItems: { query, filterIndex in
                 await beforeLoad?()
                 let includeAll = filterIndex == 1
-                let summaries = await threadStore.listSummaries(
-                    workingDirectory: workingDirectory,
-                    includeAllDirectories: includeAll,
-                    query: query
-                )
+                let summaries: [AgentThreadSummary]
+                if let sessionService,
+                   let remote = try? await sessionService.listThreads(
+                       workingDirectory: workingDirectory,
+                       includeAllDirectories: includeAll,
+                       query: query
+                   ) {
+                    summaries = remote
+                } else {
+                    summaries = await threadStore.listSummaries(
+                        workingDirectory: workingDirectory,
+                        includeAllDirectories: includeAll,
+                        query: query
+                    )
+                }
+                let liveSessionMap: [UUID: AgentRuntimeSessionSummary]
+                if let sessionService,
+                   let live = try? await sessionService.listRuntimeSessions() {
+                    liveSessionMap = Dictionary(uniqueKeysWithValues: live.map { ($0.threadID, $0) })
+                } else {
+                    liveSessionMap = [:]
+                }
                 return summaries.map { summary in
                     let descriptor = NativeAgentSettingsStore.shared.descriptor(for: summary.activeProviderID)
                     let providerName = descriptor?.displayName ?? summary.activeProviderID.rawValue
                     let turnWord = summary.turnCount == 1 ? "turn" : "turns"
 
                     var metaParts: [String] = [providerName, "\(summary.turnCount) \(turnWord)"]
+                    if let liveSession = liveSessionMap[summary.id] {
+                        if liveSession.hasPendingApproval || liveSession.hasPendingQuestion {
+                            metaParts.insert("Waiting for user", at: 0)
+                        } else if liveSession.isBusy {
+                            metaParts.insert("Running in background", at: 0)
+                        }
+                    }
                     if includeAll {
                         let folder = URL(fileURLWithPath: summary.workingDirectory).lastPathComponent
                         if !folder.isEmpty { metaParts.append(folder) }
@@ -98,14 +123,22 @@ enum AgentSessionsPalettePage {
                 // ⌘P -> Toggle pin
                 if mods == .command, ch == "p" {
                     return {
-                        try? await threadStore.togglePin(id: threadID)
+                        if let sessionService {
+                            try? await sessionService.togglePinThread(id: threadID)
+                        } else {
+                            try? await threadStore.togglePin(id: threadID)
+                        }
                         return true
                     }
                 }
                 // ⌘⌫ -> Delete session
                 if mods == .command, event.keyCode == 51 || event.keyCode == 117 {
                     return {
-                        try? await threadStore.deleteThread(id: threadID)
+                        if let sessionService {
+                            try? await sessionService.deleteThread(id: threadID)
+                        } else {
+                            try? await threadStore.deleteThread(id: threadID)
+                        }
                         await onDeleteThread?(threadID)
                         return true
                     }
@@ -281,6 +314,59 @@ enum AgentComposerSkillsPalettePage {
             },
             loadItems: { query, _ in
                 CommandPaletteFilter.results(skillItems, query: query, kind: nil)
+            }
+        )
+    }
+}
+
+/// Builds the Composer `@` Files page for Santty's unified Command Palette,
+/// backed by `WorkspaceFileIndex` fuzzy file and directory search.
+@MainActor
+enum AgentComposerFilesPalettePage {
+    static let pageID = "agent.composer.files"
+
+    static func makePage(
+        workingDirectory: String,
+        fileIndex: WorkspaceFileIndex,
+        limit: Int = 50,
+        onInsertFileMention: @escaping @MainActor (String) -> Void
+    ) -> CommandPalettePage {
+        let folderName = URL(fileURLWithPath: workingDirectory).lastPathComponent
+        let title = folderName.isEmpty ? "Workspace Files" : "\(folderName) Files"
+
+        return CommandPalettePage(
+            id: pageID,
+            title: title,
+            searchPlaceholder: "Search files…",
+            filterControl: .none,
+            footerHints: "⏎ Insert · ↑↓ Navigate · Esc Close",
+            emptyMessage: { query, _ in
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "No files found" : "No files matching \"\(trimmed)\""
+            },
+            loadItems: { query, _ in
+                let entries = await fileIndex.searchEntries(
+                    in: workingDirectory,
+                    query: query,
+                    limit: limit,
+                    includeDirectories: true
+                )
+                return entries.map { entry in
+                    let displayName = (entry.path as NSString).lastPathComponent
+                    let parent = (entry.path as NSString).deletingLastPathComponent
+                    let insertion = entry.isDirectory ? "@\(entry.path)/ " : "@\(entry.path) "
+                    return AppCommand(
+                        id: entry.isDirectory ? "composer.folder.\(entry.path)" : "composer.file.\(entry.path)",
+                        title: entry.isDirectory ? "\(displayName)/" : displayName,
+                        shortcut: nil,
+                        isEnabled: true,
+                        kind: .command,
+                        subtitle: parent.isEmpty ? "./" : parent,
+                        symbol: entry.isDirectory ? "folder" : "doc.text",
+                        badge: entry.isDirectory ? .folder : .file,
+                        perform: { onInsertFileMention(insertion) }
+                    )
+                }
             }
         )
     }

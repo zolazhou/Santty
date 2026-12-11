@@ -109,7 +109,7 @@ Client Connections (Santty macOS / Mobile / CLI)
 
 ### 3.3 单一持久化权威（SQLite 与托管附件）
 
-为避免 Santty App 与 `santtyd` 双写 `~/Library/Application Support/Santty/AgentThreads/threads.sqlite` 及同目录下的 `attachments/` 造成锁冲突、引用计数失步或状态分叉：
+为避免 Santty App 与 `santtyd` 双写 `~/.santty/threads/threads.sqlite` 及同目录下的 `attachments/` 造成锁冲突、引用计数失步或状态分叉：
 
 - **由 `santtyd` 独占打开并读写 `threads.sqlite` 与 `AgentImageAttachmentStore` 托管目录**（继续沿用 `WAL` + `FTS5` + `0700/0600` 权限，以及删除线程时的孤儿附件引用计数清理）。
 - 在现有表结构（`threads`、`provider_bindings`、`turns`、`threads_fts`）上，通过 `PRAGMA user_version = 2` 增加：
@@ -123,7 +123,7 @@ Client Connections (Santty macOS / Mobile / CLI)
 
 ### 4.1 传输层
 
-- **Phase 1（本机）**：Unix Domain Socket，路径为 `~/Library/Application Support/Santty/santtyd/santtyd.sock`（目录 `0700`，socket `0600`），使用 NDJSON（LF 分隔 JSON-RPC 2.0）或定长 frame。
+- **Phase 1（本机）**：Unix Domain Socket，路径为 `~/.santty/run/santtyd.sock`（支持 `SANTTY_HOME` / `SANTTY_DAEMON_SOCKET` 覆盖，目录 `0700`，socket `0600`），使用 NDJSON（LF 分隔 JSON-RPC 2.0）。
 - **Phase 2（移动端 / 远端）**：在同一套 JSON-RPC 方法与事件模型上挂接 WebSocket 传输层（优先运行在 Tailscale / WireGuard / SSH 隧道之上，并强制 Bearer Token / 设备配对鉴权）。
 
 ### 4.2 核心 RPC 方法
@@ -268,7 +268,7 @@ struct AgentSession: Codable, Sendable, Equatable {
 
 ### 7.2 跨设备附件与路径隔离
 
-- **现状（已实现本地图片托管）**：当前代码已通过 `AgentImageAttachmentStore`（`Santty/Sources/NativeAgents/History/AgentImageAttachmentStore.swift`）实现图片附件的内容寻址本地托管——用户附加或内联引用的图片会被原子归档至 `~/Library/Application Support/Santty/AgentThreads/attachments/<sha256-prefix>.<ext>`（`0700/0600` 权限、单文件上限 25 MiB），并由 `AgentThreadStore` 在删除线程时基于引用计数自动清理孤儿文件。
+- **现状（已实现本地图片托管）**：当前代码已通过 `AgentImageAttachmentStore`（`Packages/SanttyAgentRuntime/Sources/SanttyAgentRuntime/History/AgentImageAttachmentStore.swift`）实现图片附件的内容寻址本地托管——用户附加或内联引用的图片会被原子归档至 `~/.santty/threads/attachments/<sha256-prefix>.<ext>`（`0700/0600` 权限、单文件上限 25 MiB），并由 `AgentThreadStore` 在删除线程时基于引用计数自动清理孤儿文件。
 - **Phase 1 迁移**：`AgentImageAttachmentStore` 随 `AgentThreadStore` 一并迁入 `santtyd` 独占管理，由 daemon 负责归档与孤儿清理。
 - **Phase 2 跨设备补齐**：
   - 目前 `turns.user_images_json` 仍保存指向 `attachments/` 的 Mac 本地绝对路径，且非图片文件附件（`nonImageAttachments`）仍直接引用原始工作区/本机路径。

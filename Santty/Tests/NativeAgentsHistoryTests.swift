@@ -1880,6 +1880,62 @@ final class NativeAgentsHistoryTests: XCTestCase {
     }
 
     @MainActor
+    func testComposerFilesPaletteListsWorkspaceFilesAndFoldersAndInsertsMention() async throws {
+        let workspaceRoot = tempDir.appendingPathComponent("FilesPaletteWorkspace", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: workspaceRoot.appendingPathComponent("Sources/UI", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try Data().write(to: workspaceRoot.appendingPathComponent("AGENTS.md"))
+        try Data().write(to: workspaceRoot.appendingPathComponent("Sources/UI/AgentComposerView.swift"))
+
+        let index = WorkspaceFileIndex()
+        defer { Task { await index.invalidate() } }
+
+        var insertedText: String?
+        let page = AgentComposerFilesPalettePage.makePage(
+            workingDirectory: workspaceRoot.path,
+            fileIndex: index,
+            onInsertFileMention: { insertedText = $0 }
+        )
+
+        XCTAssertEqual(page.id, AgentComposerFilesPalettePage.pageID)
+        XCTAssertEqual(page.title, "FilesPaletteWorkspace Files")
+        XCTAssertEqual(page.searchPlaceholder, "Search files…")
+
+        let initial = await page.loadItems("", 0)
+        XCTAssertEqual(initial.map(\.id), [
+            "composer.file.AGENTS.md",
+            "composer.file.Sources/UI/AgentComposerView.swift",
+        ])
+        let rootItem = try XCTUnwrap(initial.first)
+        XCTAssertEqual(rootItem.title, "AGENTS.md")
+        XCTAssertEqual(rootItem.subtitle, "./")
+        XCTAssertEqual(rootItem.symbol, "doc.text")
+        XCTAssertEqual(rootItem.badge, .file)
+
+        let nestedItem = try XCTUnwrap(initial.last)
+        XCTAssertEqual(nestedItem.title, "AgentComposerView.swift")
+        XCTAssertEqual(nestedItem.subtitle, "Sources/UI")
+        XCTAssertEqual(nestedItem.badge, .file)
+
+        let filteredFile = await page.loadItems("composer", 0)
+        XCTAssertEqual(filteredFile.first?.id, "composer.file.Sources/UI/AgentComposerView.swift")
+        filteredFile.first?.perform()
+        XCTAssertEqual(insertedText, "@Sources/UI/AgentComposerView.swift ")
+
+        let filteredDir = await page.loadItems("UI/", 0)
+        let folderItem = try XCTUnwrap(filteredDir.first)
+        XCTAssertEqual(folderItem.id, "composer.folder.Sources/UI")
+        XCTAssertEqual(folderItem.title, "UI/")
+        XCTAssertEqual(folderItem.subtitle, "Sources")
+        XCTAssertEqual(folderItem.symbol, "folder")
+        XCTAssertEqual(folderItem.badge, .folder)
+        folderItem.perform()
+        XCTAssertEqual(insertedText, "@Sources/UI/ ")
+    }
+
+    @MainActor
     func testAgentPaneFocusFallbackShortcutIAndReadOnlyDisplayViews() async throws {
         let workspace = WorkspaceViewController()
         let window = NSWindow(
@@ -2389,6 +2445,103 @@ final class NativeAgentsHistoryTests: XCTestCase {
         hostView.layoutSubtreeIfNeeded()
         XCTAssertFalse(composer.isShowingEmbeddedCompletion)
         XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
+
+        hostWindow.orderOut(nil)
+        try await closeController(controller)
+    }
+
+    @MainActor
+    func testTypingAtOpensEmbeddedFilesCommandPaletteAndInsertsAtCaret() async throws {
+        let workspaceRoot = tempDir.appendingPathComponent("EmbeddedFilesWorkspace", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: workspaceRoot.appendingPathComponent("Sources", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try Data().write(to: workspaceRoot.appendingPathComponent("README.md"))
+        try Data().write(to: workspaceRoot.appendingPathComponent("Sources/App.swift"))
+
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("EmbeddedFilesStore", isDirectory: true))
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: workspaceRoot.path,
+            threadStore: store,
+            adapterFactory: { _ in nil }
+        )
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 920, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let hostView = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        hostView.frame = NSRect(x: 0, y: 0, width: 920, height: 680)
+        hostWindow.contentView = hostView
+        hostWindow.makeKeyAndOrderFront(nil)
+        hostView.layoutSubtreeIfNeeded()
+
+        let composer = hostView.composerView
+        let restingBottomInset = hostView.timelineView.bottomDockInset
+
+        // Typing `@` mid-sentence opens the embedded Files Command Palette without losing surrounding text.
+        composer.textView.string = "Please review @"
+        composer.textView.setSelectedRange(NSRange(location: 15, length: 0))
+        composer.textView.didChangeText()
+        hostView.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertFalse(composer.isShowingEmbeddedCompletion)
+        XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerFilesPalettePage.pageID)
+        XCTAssertEqual(composer.textView.string, "Please review ")
+        XCTAssertEqual(hostView.timelineView.bottomDockInset, restingBottomInset)
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.displayedCommandIDs == [
+                "composer.file.README.md",
+                "composer.file.Sources/App.swift",
+            ]
+        }
+
+        // Pressing Return inserts the selected `@file ` at the original mid-sentence caret position and restores focus.
+        let returnEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 36, characters: "\r"))
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, "Please review @README.md ")
+        XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 25, length: 0))
+        XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+
+        // Triggering `@App` in the middle of existing text pre-filters the palette and preserves text before and after.
+        composer.textView.string = "Compare @App and docs"
+        composer.textView.setSelectedRange(NSRange(location: 12, length: 0))
+        composer.textView.didChangeText()
+        hostView.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerFilesPalettePage.pageID)
+        XCTAssertEqual(composer.textView.string, "Compare  and docs")
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.displayedCommandIDs == ["composer.file.Sources/App.swift"]
+        }
+
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, "Compare @Sources/App.swift  and docs")
+        XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 27, length: 0))
+
+        // Pressing Escape closes the embedded Files palette and returns focus to Composer textView.
+        composer.textView.string = "Check @"
+        composer.textView.setSelectedRange(NSRange(location: 7, length: 0))
+        composer.textView.didChangeText()
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+
+        let escEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 53, characters: "\u{1b}"))
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, "Check ")
+        XCTAssertTrue(hostWindow.firstResponder === composer.textView)
 
         hostWindow.orderOut(nil)
         try await closeController(controller)

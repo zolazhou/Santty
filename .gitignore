@@ -2,6 +2,8 @@ Derived/
 build/
 Tuist/.build/
 Tuist/.cache/
+Packages/**/.build/
+Packages/**/.swiftpm/
 *.xcodeproj
 *.xcworkspace
 Vendor/

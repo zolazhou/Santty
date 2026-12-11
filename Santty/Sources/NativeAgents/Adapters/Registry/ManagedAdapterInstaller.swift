@@ -1,6 +1,6 @@
 import Foundation
 
-/// Installs and manages ACP adapters inside Santty's isolated Application Support directory:
+/// Installs and manages ACP adapters inside Santty's isolated `~/.santty/adapters/` directory:
 /// - `binary` targets: HTTPS download -> unpack -> locate executable -> `chmod 0755` -> manifest.
 /// - `npx` targets: isolated `npm install --prefix <dir> --no-audit --no-fund <pkg>` so runtime
 ///   execution invokes `<dir>/node_modules/.bin/<bin>` offline with clean stdout.
@@ -19,11 +19,7 @@ actor ManagedAdapterInstaller {
     }
 
     static var defaultBaseDirectory: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return appSupport
-            .appendingPathComponent("Santty", isDirectory: true)
-            .appendingPathComponent("agent-adapters", isDirectory: true)
+        SanttyHomePaths.adaptersDirectory()
     }
 
     static func isValidAdapterID(_ id: String) -> Bool {
@@ -131,7 +127,7 @@ actor ManagedAdapterInstaller {
             throw AgentTransportError("Invalid ACP adapter identifier: \(entry.id)", kind: .protocolError)
         }
         let fm = FileManager.default
-        try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
         let stagingDir = baseDirectory.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
@@ -193,7 +189,7 @@ actor ManagedAdapterInstaller {
         }
 
         let fm = FileManager.default
-        try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
         let stagingDir = baseDirectory.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)

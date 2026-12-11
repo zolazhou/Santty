@@ -1,0 +1,400 @@
+import Foundation
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+/// Persistent Unix Domain Socket JSON-RPC 2.0 server hosting `AgentRuntimeManager`.
+public actor SanttyDaemonServer {
+    private static let logger = AgentRuntimeLogger(category: "SanttyDaemonServer")
+
+    public let socketPath: String
+    public let manager: AgentRuntimeManager
+
+    private let onDrainExit: (@Sendable () async -> Void)?
+    private var listeningFD: Int32 = -1
+    private var acceptQueue: DispatchQueue?
+    private var isRunning = false
+    private var clients: [UUID: ClientSession] = [:]
+
+    public init(
+        socketPath: String,
+        manager: AgentRuntimeManager,
+        onDrainExit: (@Sendable () async -> Void)? = nil
+    ) {
+        self.socketPath = socketPath
+        self.manager = manager
+        self.onDrainExit = onDrainExit
+    }
+
+    public func start() async throws {
+        guard !isRunning else { return }
+        let fd = try UnixSocketSupport.createListeningSocket(at: socketPath)
+        self.listeningFD = fd
+        self.isRunning = true
+        await manager.startMaintenanceLoops()
+
+        let queue = DispatchQueue(label: "Santty.daemon.accept", qos: .userInitiated)
+        self.acceptQueue = queue
+        queue.async { [weak self] in
+            self?.acceptLoop(fd: fd)
+        }
+        Self.logger.info("santtyd listening on \(socketPath)")
+    }
+
+    public func stop() async {
+        guard isRunning else { return }
+        isRunning = false
+        let fd = listeningFD
+        listeningFD = -1
+        if fd >= 0 {
+            _ = shutdown(fd, Int32(SHUT_RDWR))
+            _ = PlatformPOSIX.close(fd: fd)
+        }
+        unlink(socketPath)
+
+        let activeClients = Array(clients.values)
+        clients.removeAll()
+        for client in activeClients {
+            await client.close()
+        }
+        await manager.stopAllSessions()
+        Self.logger.info("santtyd stopped")
+    }
+
+    private nonisolated func acceptLoop(fd: Int32) {
+        while true {
+            let clientFD = accept(fd, nil, nil)
+            if clientFD < 0 {
+                let err = PlatformPOSIX.currentErrno()
+                if err == EINTR { continue }
+                break
+            }
+            do {
+                try UnixSocketSupport.verifySameUIDPeer(clientFD)
+            } catch {
+                _ = PlatformPOSIX.close(fd: clientFD)
+                continue
+            }
+            Task { [weak self] in
+                await self?.registerClient(fd: clientFD)
+            }
+        }
+    }
+
+    private func registerClient(fd: Int32) {
+        guard isRunning else {
+            _ = PlatformPOSIX.close(fd: fd)
+            return
+        }
+        let clientID = UUID()
+        let connection = UnixSocketLineConnection(fd: fd, labelPrefix: "Santty.daemon.client.\(clientID.uuidString.prefix(8))")
+        let session = ClientSession(
+            id: clientID,
+            connection: connection,
+            manager: manager,
+            onDrainExit: onDrainExit,
+            onClosed: { [weak self] id in
+                await self?.removeClient(id)
+            }
+        )
+        clients[clientID] = session
+        Task {
+            await session.start()
+        }
+    }
+
+    private func removeClient(_ id: UUID) {
+        clients.removeValue(forKey: id)
+    }
+}
+
+private actor ClientSession {
+    let id: UUID
+    private let connection: UnixSocketLineConnection
+    private let manager: AgentRuntimeManager
+    private let onDrainExit: (@Sendable () async -> Void)?
+    private let onClosed: @Sendable (UUID) async -> Void
+
+    private var readerTask: Task<Void, Never>?
+    private var threadSubscriptions: [UUID: (subscription: AgentSessionSubscription, task: Task<Void, Never>)] = [:]
+    private var sessionsSummaryTask: Task<Void, Never>?
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    init(
+        id: UUID,
+        connection: UnixSocketLineConnection,
+        manager: AgentRuntimeManager,
+        onDrainExit: (@Sendable () async -> Void)?,
+        onClosed: @escaping @Sendable (UUID) async -> Void
+    ) {
+        self.id = id
+        self.connection = connection
+        self.manager = manager
+        self.onDrainExit = onDrainExit
+        self.onClosed = onClosed
+    }
+
+    func start() {
+        readerTask = Task { [weak self] in
+            guard let self else { return }
+            for await line in self.connection.incomingLines {
+                if Task.isCancelled { break }
+                await self.handleIncomingLine(line)
+            }
+            await self.cleanup()
+        }
+    }
+
+    func close() async {
+        connection.close()
+        await cleanup()
+    }
+
+    private func cleanup() async {
+        readerTask?.cancel()
+        readerTask = nil
+        sessionsSummaryTask?.cancel()
+        sessionsSummaryTask = nil
+
+        let subs = Array(threadSubscriptions.values)
+        threadSubscriptions.removeAll()
+        for entry in subs {
+            entry.task.cancel()
+            await entry.subscription.unsubscribe()
+        }
+        await onClosed(id)
+    }
+
+    private func handleIncomingLine(_ line: Data) async {
+        let request: SanttyDaemonRPCRequest
+        do {
+            request = try decoder.decode(SanttyDaemonRPCRequest.self, from: line)
+        } catch {
+            return
+        }
+
+        // Dispatch each request in a child task so slow RPC calls (e.g. session.ensure)
+        // never head-of-line block other threads on the same client socket.
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let resultValue = try await self.dispatch(method: request.method, params: request.params)
+                let response = SanttyDaemonRPCResponse(id: request.id, result: resultValue, error: nil)
+                await self.sendResponse(response)
+            } catch let transportError as AgentTransportError {
+                let response = SanttyDaemonRPCResponse(
+                    id: request.id,
+                    result: nil,
+                    error: SanttyDaemonRPCError(
+                        code: -32000,
+                        message: transportError.message,
+                        kind: transportError.kind.rawValue
+                    )
+                )
+                await self.sendResponse(response)
+            } catch {
+                let response = SanttyDaemonRPCResponse(
+                    id: request.id,
+                    result: nil,
+                    error: SanttyDaemonRPCError(code: -32000, message: error.localizedDescription)
+                )
+                await self.sendResponse(response)
+            }
+        }
+    }
+
+    private func dispatch(method: String, params: AgentJSONValue?) async throws -> AgentJSONValue {
+        switch method {
+        case SanttyDaemonMethod.daemonHello:
+            return try SanttyDaemonWireCodec.encodeValue(await manager.daemonInfo())
+
+        case SanttyDaemonMethod.daemonDrain:
+            let immediate = await manager.beginDraining(onReady: onDrainExit)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonDrainResult(drainedImmediately: immediate))
+
+        case SanttyDaemonMethod.threadList:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadListParams.self, from: params)
+            let list = await manager.listThreads(
+                workingDirectory: p.workingDirectory,
+                includeAllDirectories: p.includeAllDirectories,
+                query: p.query
+            )
+            return try SanttyDaemonWireCodec.encodeValue(list)
+
+        case SanttyDaemonMethod.threadGet:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            let thread = await manager.loadThread(id: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(thread)
+
+        case SanttyDaemonMethod.threadSave:
+            let thread = try SanttyDaemonWireCodec.decodeValue(PersistedAgentThread.self, from: params)
+            try await manager.saveThread(thread)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.threadDelete:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            try await manager.deleteThread(id: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.threadTogglePin:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            try await manager.togglePinThread(id: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.attachmentArchiveImage:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonArchiveImageParams.self, from: params)
+            let archived = await manager.archiveImage(at: URL(fileURLWithPath: p.path))
+            return try SanttyDaemonWireCodec.encodeValue(DaemonArchiveImageResult(path: archived?.path))
+
+        case SanttyDaemonMethod.sessionList:
+            let list = await manager.listRuntimeSessions()
+            return try SanttyDaemonWireCodec.encodeValue(list)
+
+        case SanttyDaemonMethod.sessionsSubscribe:
+            await startSessionsSummarySubscription()
+            let list = await manager.listRuntimeSessions()
+            return try SanttyDaemonWireCodec.encodeValue(list)
+
+        case SanttyDaemonMethod.sessionsUnsubscribe:
+            sessionsSummaryTask?.cancel()
+            sessionsSummaryTask = nil
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.sessionEnsure:
+            let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionEnsureRequest.self, from: params)
+            let res = try await manager.ensureSession(req)
+            return try SanttyDaemonWireCodec.encodeValue(res)
+
+        case SanttyDaemonMethod.sessionSubscribe:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonSubscribeSessionParams.self, from: params)
+            let payload = try await subscribeToThread(threadID: p.threadID, epoch: p.epoch, afterSeq: p.afterSeq)
+            return try SanttyDaemonWireCodec.encodeValue(payload)
+
+        case SanttyDaemonMethod.sessionUnsubscribe:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            await unsubscribeFromThread(threadID: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.turnSend:
+            let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionSendTurnRequest.self, from: params)
+            try await manager.sendTurn(req)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.turnCancel:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            try await manager.cancelTurn(threadID: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.approvalRespond:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonApprovalRespondParams.self, from: params)
+            let status = try await manager.respondToApproval(
+                threadID: p.threadID,
+                requestID: p.requestID,
+                decision: p.decision
+            )
+            return try SanttyDaemonWireCodec.encodeValue(DaemonInteractionRespondResult(status: status))
+
+        case SanttyDaemonMethod.questionRespond:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonQuestionRespondParams.self, from: params)
+            let status = try await manager.respondToQuestion(
+                threadID: p.threadID,
+                requestID: p.requestID,
+                resolution: p.resolution
+            )
+            return try SanttyDaemonWireCodec.encodeValue(DaemonInteractionRespondResult(status: status))
+
+        case SanttyDaemonMethod.sessionSetModel:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonSetModelParams.self, from: params)
+            try await manager.setModel(threadID: p.threadID, modelID: p.modelID, reasoningEffort: p.reasoningEffort)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.sessionSetPermissionMode:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonSetPermissionModeParams.self, from: params)
+            try await manager.setPermissionMode(threadID: p.threadID, mode: p.mode)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.sessionSwitchProvider:
+            let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionSwitchProviderRequest.self, from: params)
+            let res = try await manager.switchProvider(req)
+            return try SanttyDaemonWireCodec.encodeValue(res)
+
+        case SanttyDaemonMethod.sessionStop:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            await manager.stopSession(threadID: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        default:
+            throw AgentTransportError("Unknown santtyd method: \(method)", kind: .unsupported)
+        }
+    }
+
+    private func subscribeToThread(
+        threadID: UUID,
+        epoch: UInt64?,
+        afterSeq: UInt64?
+    ) async throws -> AgentSessionSubscribePayload {
+        if let existing = threadSubscriptions.removeValue(forKey: threadID) {
+            existing.task.cancel()
+            await existing.subscription.unsubscribe()
+        }
+        let subscription = try await manager.subscribeSession(
+            threadID: threadID,
+            epoch: epoch,
+            afterSeq: afterSeq
+        )
+        let forwardTask = Task { [weak self] in
+            for await envelope in subscription.events {
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if let encoded = try? SanttyDaemonWireCodec.encodeValue(envelope) {
+                    await self.sendNotification(SanttyDaemonRPCNotification(
+                        method: SanttyDaemonMethod.notifySessionEvent,
+                        params: encoded
+                    ))
+                }
+            }
+        }
+        threadSubscriptions[threadID] = (subscription, forwardTask)
+        return subscription.initial
+    }
+
+    private func unsubscribeFromThread(threadID: UUID) async {
+        if let existing = threadSubscriptions.removeValue(forKey: threadID) {
+            existing.task.cancel()
+            await existing.subscription.unsubscribe()
+        }
+    }
+
+    private func startSessionsSummarySubscription() async {
+        guard sessionsSummaryTask == nil else { return }
+        let stream = await manager.subscribeRuntimeSessions()
+        sessionsSummaryTask = Task { [weak self] in
+            for await summaries in stream {
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if let encoded = try? SanttyDaemonWireCodec.encodeValue(summaries) {
+                    await self.sendNotification(SanttyDaemonRPCNotification(
+                        method: SanttyDaemonMethod.notifySessionsUpdated,
+                        params: encoded
+                    ))
+                }
+            }
+        }
+    }
+
+    private func sendResponse(_ response: SanttyDaemonRPCResponse) async {
+        guard let data = try? encoder.encode(response) else { return }
+        try? await connection.sendLine(data)
+    }
+
+    private func sendNotification(_ notification: SanttyDaemonRPCNotification) async {
+        guard let data = try? encoder.encode(notification) else { return }
+        try? await connection.sendLine(data)
+    }
+}

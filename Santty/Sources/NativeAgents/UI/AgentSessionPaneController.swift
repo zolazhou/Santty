@@ -287,21 +287,25 @@ final class AgentSessionPaneController: PaneControlling {
     let id: PaneID
     let state: AgentThreadState
     let threadStore: AgentThreadStore
+    let sessionService: any AgentSessionService
     private let settingsStore: NativeAgentSettingsStore
     private let container = AgentSessionHostView()
-    private let adapterFactory: AdapterFactory
+    private let customAdapterFactory: AdapterFactory?
     private let fontSettingsDefaults: UserDefaults
     private var paneZoomScale: CGFloat = 1
     nonisolated(unsafe) private var fontSettingsObserver: NSObjectProtocol?
 
-    private var adapter: (any AgentProviderAdapter)?
+    private var subscription: AgentSessionSubscription?
+    private var subscribedThreadID: UUID?
+    private var currentEpoch: UInt64?
+    private var lastSeenSeq: UInt64?
     private var eventTask: Task<Void, Never>?
+    private var resyncTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
     private var connectTaskID: UUID?
     private var promptTask: Task<Void, Never>?
+    private var pendingOptimisticTurn: AgentTurn?
     private var persistTask: Task<Void, Never>?
-    private var turnGitBaselines: [String: AgentTurnGitTracker.Baseline] = [:]
-    private var turnSummaryTasks: [String: Task<Void, Never>] = [:]
     private var modelPickerPopover: AgentModelPickerPopoverController?
     private var modelProbeTasks: [NativeAgentProviderID: Task<Void, Never>] = [:]
     private var permissionPickerPopover: AgentPermissionPickerPopoverController?
@@ -318,25 +322,59 @@ final class AgentSessionPaneController: PaneControlling {
     private var isFocusingComposer = false
     private var lastPublishedAgentStatus: NativeAgentSessionUpdate?
 
-    private(set) lazy var closeHandle: PaneCloseHandle = PaneCloseHandle(
-        id: id,
-        policy: .awaitedOwner,
-        hasResources: { [weak self] in
-            guard let self else { return false }
-            return self.adapter != nil || self.connectTask != nil || self.promptTask != nil || !self.state.turns.isEmpty
-        },
-        operation: { [weak self] _ in
-            guard let self else { return }
-            self.isClosed = true
-            self.closeAllPopovers()
-            self.completionSearchTask?.cancel()
-            await self.invalidateFileIndex()
-            self.persistTask?.cancel()
-            self.cancelTurnGitTracking()
-            await self.persistCurrentThreadNow()
-            await self.cancelAllAndShutdownAdapter()
-        }
-    )
+    /// Returns true if another open pane in Santty is currently attached to the same `threadID`.
+    var isSessionSharedWithOtherPane: (() -> Bool)?
+
+    private(set) lazy var closeHandle: PaneCloseHandle = makeCloseHandle()
+
+    private func makeCloseHandle() -> PaneCloseHandle {
+        PaneCloseHandle(
+            id: id,
+            policy: .awaitedOwner,
+            hasResources: { [weak self] in
+                guard let self else { return false }
+                return self.subscription != nil
+                    || self.connectTask != nil
+                    || self.promptTask != nil
+                    || !self.state.turns.isEmpty
+                    || self.state.isBusy
+            },
+            operation: { [weak self] intent in
+                guard let self else { return }
+                self.isClosed = true
+                self.closeAllPopovers()
+                self.completionSearchTask?.cancel()
+                await self.invalidateFileIndex()
+                self.persistTask?.cancel()
+                await self.persistCurrentThreadNow()
+
+                let targetThreadID = self.subscribedThreadID ?? self.state.threadID
+                let wasBusy = self.hasActiveTurn
+                let sharedWithOtherPane = self.isSessionSharedWithOtherPane?() == true
+
+                if intent == .detach, let pendingPrompt = self.promptTask {
+                    // Let an already-submitted turn.send RPC finish reaching santtyd before detaching.
+                    await pendingPrompt.value
+                }
+
+                await self.cancelUITasksAndUnsubscribe()
+
+                switch intent {
+                case .detach:
+                    // Window close, app quit, or "Keep Running in Background":
+                    // leave the backend session running uninterrupted inside santtyd.
+                    break
+                case .terminate:
+                    if wasBusy {
+                        try? await self.sessionService.cancelTurn(threadID: targetThreadID)
+                        try? await self.sessionService.stopSession(threadID: targetThreadID)
+                    } else if !sharedWithOtherPane {
+                        try? await self.sessionService.stopSession(threadID: targetThreadID)
+                    }
+                }
+            }
+        )
+    }
 
     var hostView: NSView { container }
     var focusTargetView: NSView { container.composerView.textView }
@@ -346,9 +384,12 @@ final class AgentSessionPaneController: PaneControlling {
         abs(paneZoomScale - 1) < 0.0001 ? nil : paneZoomScale
     }
     var providerID: NativeAgentProviderID { state.providerID }
+    var hasActiveTurn: Bool {
+        state.isBusy || !state.pendingApprovals.isEmpty || !state.pendingQuestions.isEmpty
+    }
     var isLive: Bool {
         if case .ready = state.connectionState { return true }
-        return adapter != nil
+        return subscription != nil
     }
     var displayTitle: String {
         let name = settingsStore.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
@@ -450,12 +491,32 @@ final class AgentSessionPaneController: PaneControlling {
         threadStore: AgentThreadStore = .shared,
         settingsStore: NativeAgentSettingsStore = .shared,
         fontSettingsDefaults: UserDefaults = .standard,
-        adapterFactory: @escaping AdapterFactory = AgentSessionPaneController.defaultAdapterFactory
+        sessionService: (any AgentSessionService)? = nil,
+        adapterFactory: AdapterFactory? = nil
     ) {
         self.id = id
         self.threadStore = threadStore
         self.settingsStore = settingsStore
         self.fontSettingsDefaults = fontSettingsDefaults
+        self.customAdapterFactory = adapterFactory
+
+        if let sessionService {
+            self.sessionService = sessionService
+        } else if let adapterFactory {
+            self.sessionService = InProcessAgentSessionService(
+                threadStore: threadStore,
+                adapterFactory: { spec in
+                    // Custom test factories are MainActor-bound; dispatch synchronously via
+                    // MainActor-safe wrapper when invoked from runtime actor.
+                    MainActorAdapterProxy(providerID: spec.providerID, factory: adapterFactory)
+                }
+            )
+        } else if threadStore !== AgentThreadStore.shared {
+            self.sessionService = InProcessAgentSessionService(threadStore: threadStore)
+        } else {
+            self.sessionService = SanttyAgentServiceRegistry.shared.productionService
+        }
+
         let resolvedPermissionMode = permissionMode ?? settingsStore.resolvedDefaultPermissionMode(for: providerID)
         self.state = AgentThreadState(
             threadID: threadID ?? UUID(),
@@ -476,7 +537,6 @@ final class AgentSessionPaneController: PaneControlling {
         }()
         self.pendingModelID = initialModelSelection?.modelID
         self.pendingReasoningEffort = initialModelSelection?.reasoningEffort ?? reasoningEffort
-        self.adapterFactory = adapterFactory
 
         if let zoomScale, zoomScale.isFinite, SavedWorkspace.Pane.zoomScaleRange.contains(zoomScale),
            abs(zoomScale - 1) >= 0.0001 {
@@ -609,23 +669,22 @@ final class AgentSessionPaneController: PaneControlling {
             workingDirectory: state.workingDirectory,
             imageStore: threadStore.imageAttachmentStore
         )
-        let priorTurns = state.turns
         let turnID = UUID().uuidString
+        let targetThreadID = state.threadID
         state.beginUserTurn(turnID: turnID, text: submission.displayText, imagePaths: submission.imagePaths)
+        pendingOptimisticTurn = state.turns.last(where: { $0.id == turnID })
         container.timelineView.scrollToBottom(animated: false)
 
         promptTask?.cancel()
-        let workingDir = state.workingDirectory
         promptTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            async let baselineSnapshot = AgentTurnGitTracker.captureBaseline(workingDirectory: workingDir)
             await self.ensureConnected()
-            let baseline = await baselineSnapshot
-            guard !Task.isCancelled else { return }
-            if let baseline {
-                self.turnGitBaselines[turnID] = baseline
+            guard !Task.isCancelled else {
+                if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
+                return
             }
-            guard let activeAdapter = self.adapter, case .ready = self.state.connectionState else {
+            guard self.subscription != nil, case .ready = self.state.connectionState else {
+                if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
                 let detail: String
                 if case let .failed(reason) = self.state.connectionState {
                     detail = reason
@@ -636,30 +695,24 @@ final class AgentSessionPaneController: PaneControlling {
                 return
             }
 
-            let wireText: String
-            if let handoff = self.state.pendingHandoff, !priorTurns.isEmpty {
-                wireText = AgentContextHandoffBuilder.buildWirePrompt(
-                    priorTurns: priorTurns,
-                    fromProvider: handoff.fromProvider,
-                    toProvider: self.state.providerID,
-                    newUserMessage: submission.wireText,
-                    mode: handoff.builderMode,
-                    threadID: self.state.threadID
-                )
-            } else {
-                wireText = submission.wireText
-            }
-
             do {
-                try await activeAdapter.sendPrompt(.init(
+                try await self.sessionService.sendTurn(AgentSessionSendTurnRequest(
+                    threadID: targetThreadID,
                     turnID: turnID,
-                    text: wireText,
-                    attachments: submission.resolvedAttachments
+                    displayText: submission.displayText,
+                    wireText: submission.wireText,
+                    imagePaths: submission.imagePaths,
+                    attachments: submission.resolvedAttachments,
+                    delivery: .standard
                 ))
+                if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
             } catch is CancellationError {
-                // Handled by cancelTurn
+                if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
             } catch {
-                // Adapter already emits structured `.error` or `.disconnected` into `events`.
+                if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
+                if let turn = self.state.turns.last(where: { $0.id == turnID }), turn.status.isActive {
+                    self.state.apply(.error(message: error.localizedDescription, recoverable: true))
+                }
             }
         }
     }
@@ -781,23 +834,43 @@ final class AgentSessionPaneController: PaneControlling {
     }
 
     func cancelActiveTurn() {
-        guard let adapter else { return }
+        let threadID = state.threadID
+        let service = sessionService
+        if subscription == nil {
+            promptTask?.cancel()
+            promptTask = nil
+            pendingOptimisticTurn = nil
+            if state.isBusy {
+                state.apply(.turnCompleted(turnID: state.turns.last?.id, stopReason: .cancelled, usage: nil))
+            }
+            return
+        }
         Task {
-            try? await adapter.cancelTurn()
+            try? await service.cancelTurn(threadID: threadID)
         }
     }
 
     func respondToApproval(requestID: String, decision: AgentApprovalDecision) {
-        guard let adapter else { return }
+        let threadID = state.threadID
+        let service = sessionService
         Task {
-            try? await adapter.respondToApproval(requestID: requestID, decision: decision)
+            _ = try? await service.respondToApproval(
+                threadID: threadID,
+                requestID: requestID,
+                decision: decision
+            )
         }
     }
 
     func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) {
-        guard let adapter else { return }
+        let threadID = state.threadID
+        let service = sessionService
         Task {
-            try? await adapter.respondToQuestion(requestID: requestID, resolution: resolution)
+            _ = try? await service.respondToQuestion(
+                threadID: threadID,
+                requestID: requestID,
+                resolution: resolution
+            )
         }
     }
 
@@ -807,9 +880,11 @@ final class AgentSessionPaneController: PaneControlling {
         state.updateModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
         settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: state.providerID)
         onStatePersistChange?(id)
-        if let adapter {
+        if subscription != nil {
+            let threadID = state.threadID
+            let service = sessionService
             Task {
-                try? await adapter.setModel(modelID, reasoningEffort: reasoningEffort)
+                try? await service.setModel(threadID: threadID, modelID: modelID, reasoningEffort: reasoningEffort)
             }
         }
     }
@@ -839,8 +914,10 @@ final class AgentSessionPaneController: PaneControlling {
         state.updatePermissionMode(resolved)
         settingsStore.recordLastUsedPermissionMode(resolved, for: state.providerID)
         onStatePersistChange?(id)
-        if let adapter {
-            Task { try? await adapter.setPermissionMode(resolved) }
+        if subscription != nil {
+            let threadID = state.threadID
+            let service = sessionService
+            Task { try? await service.setPermissionMode(threadID: threadID, mode: resolved) }
         }
     }
 
@@ -927,7 +1004,10 @@ final class AgentSessionPaneController: PaneControlling {
             }
         }
 
-        guard let probeAdapter = adapterFactory(providerID) else {
+        let probeFactory: AdapterFactory = customAdapterFactory ?? { [settingsStore] pid in
+            settingsStore.makeAdapter(for: pid)
+        }
+        guard let probeAdapter = probeFactory(providerID) else {
             let name = settingsStore.descriptor(for: providerID)?.displayName ?? providerID.rawValue
             modelPickerPopover?.updateModels([], for: providerID, errorMessage: "No adapter configured for \(name).")
             return
@@ -995,6 +1075,14 @@ final class AgentSessionPaneController: PaneControlling {
         presentEmbeddedCommandPalette(makeSkillsPalettePage(), initialQuery: initialQuery)
     }
 
+    func openComposerFilesPalette(initialQuery: String = "", insertionLocation: Int? = nil) {
+        let resolvedInsertionLocation = insertionLocation ?? container.composerView.textView.selectedRange().location
+        presentEmbeddedCommandPalette(
+            makeFilesPalettePage(insertionLocation: resolvedInsertionLocation),
+            initialQuery: initialQuery
+        )
+    }
+
     func presentEmbeddedCommandPalette(_ page: CommandPalettePage, initialQuery: String = "") {
         guard !isClosed else { return }
         closeAllPopovers()
@@ -1043,6 +1131,17 @@ final class AgentSessionPaneController: PaneControlling {
         )
     }
 
+    func makeFilesPalettePage(insertionLocation: Int? = nil) -> CommandPalettePage {
+        let resolvedInsertionLocation = insertionLocation ?? container.composerView.textView.selectedRange().location
+        return AgentComposerFilesPalettePage.makePage(
+            workingDirectory: state.workingDirectory,
+            fileIndex: fileIndex,
+            onInsertFileMention: { [weak self] mentionText in
+                self?.insertFileMentionFromPalette(mentionText, at: resolvedInsertionLocation)
+            }
+        )
+    }
+
     private func resolveSessionsPalettePage() -> CommandPalettePage {
         if let makeSessionsPalettePage {
             return makeSessionsPalettePage(id)
@@ -1051,6 +1150,7 @@ final class AgentSessionPaneController: PaneControlling {
             workingDirectory: state.workingDirectory,
             activeThreadID: state.threadID,
             threadStore: threadStore,
+            sessionService: sessionService,
             beforeLoad: { [weak self] in
                 await self?.persistCurrentThreadNow()
             },
@@ -1069,6 +1169,16 @@ final class AgentSessionPaneController: PaneControlling {
         textView.string = slashText
         let len = (slashText as NSString).length
         textView.setSelectedRange(NSRange(location: len, length: 0))
+        textView.didChangeText()
+    }
+
+    func insertFileMentionFromPalette(_ mentionText: String, at insertionLocation: Int) {
+        let textView = container.composerView.textView
+        let nsText = textView.string as NSString
+        let clampedLocation = max(0, min(insertionLocation, nsText.length))
+        textView.replaceCharacters(in: NSRange(location: clampedLocation, length: 0), with: mentionText)
+        let newCaret = clampedLocation + (mentionText as NSString).length
+        textView.setSelectedRange(NSRange(location: newCaret, length: 0))
         textView.didChangeText()
     }
 
@@ -1121,16 +1231,8 @@ final class AgentSessionPaneController: PaneControlling {
     ) async {
         guard !isClosed, !state.isBusy, nextProvider != state.providerID else { return }
         await persistCurrentThreadNow()
-        await cancelAllAndShutdownAdapter()
-        guard !isClosed else { return }
 
-        needsInitialThreadLoad = false
-        state.prepareProviderSwitch(to: nextProvider)
-        if let rememberedMode = settingsStore.lastUsedPermissionMode(for: nextProvider) {
-            state.updatePermissionMode(rememberedMode)
-        }
-        onProviderUsed?(nextProvider)
-        pendingResumeSessionID = state.resumableNativeSessionID(for: nextProvider)
+        let rememberedMode = settingsStore.lastUsedPermissionMode(for: nextProvider)
         let targetSelection: NativeAgentModelSelection?
         if let modelID, !modelID.isEmpty {
             targetSelection = NativeAgentModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
@@ -1138,8 +1240,50 @@ final class AgentSessionPaneController: PaneControlling {
         } else {
             targetSelection = settingsStore.lastUsedModelSelection(for: nextProvider)
         }
+
+        guard let launchSpec = resolvedLaunchSpec(for: nextProvider) else {
+            let name = settingsStore.descriptor(for: nextProvider)?.displayName ?? nextProvider.rawValue
+            state.apply(.error(message: "No adapter configured for \(name).", recoverable: false))
+            return
+        }
+
+        needsInitialThreadLoad = false
+        onProviderUsed?(nextProvider)
         pendingModelID = targetSelection?.modelID
         pendingReasoningEffort = targetSelection?.reasoningEffort
+
+        if subscription != nil {
+            // Live session already exists in daemon/runtime: switch provider directly in place so all
+            // panes sharing this threadID stay synchronized.
+            do {
+                let response = try await sessionService.switchProvider(AgentSessionSwitchProviderRequest(
+                    threadID: state.threadID,
+                    launchSpec: launchSpec,
+                    modelID: targetSelection?.modelID,
+                    reasoningEffort: targetSelection?.reasoningEffort,
+                    permissionMode: rememberedMode
+                ))
+                applyEnsureSnapshot(response)
+                if container.isFocused { focusComposerInput() }
+                onTitleChange?(id)
+                onStatePersistChange?(id)
+                return
+            } catch {
+                if !isClosed {
+                    state.apply(.error(message: error.localizedDescription, recoverable: false))
+                }
+                return
+            }
+        }
+
+        await cancelUITasksAndUnsubscribe()
+        guard !isClosed else { return }
+
+        state.prepareProviderSwitch(to: nextProvider)
+        if let rememberedMode {
+            state.updatePermissionMode(rememberedMode)
+        }
+        pendingResumeSessionID = state.resumableNativeSessionID(for: nextProvider)
         if let targetSelection {
             state.updateModelSelection(
                 modelID: targetSelection.modelID,
@@ -1169,14 +1313,37 @@ final class AgentSessionPaneController: PaneControlling {
             return
         }
         await persistCurrentThreadNow()
-        guard let persisted = await threadStore.loadThread(id: threadID) else { return }
-        await cancelAllAndShutdownAdapter()
+
+        // Check if thread is already live in santtyd OR persisted on disk.
+        let liveRuntime = (try? await sessionService.listRuntimeSessions())?.first { $0.threadID == threadID }
+        let persisted: PersistedAgentThread?
+        if let loaded = try? await sessionService.loadThread(id: threadID) {
+            persisted = loaded
+        } else {
+            persisted = await threadStore.loadThread(id: threadID)
+        }
+        guard liveRuntime != nil || persisted != nil else { return }
+
+        let oldThreadID = state.threadID
+        let wasShared = isSessionSharedWithOtherPane?() == true
+        await cancelUITasksAndUnsubscribe()
+        if !wasShared, oldThreadID != threadID, !state.isBusy {
+            try? await sessionService.stopSession(threadID: oldThreadID)
+        }
         guard !isClosed else { return }
 
         needsInitialThreadLoad = false
-        cancelTurnGitTracking()
         let previousCWD = state.workingDirectory
-        state.restore(from: persisted)
+        if let persisted {
+            state.restore(from: persisted)
+        } else if let liveRuntime {
+            state.applyRuntimeSnapshot(AgentThreadCoreState(
+                threadID: liveRuntime.threadID,
+                providerID: liveRuntime.providerID,
+                workingDirectory: liveRuntime.workingDirectory,
+                permissionMode: state.permissionMode
+            ))
+        }
         if state.workingDirectory != previousCWD {
             await fileIndex.invalidate()
         }
@@ -1214,12 +1381,18 @@ final class AgentSessionPaneController: PaneControlling {
             }
             return settingsStore.lastUsedModelSelection(for: state.providerID)
         }()
+        let oldThreadID = state.threadID
+        let wasShared = isSessionSharedWithOtherPane?() == true
+        let wasBusy = hasActiveTurn
+
         pendingResumeSessionID = nil
         pendingModelID = retainedModelSelection?.modelID
         pendingReasoningEffort = retainedModelSelection?.reasoningEffort
         needsInitialThreadLoad = false
-        cancelTurnGitTracking()
-        await cancelAllAndShutdownAdapter()
+        await cancelUITasksAndUnsubscribe()
+        if !wasShared, !wasBusy {
+            try? await sessionService.stopSession(threadID: oldThreadID)
+        }
         guard !isClosed else { return }
         state.resetForNewThread()
         if let retainedModelSelection {
@@ -1233,29 +1406,6 @@ final class AgentSessionPaneController: PaneControlling {
         onTitleChange?(id)
         onStatePersistChange?(id)
         connect()
-    }
-
-    private func cancelTurnGitTracking() {
-        for task in turnSummaryTasks.values {
-            task.cancel()
-        }
-        turnSummaryTasks.removeAll()
-        turnGitBaselines.removeAll()
-    }
-
-    private func computeTurnChangesSummaryIfNeeded(forTurnID turnID: String) {
-        guard let baseline = turnGitBaselines.removeValue(forKey: turnID) else { return }
-        turnSummaryTasks[turnID]?.cancel()
-        let currentThreadID = state.threadID
-        turnSummaryTasks[turnID] = Task { @MainActor [weak self] in
-            let summary = await AgentTurnGitTracker.computeSummary(from: baseline)
-            guard let self, !self.isClosed, !Task.isCancelled else { return }
-            self.turnSummaryTasks.removeValue(forKey: turnID)
-            guard self.state.threadID == currentThreadID, let summary, !summary.isEmpty else { return }
-            self.state.setTurnChangesSummary(summary, forTurnID: turnID)
-            self.schedulePersistCurrentThread()
-            self.onStatePersistChange?(self.id)
-        }
     }
 
     func openTurnDiffReview(summary: AgentTurnChangesSummary, initialFileIndex: Int = 0) {
@@ -1301,16 +1451,16 @@ final class AgentSessionPaneController: PaneControlling {
         guard !isClosed, !state.turns.isEmpty else { return }
         persistTask?.cancel()
         let snapshot = state.snapshotForPersistence()
-        let store = threadStore
+        let service = sessionService
         persistTask = Task {
-            try? await store.saveThread(snapshot)
+            try? await service.saveThread(snapshot)
         }
     }
 
     func persistCurrentThreadNow() async {
         guard !state.turns.isEmpty else { return }
         let snapshot = state.snapshotForPersistence()
-        try? await threadStore.saveThread(snapshot)
+        try? await sessionService.saveThread(snapshot)
     }
 
     private func approvePending(kind preferredKind: AgentApprovalOptionKind) {
@@ -1326,11 +1476,11 @@ final class AgentSessionPaneController: PaneControlling {
     private func ensureConnected() async {
         if let activeTask = connectTask {
             await activeTask.value
-            if case .ready = state.connectionState, adapter != nil {
+            if case .ready = state.connectionState, subscription != nil {
                 return
             }
         }
-        if case .ready = state.connectionState, adapter != nil {
+        if case .ready = state.connectionState, subscription != nil {
             return
         }
         connect()
@@ -1354,11 +1504,33 @@ final class AgentSessionPaneController: PaneControlling {
         connectTask = task
     }
 
+    private func resolvedLaunchSpec(for providerID: NativeAgentProviderID) -> AgentProviderLaunchSpec? {
+        if let spec = settingsStore.launchSpec(for: providerID) {
+            return spec
+        }
+        if customAdapterFactory != nil {
+            return AgentProviderLaunchSpec(
+                providerID: providerID,
+                displayName: settingsStore.descriptor(for: providerID)?.displayName ?? providerID.rawValue,
+                protocolKind: .acp,
+                executableName: providerID.rawValue,
+                defaultArguments: []
+            )
+        }
+        return nil
+    }
+
     private func performConnect() async {
         guard !isClosed, !Task.isCancelled else { return }
         if needsInitialThreadLoad {
             needsInitialThreadLoad = false
-            if let persisted = await threadStore.loadThread(id: state.threadID) {
+            let persisted: PersistedAgentThread?
+            if let remote = try? await sessionService.loadThread(id: state.threadID) {
+                persisted = remote
+            } else {
+                persisted = await threadStore.loadThread(id: state.threadID)
+            }
+            if let persisted {
                 state.restore(from: persisted)
                 pendingResumeSessionID = state.resumableNativeSessionID(for: state.providerID) ?? pendingResumeSessionID
                 if let modelID = state.selectedModelID { pendingModelID = modelID }
@@ -1372,14 +1544,14 @@ final class AgentSessionPaneController: PaneControlling {
             pendingReasoningEffort = pendingReasoningEffort ?? remembered.reasoningEffort
         }
         guard !isClosed, !Task.isCancelled else { return }
-        if adapter != nil, case .ready = state.connectionState {
+        if subscription != nil, subscribedThreadID == state.threadID, case .ready = state.connectionState {
             return
         }
 
-        await teardownActiveAdapter()
+        await unsubscribeFromService()
         guard !isClosed, !Task.isCancelled else { return }
 
-        guard let nextAdapter = adapterFactory(state.providerID) else {
+        guard let launchSpec = resolvedLaunchSpec(for: state.providerID) else {
             let name = settingsStore.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
             state.apply(.error(
                 message: "No adapter configured for \(name).",
@@ -1388,80 +1560,163 @@ final class AgentSessionPaneController: PaneControlling {
             return
         }
 
-        self.adapter = nextAdapter
         state.markConnecting()
 
-        eventTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            for await event in nextAdapter.events {
-                if Task.isCancelled { break }
-                let oldSessionID = self.state.sessionID
-                self.state.apply(event)
-                if case let .sessionReady(_, _, _, _, models, _, _) = event, !models.isEmpty {
-                    self.settingsStore.cacheModels(models, for: self.state.providerID)
-                    self.modelPickerPopover?.updateModels(models, for: self.state.providerID)
-                }
-                if self.state.sessionID != oldSessionID {
-                    self.pendingResumeSessionID = self.state.sessionID
-                    self.onStatePersistChange?(self.id)
-                }
-            }
-        }
-
         do {
-            let result = try await nextAdapter.startSession(.init(
+            // Only pass settled (non-optimistic) turns as initialThread so an in-flight
+            // optimistic user turn awaiting ensureConnected() is never treated as interrupted.
+            let initialThreadForEnsure: PersistedAgentThread? = {
+                let settledTurns = state.turns.filter { $0.id != pendingOptimisticTurn?.id }
+                guard !settledTurns.isEmpty else { return nil }
+                let full = state.snapshotForPersistence()
+                if settledTurns.count == full.turns.count { return full }
+                let settledIDs = Set(settledTurns.map(\.id))
+                return PersistedAgentThread(
+                    summary: full.summary,
+                    providerBindings: full.providerBindings,
+                    turns: full.turns.filter { settledIDs.contains($0.id) }
+                )
+            }()
+            let ensureRequest = AgentSessionEnsureRequest(
+                threadID: state.threadID,
+                launchSpec: launchSpec,
                 workingDirectory: state.workingDirectory,
                 resumeSessionID: pendingResumeSessionID,
-                suppressHistoryReplay: !state.turns.isEmpty,
                 modelID: pendingModelID,
                 reasoningEffort: pendingReasoningEffort,
-                permissionMode: state.permissionMode
-            ))
-            pendingResumeSessionID = result.sessionID
-            if result.didFallbackToNewSession, !state.turns.isEmpty {
-                state.markNeedsHandoff(from: state.pendingHandoff?.fromProvider ?? state.providerID)
+                permissionMode: state.permissionMode,
+                initialThread: initialThreadForEnsure
+            )
+            let ensured = try await sessionService.ensureSession(ensureRequest)
+            guard !isClosed, !Task.isCancelled else { return }
+
+            let sub = try await sessionService.subscribeSession(
+                threadID: state.threadID,
+                epoch: nil,
+                afterSeq: nil
+            )
+            guard !isClosed, !Task.isCancelled else {
+                await sub.unsubscribe()
+                return
             }
-            if let modelID = result.selectedModelID {
-                pendingModelID = modelID
-                pendingReasoningEffort = result.selectedReasoningEffort
-            } else if let effort = result.selectedReasoningEffort {
-                pendingReasoningEffort = effort
+
+            self.subscription = sub
+            self.subscribedThreadID = state.threadID
+            self.currentEpoch = sub.initial.epoch
+            self.lastSeenSeq = sub.initial.latestSeq
+
+            if let snapshot = sub.initial.snapshot {
+                applyRuntimeSnapshot(snapshot)
+            } else {
+                applyEnsureSnapshot(ensured)
+                for env in sub.initial.replayedEvents {
+                    handleIncomingEnvelope(env)
+                }
             }
-            if !result.models.isEmpty {
-                settingsStore.cacheModels(result.models, for: state.providerID)
-                modelPickerPopover?.updateModels(result.models, for: state.providerID)
+
+            eventTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                for await env in sub.events {
+                    if Task.isCancelled || self.isClosed { break }
+                    self.handleIncomingEnvelope(env)
+                }
             }
-            if !state.turns.isEmpty {
-                schedulePersistCurrentThread()
+
+            resyncTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                for await payload in sub.resyncs {
+                    if Task.isCancelled || self.isClosed { break }
+                    self.currentEpoch = payload.epoch
+                    self.lastSeenSeq = payload.latestSeq
+                    if let snapshot = payload.snapshot {
+                        self.applyRuntimeSnapshot(snapshot)
+                    } else {
+                        for env in payload.replayedEvents {
+                            self.handleIncomingEnvelope(env)
+                        }
+                    }
+                }
             }
+
             onTitleChange?(id)
             onStatePersistChange?(id)
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, !isClosed {
                 state.apply(.error(message: error.localizedDescription, recoverable: false))
                 modelPickerPopover?.updateModels([], for: state.providerID, errorMessage: error.localizedDescription)
             }
-            await teardownActiveAdapter()
+            await unsubscribeFromService()
         }
     }
 
-    private func teardownActiveAdapter() async {
-        let oldAdapter = adapter
-        adapter = nil
-        if let oldAdapter {
-            await oldAdapter.stop()
+    private func applyEnsureSnapshot(_ response: AgentSessionEnsureResponse) {
+        currentEpoch = response.epoch
+        lastSeenSeq = response.latestSeq
+        applyRuntimeSnapshot(response.snapshot)
+    }
+
+    private func applyRuntimeSnapshot(_ snapshot: AgentThreadCoreState) {
+        var effective = snapshot
+        if let optimistic = pendingOptimisticTurn,
+           !effective.turns.contains(where: { $0.id == optimistic.id }) {
+            effective.turns.append(optimistic)
         }
+        state.applyRuntimeSnapshot(effective)
+        if let sid = snapshot.sessionID {
+            pendingResumeSessionID = sid
+        }
+        if let modelID = snapshot.selectedModelID {
+            pendingModelID = modelID
+            pendingReasoningEffort = snapshot.selectedReasoningEffort
+        } else if let effort = snapshot.selectedReasoningEffort {
+            pendingReasoningEffort = effort
+        }
+        if !snapshot.availableModels.isEmpty {
+            settingsStore.cacheModels(snapshot.availableModels, for: snapshot.providerID)
+            modelPickerPopover?.updateModels(snapshot.availableModels, for: snapshot.providerID)
+        }
+    }
+
+    private func handleIncomingEnvelope(_ env: AgentSessionEventEnvelope) {
+        if let currentEpoch, let lastSeenSeq, env.epoch == currentEpoch, env.seq <= lastSeenSeq {
+            return
+        }
+        currentEpoch = env.epoch
+        lastSeenSeq = env.seq
+        let oldSessionID = state.sessionID
+        state.apply(env.event)
+        if case let .sessionReady(_, _, _, _, models, _, _) = env.event, !models.isEmpty {
+            settingsStore.cacheModels(models, for: state.providerID)
+            modelPickerPopover?.updateModels(models, for: state.providerID)
+        }
+        if state.sessionID != oldSessionID {
+            pendingResumeSessionID = state.sessionID
+            onStatePersistChange?(id)
+        }
+    }
+
+    private func unsubscribeFromService() async {
         eventTask?.cancel()
         eventTask = nil
+        resyncTask?.cancel()
+        resyncTask = nil
+        let oldSub = subscription
+        subscription = nil
+        subscribedThreadID = nil
+        currentEpoch = nil
+        lastSeenSeq = nil
+        if let oldSub {
+            await oldSub.unsubscribe()
+        }
     }
 
-    private func cancelAllAndShutdownAdapter() async {
+    private func cancelUITasksAndUnsubscribe() async {
         connectTask?.cancel()
         connectTask = nil
         connectTaskID = nil
         promptTask?.cancel()
         promptTask = nil
-        await teardownActiveAdapter()
+        await unsubscribeFromService()
     }
 
     private func wireCallbacks() {
@@ -1656,15 +1911,7 @@ final class AgentSessionPaneController: PaneControlling {
         state.onNotableTransition = { [weak self] transition in
             guard let self, !self.isClosed else { return }
             switch transition {
-            case let .turnCompleted(turnID, _):
-                self.computeTurnChangesSummaryIfNeeded(forTurnID: turnID)
-                self.schedulePersistCurrentThread()
-                self.onStatePersistChange?(self.id)
-            case let .turnFailed(turnID, _):
-                if let turnID {
-                    self.computeTurnChangesSummaryIfNeeded(forTurnID: turnID)
-                }
-                self.schedulePersistCurrentThread()
+            case .turnCompleted, .turnFailed:
                 self.onStatePersistChange?(self.id)
             case .waitingApproval, .waitingQuestion:
                 break
@@ -1686,6 +1933,7 @@ final class AgentSessionPaneController: PaneControlling {
 
     private func refreshComposerCompletion() {
         let textView = container.composerView.textView
+        guard !textView.hasMarkedText() else { return }
         let caret = textView.selectedRange().location
         guard let trigger = AgentComposerTrigger.detect(in: textView.string, cursorUTF16Location: caret) else {
             dismissCompletion()
@@ -1713,32 +1961,20 @@ final class AgentSessionPaneController: PaneControlling {
                 textView.onTextHeightChange?()
             }
             openComposerSkillsPalette(initialQuery: query)
-        case let .fileMention(_, query):
+        case let .fileMention(range, query):
             completionSearchTask?.cancel()
-            let directory = state.workingDirectory
-            completionSearchTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                let matches = await self.fileIndex.searchEntries(
-                    in: directory,
-                    query: query,
-                    limit: 25,
-                    includeDirectories: true
-                )
-                guard !Task.isCancelled, self.activeCompletionTrigger == trigger else { return }
-                let items = matches.map { entry in
-                    let displayName = (entry.path as NSString).lastPathComponent
-                    let parent = (entry.path as NSString).deletingLastPathComponent
-                    let insertion = entry.isDirectory ? "@\(entry.path)/ " : "@\(entry.path) "
-                    return AgentCompletionItem(
-                        id: "\(entry.isDirectory ? "dir" : "file"):\(entry.path)",
-                        title: entry.isDirectory ? "\(displayName)/" : displayName,
-                        subtitle: parent.isEmpty ? nil : parent,
-                        symbolName: entry.isDirectory ? "folder" : "doc.text",
-                        action: .insertText(insertion)
-                    )
-                }
-                self.container.completionPanelView.update(items: items)
+            dismissCompletion()
+            let nsText = textView.string as NSString
+            let insertionLocation: Int
+            if range.location != NSNotFound, range.location + range.length <= nsText.length {
+                textView.replaceCharacters(in: range, with: "")
+                textView.setSelectedRange(NSRange(location: range.location, length: 0))
+                textView.onTextHeightChange?()
+                insertionLocation = range.location
+            } else {
+                insertionLocation = textView.selectedRange().location
             }
+            openComposerFilesPalette(initialQuery: query, insertionLocation: insertionLocation)
         }
     }
 
@@ -1835,5 +2071,82 @@ final class AgentSessionPaneController: PaneControlling {
         case .idle, .ready, .closed:
             return (.idle, lastAssistantSummary)
         }
+    }
+}
+
+/// Bridges a `@MainActor` `AgentSessionPaneController.AdapterFactory` (used in tests) into the
+/// actor-isolated `AgentRuntimeSession.AdapterFactory`.
+actor MainActorAdapterProxy: AgentProviderAdapter {
+    nonisolated let providerID: NativeAgentProviderID
+    nonisolated let events: AsyncStream<AgentSessionEvent>
+    private let continuation: AsyncStream<AgentSessionEvent>.Continuation
+    private let factory: AgentSessionPaneController.AdapterFactory
+    private var inner: (any AgentProviderAdapter)?
+    private var forwardTask: Task<Void, Never>?
+
+    init(
+        providerID: NativeAgentProviderID,
+        factory: @escaping AgentSessionPaneController.AdapterFactory
+    ) {
+        self.providerID = providerID
+        self.factory = factory
+        let (stream, continuation) = AsyncStream<AgentSessionEvent>.makeStream(bufferingPolicy: .unbounded)
+        self.events = stream
+        self.continuation = continuation
+    }
+
+    func startSession(_ request: AgentSessionStartRequest) async throws -> AgentSessionStartResult {
+        let factory = self.factory
+        let pid = self.providerID
+        let created: (any AgentProviderAdapter)? = await MainActor.run {
+            factory(pid)
+        }
+        guard let created else {
+            throw AgentTransportError("No adapter configured for \(pid.rawValue).", kind: .notInstalled)
+        }
+        inner = created
+        forwardTask?.cancel()
+        forwardTask = Task { [continuation] in
+            for await event in created.events {
+                if Task.isCancelled { break }
+                continuation.yield(event)
+            }
+        }
+        return try await created.startSession(request)
+    }
+
+    func sendPrompt(_ request: AgentPromptRequest) async throws {
+        guard let inner else { throw AgentTransportError("Agent is not connected.", kind: .closed) }
+        try await inner.sendPrompt(request)
+    }
+
+    func cancelTurn() async throws {
+        try await inner?.cancelTurn()
+    }
+
+    func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {
+        try await inner?.respondToApproval(requestID: requestID, decision: decision)
+    }
+
+    func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
+        try await inner?.respondToQuestion(requestID: requestID, resolution: resolution)
+    }
+
+    func setModel(_ modelID: String, reasoningEffort: String?) async throws {
+        try await inner?.setModel(modelID, reasoningEffort: reasoningEffort)
+    }
+
+    func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {
+        try await inner?.setPermissionMode(mode)
+    }
+
+    func stop() async {
+        forwardTask?.cancel()
+        forwardTask = nil
+        if let inner {
+            await inner.stop()
+        }
+        inner = nil
+        continuation.finish()
     }
 }

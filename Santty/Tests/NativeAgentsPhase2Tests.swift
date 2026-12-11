@@ -405,11 +405,16 @@ final class NativeAgentsPhase2Tests: XCTestCase {
 
     @MainActor
     func testAgentSessionPaneLifecyclePersistenceAndCloseTransaction() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("santty-phase2-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AgentThreadStore(baseDirectory: tempDir)
         let mock = MockAgentAdapter(providerID: .antigravity)
         let controller = AgentSessionPaneController(
             providerID: .antigravity,
             workingDirectory: "/tmp/project",
             permissionMode: .autoEdit,
+            threadStore: store,
             adapterFactory: { _ in mock }
         )
         controller.hostView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
@@ -462,10 +467,15 @@ final class NativeAgentsPhase2Tests: XCTestCase {
 
     @MainActor
     func testSendUserMessageWhileConnectingAwaitsInFlightConnectWithoutSelfCancellation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("santty-phase2-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AgentThreadStore(baseDirectory: tempDir)
         let mock = MockAgentAdapter(providerID: .antigravity, startDelay: .milliseconds(80))
         let controller = AgentSessionPaneController(
             providerID: .antigravity,
             workingDirectory: "/tmp/project",
+            threadStore: store,
             adapterFactory: { _ in mock }
         )
 

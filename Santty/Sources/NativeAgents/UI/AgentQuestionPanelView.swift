@@ -66,6 +66,8 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     var optionRowFrames: [NSRect] { optionRows.map(\.frame) }
     var skipButtonFrame: NSRect { skipButton.frame }
     var primaryButtonFrame: NSRect { primaryButton.frame }
+    var skipButtonLabelAlignment: NSTextAlignment { skipButton.effectiveLabelAlignment }
+    var primaryButtonLabelAlignment: NSTextAlignment { primaryButton.effectiveLabelAlignment }
     var activeTextInputField: NSTextField? { textInputField }
 
     override var isFlipped: Bool { true }
@@ -1499,12 +1501,25 @@ private final class AgentQuestionSkipButton: NSControl {
         updateAppearance()
     }
 
+    var effectiveLabelAlignment: NSTextAlignment {
+        let attr = label.attributedStringValue
+        guard attr.length > 0,
+              let style = attr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        else {
+            return .natural
+        }
+        return style.alignment
+    }
+
     func updateAppearance() {
         let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
         let color = isHovered ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.alignment = .center
         label.attributedStringValue = NSAttributedString(string: "Skip", attributes: [
             .font: font,
             .foregroundColor: color,
+            .paragraphStyle: paragraphStyle,
         ])
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if isPressed {
@@ -1628,11 +1643,24 @@ private final class AgentQuestionPrimaryButton: NSControl {
         updateAppearance()
     }
 
+    var effectiveLabelAlignment: NSTextAlignment {
+        let attr = titleLabel.attributedStringValue
+        guard attr.length > 0,
+              let style = attr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        else {
+            return .natural
+        }
+        return style.alignment
+    }
+
     func updateAppearance() {
         let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .semibold)
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.alignment = .center
         titleLabel.attributedStringValue = NSAttributedString(string: titleText, attributes: [
             .font: font,
             .foregroundColor: NSColor.white.withAlphaComponent(isEnabled ? 1.0 : 0.60),
+            .paragraphStyle: paragraphStyle,
         ])
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let base = AppAppearanceSettings.accentColor

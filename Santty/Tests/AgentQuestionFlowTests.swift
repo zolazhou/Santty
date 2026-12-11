@@ -309,6 +309,188 @@ final class AgentQuestionFlowTests: XCTestCase {
         await adapter.stop()
     }
 
+    @MainActor
+    func testACPElicitationFoldsCompanionOtherFieldsAndEncodesBackToOtherKeys() async throws {
+        let transport = QuestionMockLineTransport()
+        let adapter = ACPAdapter(providerID: .antigravity) { _ in transport }
+        let state = AgentThreadState(providerID: .antigravity, workingDirectory: "/tmp/repo")
+
+        let questionArrived = expectation(description: "acp paired-other elicitation arrived")
+        let turnCompleted = expectation(description: "acp paired-other turn completed")
+
+        let collector = Task { @MainActor in
+            for await event in adapter.events {
+                state.apply(event)
+                if case .questionRequested = event { questionArrived.fulfill() }
+                if case .turnCompleted = event { turnCompleted.fulfill() }
+            }
+        }
+        defer { collector.cancel() }
+
+        let promptRPCIDBox = LockedIntBox()
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            if let method = obj["method"] as? String, let id = obj["id"] as? Int {
+                switch method {
+                case "initialize":
+                    try? transport?.pushIncoming([
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": ["protocolVersion": 1, "agentCapabilities": [:]],
+                    ])
+                case "session/new":
+                    try? transport?.pushIncoming([
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": ["sessionId": "sess-other"],
+                    ])
+                case "session/prompt":
+                    promptRPCIDBox.set(id)
+                    try? transport?.pushIncoming([
+                        "jsonrpc": "2.0",
+                        "id": 88,
+                        "method": "elicitation/create",
+                        "params": [
+                            "sessionId": "sess-other",
+                            "mode": "form",
+                            "message": "The agent has 3 questions.",
+                            "requestedSchema": [
+                                "type": "object",
+                                "properties": [
+                                    "q1": [
+                                        "type": "string",
+                                        "title": "Delivery scope?",
+                                        "oneOf": [
+                                            ["const": "1", "title": "Phase 0 + Phase 1"],
+                                            ["const": "2", "title": "Phase 0 only"],
+                                        ],
+                                    ],
+                                    "q1_other": [
+                                        "type": "string",
+                                        "title": "Other",
+                                        "description": "Optional free-form answer to: Delivery scope?",
+                                    ],
+                                    "q2": [
+                                        "type": "string",
+                                        "title": "Close running pane behavior?",
+                                        "oneOf": [
+                                            ["const": "1", "title": "Ask before closing"],
+                                            ["const": "2", "title": "Detach automatically"],
+                                        ],
+                                    ],
+                                    "q2_other": [
+                                        "type": "string",
+                                        "title": "Other",
+                                        "description": "Optional free-form answer to: Close running pane behavior?",
+                                    ],
+                                    "q3": [
+                                        "type": "array",
+                                        "title": "Targets to include?",
+                                        "items": [
+                                            "oneOf": [
+                                                ["const": "1", "title": "Desktop"],
+                                                ["const": "2", "title": "CLI"],
+                                            ],
+                                        ],
+                                    ],
+                                    "q3_other": [
+                                        "type": "string",
+                                        "title": "Other",
+                                        "description": "Optional free-form answer to: Targets to include?",
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ])
+                default:
+                    break
+                }
+                return
+            }
+
+            if let respID = obj["id"] as? Int, respID == 88, obj["result"] != nil,
+               let promptID = promptRPCIDBox.get() {
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": promptID,
+                    "result": ["stopReason": "end_turn"],
+                ])
+            }
+        }
+
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo"))
+        state.beginUserTurn(turnID: "t-other", text: "Plan")
+        let promptTask = Task { try await adapter.sendPrompt(.init(turnID: "t-other", text: "Plan")) }
+
+        await fulfillment(of: [questionArrived], timeout: 3.0)
+        let req = try XCTUnwrap(state.pendingQuestions.first)
+        XCTAssertEqual(req.title, "The agent has 3 questions.")
+        XCTAssertEqual(req.questions.map(\.id), ["q1", "q2", "q3"])
+        XCTAssertTrue(req.questions.allSatisfy(\.allowsOther))
+        XCTAssertNil(req.questions[0].placeholder, "Redundant 'Optional free-form answer to:' description should fall back to default placeholder")
+        XCTAssertEqual(req.questions[2].inputKind, .multiSelect)
+
+        try await adapter.respondToQuestion(
+            requestID: req.id,
+            resolution: .answered([
+                AgentQuestionAnswer(questionID: "q1", selectedOptionIDs: ["1"], displayValues: ["Phase 0 + Phase 1"]),
+                AgentQuestionAnswer(questionID: "q2", customText: "Keep alive for 5m", displayValues: ["Keep alive for 5m"]),
+                AgentQuestionAnswer(questionID: "q3", selectedOptionIDs: ["1"], customText: "iOS", displayValues: ["Desktop", "iOS"]),
+            ])
+        )
+
+        await fulfillment(of: [turnCompleted], timeout: 3.0)
+        try await promptTask.value
+
+        let sentResp = transport.recordedSentJSON().first { ($0["id"] as? Int) == 88 }
+        let res = try XCTUnwrap(sentResp?["result"] as? [String: Any])
+        XCTAssertEqual(res["action"] as? String, "accept")
+        let content = try XCTUnwrap(res["content"] as? [String: Any])
+        XCTAssertEqual(content["q1"] as? String, "1")
+        XCTAssertNil(content["q1_other"])
+        XCTAssertNil(content["q2"], "Single-select custom answer should encode under q2_other, not q2")
+        XCTAssertEqual(content["q2_other"] as? String, "Keep alive for 5m")
+        XCTAssertEqual(content["q3"] as? [String], ["1"])
+        XCTAssertEqual(content["q3_other"] as? String, "iOS")
+
+        await adapter.stop()
+    }
+
+    func testFormElicitationSingleQuestionWithCompanionOtherPreservesQuestionPrompt() throws {
+        let params: AgentJSONValue = .object([
+            "mode": .string("form"),
+            "message": .string("The agent has 1 question."),
+            "requestedSchema": .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "q1": .object([
+                        "type": .string("string"),
+                        "title": .string("Which database should we use?"),
+                        "oneOf": .array([
+                            .object(["const": .string("1"), "title": .string("SQLite")]),
+                            .object(["const": .string("2"), "title": .string("PostgreSQL")]),
+                        ]),
+                    ]),
+                    "q1_other": .object([
+                        "type": .string("string"),
+                        "title": .string("Other"),
+                        "description": .string("Specify another database"),
+                    ]),
+                ]),
+            ]),
+        ])
+
+        let parsed = try XCTUnwrap(AgentQuestionProtocol.parseFormElicitation(requestID: "req-single", params: params))
+        XCTAssertEqual(parsed.request.questions.count, 1)
+        XCTAssertNil(parsed.request.title)
+        XCTAssertEqual(parsed.request.questions[0].id, "q1")
+        XCTAssertEqual(parsed.request.questions[0].prompt, "Which database should we use?")
+        XCTAssertEqual(parsed.request.questions[0].header, "The agent has 1 question.")
+        XCTAssertTrue(parsed.request.questions[0].allowsOther)
+        XCTAssertEqual(parsed.request.questions[0].placeholder, "Specify another database")
+        XCTAssertEqual(parsed.otherFieldKeys, ["q1": "q1_other"])
+    }
+
     // MARK: - Pi RPC `extension_ui_request` (`select` & `input`)
 
     @MainActor
@@ -479,7 +661,15 @@ final class AgentQuestionFlowTests: XCTestCase {
         XCTAssertEqual(panel.progressCounterText, "1/3")
         XCTAssertEqual(panel.primaryButtonTitle, "Continue")
         XCTAssertFalse(panel.isPrimaryButtonEnabled, "Continue should stay disabled until an option is selected")
+        XCTAssertEqual(panel.skipButtonLabelAlignment, .center)
+        XCTAssertEqual(panel.primaryButtonLabelAlignment, .center)
         XCTAssertEqual(panel.optionRowFrames.count, 3)
+
+        // Verify centered label alignment survives typography zoom updates
+        panel.applyTypography(AgentPaneTypography(baseFontSize: 18))
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertEqual(panel.skipButtonLabelAlignment, .center)
+        XCTAssertEqual(panel.primaryButtonLabelAlignment, .center)
 
         // Select option 0 -> Continue becomes enabled -> advance to 2/3
         panel.selectOption(at: 0)

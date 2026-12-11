@@ -1239,9 +1239,12 @@ private final class AgentApprovalSkipButton: NSControl {
     func updateAppearance() {
         let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
         let color = isHovered ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.alignment = .center
         label.attributedStringValue = NSAttributedString(string: "Skip", attributes: [
             .font: font,
             .foregroundColor: color,
+            .paragraphStyle: paragraphStyle,
         ])
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if isPressed {

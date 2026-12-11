@@ -10,6 +10,8 @@ enum PaletteItemKind: String, CaseIterable {
 
 enum AppCommandBadgeStyle: String, Equatable, Sendable {
     case skill
+    case file
+    case folder
 }
 
 struct AppCommandBadge: Equatable, Sendable {
@@ -17,6 +19,8 @@ struct AppCommandBadge: Equatable, Sendable {
     let style: AppCommandBadgeStyle
 
     static let skill = Self(text: "Skill", style: .skill)
+    static let file = Self(text: "File", style: .file)
+    static let folder = Self(text: "Folder", style: .folder)
 }
 
 struct AppCommand {

@@ -954,7 +954,7 @@ extension CommandPaletteView: NSTextFieldDelegate {
         }
 
         if isShowingSubpage {
-            reloadCurrentPage(preserveSelection: true)
+            reloadCurrentPage(preserveSelection: false)
         } else {
             applyFilter()
         }
@@ -1043,6 +1043,18 @@ private enum CommandPaletteColors {
     static let skillBadgeText = NSColor(srgbRed: 0.85, green: 0.74, blue: 1.0, alpha: 0.96)
     static let skillBadgeBackground = NSColor(srgbRed: 0.54, green: 0.36, blue: 0.96, alpha: 0.20)
     static let skillBadgeBorder = NSColor(srgbRed: 0.76, green: 0.60, blue: 1.0, alpha: 0.38)
+    static let fileIconTint = NSColor(srgbRed: 0.68, green: 0.84, blue: 1.0, alpha: 0.94)
+    static let fileIconBackground = NSColor(srgbRed: 0.30, green: 0.54, blue: 0.92, alpha: 0.18)
+    static let fileIconBorder = NSColor(srgbRed: 0.58, green: 0.78, blue: 1.0, alpha: 0.30)
+    static let fileBadgeText = NSColor(srgbRed: 0.76, green: 0.88, blue: 1.0, alpha: 0.92)
+    static let fileBadgeBackground = NSColor(srgbRed: 0.30, green: 0.54, blue: 0.92, alpha: 0.16)
+    static let fileBadgeBorder = NSColor(srgbRed: 0.58, green: 0.78, blue: 1.0, alpha: 0.30)
+    static let folderIconTint = NSColor(srgbRed: 0.98, green: 0.80, blue: 0.44, alpha: 0.96)
+    static let folderIconBackground = NSColor(srgbRed: 0.92, green: 0.64, blue: 0.20, alpha: 0.18)
+    static let folderIconBorder = NSColor(srgbRed: 0.98, green: 0.78, blue: 0.40, alpha: 0.34)
+    static let folderBadgeText = NSColor(srgbRed: 0.98, green: 0.84, blue: 0.54, alpha: 0.95)
+    static let folderBadgeBackground = NSColor(srgbRed: 0.92, green: 0.64, blue: 0.20, alpha: 0.16)
+    static let folderBadgeBorder = NSColor(srgbRed: 0.98, green: 0.78, blue: 0.40, alpha: 0.32)
 }
 
 enum CommandPaletteKeyAction: Equatable {
@@ -1314,29 +1326,76 @@ private final class CommandPaletteCellView: NSTableCellView {
         applyLayerColors()
     }
 
+    private func badgePalette(for style: AppCommandBadgeStyle?) -> (
+        iconTint: NSColor,
+        iconBackground: NSColor,
+        iconBorder: NSColor,
+        badgeText: NSColor,
+        badgeBackground: NSColor,
+        badgeBorder: NSColor
+    ) {
+        switch style {
+        case .skill:
+            return (
+                CommandPaletteColors.skillIconTint,
+                CommandPaletteColors.skillIconBackground,
+                CommandPaletteColors.skillIconBorder,
+                CommandPaletteColors.skillBadgeText,
+                CommandPaletteColors.skillBadgeBackground,
+                CommandPaletteColors.skillBadgeBorder
+            )
+        case .file:
+            return (
+                CommandPaletteColors.fileIconTint,
+                CommandPaletteColors.fileIconBackground,
+                CommandPaletteColors.fileIconBorder,
+                CommandPaletteColors.fileBadgeText,
+                CommandPaletteColors.fileBadgeBackground,
+                CommandPaletteColors.fileBadgeBorder
+            )
+        case .folder:
+            return (
+                CommandPaletteColors.folderIconTint,
+                CommandPaletteColors.folderIconBackground,
+                CommandPaletteColors.folderIconBorder,
+                CommandPaletteColors.folderBadgeText,
+                CommandPaletteColors.folderBadgeBackground,
+                CommandPaletteColors.folderBadgeBorder
+            )
+        case nil:
+            return (
+                CommandPaletteColors.primaryText,
+                CommandPaletteColors.iconBackground,
+                CommandPaletteColors.iconBorder,
+                CommandPaletteColors.secondaryText,
+                CommandPaletteColors.iconBackground,
+                CommandPaletteColors.iconBorder
+            )
+        }
+    }
+
     private func applyLayerColors() {
-        let isSkillBadge = command?.badge?.style == .skill
+        let palette = badgePalette(for: command?.badge?.style)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            iconContainerView.layer?.backgroundColor = (
-                isSkillBadge ? CommandPaletteColors.skillIconBackground : CommandPaletteColors.iconBackground
-            ).cgColor
-            iconContainerView.layer?.borderColor = (
-                isSkillBadge ? CommandPaletteColors.skillIconBorder : CommandPaletteColors.iconBorder
-            ).cgColor
-            badgeContainerView.layer?.backgroundColor = CommandPaletteColors.skillBadgeBackground.cgColor
-            badgeContainerView.layer?.borderColor = CommandPaletteColors.skillBadgeBorder.cgColor
+            iconContainerView.layer?.backgroundColor = palette.iconBackground.cgColor
+            iconContainerView.layer?.borderColor = palette.iconBorder.cgColor
+            badgeContainerView.layer?.backgroundColor = palette.badgeBackground.cgColor
+            badgeContainerView.layer?.borderColor = palette.badgeBorder.cgColor
         }
     }
 
     private func updateContent() {
+        let palette = badgePalette(for: command?.badge?.style)
+        let isPathItem = command?.badge?.style == .file || command?.badge?.style == .folder
         titleLabel.stringValue = command?.title ?? ""
+        categoryLabel.lineBreakMode = isPathItem ? .byTruncatingMiddle : .byTruncatingTail
         categoryLabel.stringValue = command?.subtitle ?? command.map(Self.categoryTitle(for:)) ?? ""
 
         if let badge = command?.badge {
             shortcutLabel.isHidden = true
             badgeContainerView.isHidden = false
             badgeLabel.stringValue = badge.text
-            badgeLabel.textColor = CommandPaletteColors.skillBadgeText
+            badgeLabel.textColor = palette.badgeText
             titleTrailingToShortcutConstraint?.isActive = false
             titleTrailingToBadgeConstraint?.isActive = true
         } else {
@@ -1358,10 +1417,7 @@ private final class CommandPaletteCellView: NSTableCellView {
         iconView.image =
             command.map(Self.icon(for:))
             ?? NSImage(systemSymbolName: "command", accessibilityDescription: nil)
-        let iconTint = command?.badge?.style == .skill
-            ? CommandPaletteColors.skillIconTint
-            : CommandPaletteColors.primaryText
-        iconView.contentTintColor = iconView.image?.isTemplate == true ? iconTint : nil
+        iconView.contentTintColor = iconView.image?.isTemplate == true ? palette.iconTint : nil
         alphaValue = command?.isEnabled == false ? 0.45 : 1
         titleLabel.textColor = CommandPaletteColors.primaryText
         categoryLabel.textColor = CommandPaletteColors.secondaryText

@@ -175,7 +175,15 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private var closingHerdrPaneIDs: Set<PaneID> = []
     var herdrCoreClient = HerdrCoreClient.shared
     var nativeAgentSettingsStore = NativeAgentSettingsStore.shared
-    var nativeAgentAdapterFactoryForTesting: AgentSessionPaneController.AdapterFactory?
+    var nativeAgentAdapterFactoryForTesting: AgentSessionPaneController.AdapterFactory? {
+        didSet { testingInProcessService = nil }
+    }
+    var nativeAgentSessionServiceForTesting: (any AgentSessionService)?
+    var runningAgentClosePromptHandler: ((AgentSessionPaneController) -> PaneCloseIntent?)?
+    private var testingInProcessService: InProcessAgentSessionService?
+    private var daemonSessionsTask: Task<Void, Never>?
+    private var latestDaemonSessionSummaries: [AgentRuntimeSessionSummary] = []
+    private var hasReceivedDaemonSessionBaseline = false
     var fileLinkOpener = WorkspaceFileLinkOpener()
     var neovimProcessHintOverrideForTesting: (@MainActor (TerminalPaneController, Bool, Int?, Int) -> NeovimPaneProcessHint?)?
     private var agentObserver: NSObjectProtocol?
@@ -420,6 +428,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     deinit {
         MainActor.assumeIsolated {
             if let agentObserver { NotificationCenter.default.removeObserver(agentObserver) }
+            daemonSessionsTask?.cancel()
             agentNavigationTask?.cancel()
             fileLinkOpenTask?.cancel()
             if let sidebarMouseMonitor { NSEvent.removeMonitor(sidebarMouseMonitor) }
@@ -666,6 +675,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             workingDirectory: cwd,
             activeThreadID: activeThreadID,
             threadStore: threadStore,
+            sessionService: threadStore === AgentThreadStore.shared ? resolvedNativeAgentSessionService : nil,
             beforeLoad: { [weak targetPane] in
                 await targetPane?.persistCurrentThreadNow()
             },
@@ -716,9 +726,45 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         pane.openComposerSkillsPalette(initialQuery: initialQuery)
     }
 
+    func makeComposerFilesPalettePage(forPaneID paneID: PaneID) -> CommandPalettePage {
+        guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else {
+            return AgentSessionsPalettePage.emptyPlaceholder()
+        }
+        return pane.makeFilesPalettePage()
+    }
+
+    func openComposerFilesPalette(forPaneID paneID: PaneID, initialQuery: String = "") {
+        guard let pane = paneController(withID: paneID) as? AgentSessionPaneController else { return }
+        pane.openComposerFilesPalette(initialQuery: initialQuery)
+    }
+
     func openAgentSession(summary: AgentThreadSummary, preferredPaneID: PaneID? = nil) {
         nativeAgentSettingsStore.recordLastUsedProvider(summary.activeProviderID)
-        // 1. If the session is already open in a pane in the active workspace/sidebar, focus it.
+
+        // 1. If invoked from a specific idle Agent Chat pane, load directly into that pane
+        //    even if another pane is already showing the same threadID (multi-pane live sync).
+        if let preferredPaneID,
+           let targetPane = paneController(withID: preferredPaneID) as? AgentSessionPaneController,
+           !targetPane.state.isBusy {
+            targetPane.loadThread(id: summary.id)
+            handlePaneFocusRequest(withID: targetPane.id)
+            applyFocusedPaneResponder(forceReactivate: true)
+            return
+        }
+
+        // 2. If the currently focused pane is an idle Agent Chat pane not already showing this thread,
+        //    load it in place (allowing multiple panes to subscribe to the same threadID).
+        if preferredPaneID == nil,
+           let focusedAgent = focusedPaneController as? AgentSessionPaneController,
+           !focusedAgent.state.isBusy,
+           focusedAgent.state.threadID != summary.id {
+            focusedAgent.loadThread(id: summary.id)
+            handlePaneFocusRequest(withID: focusedAgent.id)
+            applyFocusedPaneResponder(forceReactivate: true)
+            return
+        }
+
+        // 3. If the session is already open in a pane in the active workspace/sidebar, focus it.
         for tab in [selectedTabState, sidebar.tab].compactMap({ $0 }) {
             for case let pane as AgentSessionPaneController in tab.paneControllers.values {
                 if pane.state.threadID == summary.id {
@@ -729,21 +775,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             }
         }
 
-        // 2. If the targeted or currently focused pane is an idle Agent Chat pane, load in place.
-        let targetPane: AgentSessionPaneController? = {
-            if let preferredPaneID {
-                return paneController(withID: preferredPaneID) as? AgentSessionPaneController
-            }
-            return focusedPaneController as? AgentSessionPaneController
-        }()
-        if let targetPane, !targetPane.state.isBusy {
-            targetPane.loadThread(id: summary.id)
-            handlePaneFocusRequest(withID: targetPane.id)
-            applyFocusedPaneResponder(forceReactivate: true)
-            return
-        }
-
-        // 3. Otherwise open it in a new Agent Chat pane (blocked in Remote Herdr workspaces).
+        // 4. Otherwise open it in a new Agent Chat pane (blocked in Remote Herdr workspaces).
         guard canCreateNativeAgentPane else {
             NSSound.beep()
             return
@@ -848,6 +880,36 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
     @objc func closePane(_: Any?) {
         guard let paneController = focusedPaneController else {
+            return
+        }
+
+        if let agentPane = paneController as? AgentSessionPaneController {
+            if agentPane.hasActiveTurn {
+                let chosenIntent: PaneCloseIntent?
+                if let handler = runningAgentClosePromptHandler {
+                    chosenIntent = handler(agentPane)
+                } else {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Agent Turn Still Running"
+                    alert.informativeText = "This agent is still working. You can keep it running in the background (reopen anytime from Agents or /sessions) or stop the turn now."
+                    alert.addButton(withTitle: "Keep Running in Background")
+                    alert.addButton(withTitle: "Stop Turn & Close")
+                    alert.addButton(withTitle: "Cancel")
+                    switch alert.runModal() {
+                    case .alertFirstButtonReturn:
+                        chosenIntent = .detach
+                    case .alertSecondButtonReturn:
+                        chosenIntent = .terminate
+                    default:
+                        chosenIntent = nil
+                    }
+                }
+                guard let chosenIntent else { return }
+                performClosePane(withID: agentPane.id, intent: chosenIntent)
+                return
+            }
+            performClosePane(withID: agentPane.id, intent: .terminate)
             return
         }
 
@@ -1315,6 +1377,26 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         return FileManager.default.homeDirectoryForCurrentUser.path
     }
 
+    var resolvedNativeAgentSessionService: any AgentSessionService {
+        if let service = nativeAgentSessionServiceForTesting {
+            return service
+        }
+        if let testFactory = nativeAgentAdapterFactoryForTesting {
+            if let existing = testingInProcessService {
+                return existing
+            }
+            let created = InProcessAgentSessionService(
+                threadStore: .shared,
+                adapterFactory: { spec in
+                    MainActorAdapterProxy(providerID: spec.providerID, factory: testFactory)
+                }
+            )
+            testingInProcessService = created
+            return created
+        }
+        return SanttyAgentServiceRegistry.shared.productionService
+    }
+
     func makeAgentSessionPaneController(
         id: PaneID = UUID(),
         providerID: NativeAgentProviderID = .antigravity,
@@ -1325,7 +1407,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         reasoningEffort: String? = nil,
         permissionMode: NativeAgentPermissionMode? = nil,
         zoomScale: CGFloat? = nil,
-        adapterFactory: @escaping AgentSessionPaneController.AdapterFactory = AgentSessionPaneController.defaultAdapterFactory
+        adapterFactory: AgentSessionPaneController.AdapterFactory? = nil
     ) -> AgentSessionPaneController {
         let resolvedCWD = workingDirectory?.isEmpty == false
             ? workingDirectory!
@@ -1341,8 +1423,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             permissionMode: permissionMode,
             zoomScale: zoomScale,
             settingsStore: nativeAgentSettingsStore,
-            adapterFactory: nativeAgentAdapterFactoryForTesting ?? adapterFactory
+            sessionService: adapterFactory == nil ? resolvedNativeAgentSessionService : nil,
+            adapterFactory: adapterFactory ?? nativeAgentAdapterFactoryForTesting
         )
+        pane.isSessionSharedWithOtherPane = { [weak self, weak pane] in
+            guard let self, let pane else { return false }
+            let targetThreadID = pane.state.threadID
+            return self.allNativeAgentPanes().contains { $0.id != pane.id && $0.state.threadID == targetThreadID }
+        }
         pane.updateAppearance()
         pane.onFocusRequest = { [weak self] paneID in
             self?.handlePaneFocusRequest(withID: paneID)
@@ -1759,19 +1847,19 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         return (fractions, neighboringIndex)
     }
 
-    private func performClosePane(withID paneID: PaneID) {
+    private func performClosePane(withID paneID: PaneID, intent: PaneCloseIntent = .terminate) {
         guard let tabState = tabState(containing: paneID) else {
             return
         }
 
-        performClosePane(withID: paneID, in: tabState)
+        performClosePane(withID: paneID, in: tabState, intent: intent)
     }
 
-    private func performClosePane(withID paneID: PaneID, in tabState: WorkspaceTabState, forCLI: Bool = false, resourcesClosed: Bool = false) {
+    private func performClosePane(withID paneID: PaneID, in tabState: WorkspaceTabState, forCLI: Bool = false, intent: PaneCloseIntent = .terminate, resourcesClosed: Bool = false) {
         guard !isClosingWindow else { return }
-        if !resourcesClosed, let pane = tabState.paneControllers[paneID], closeHerdrPanes([pane], then: { [weak self, weak tabState] in
+        if !resourcesClosed, let pane = tabState.paneControllers[paneID], closeHerdrPanes([pane], intent: intent, then: { [weak self, weak tabState] in
             guard let self, let tabState else { return }
-            self.performClosePane(withID:paneID,in:tabState,forCLI:forCLI,resourcesClosed:true)
+            self.performClosePane(withID:paneID,in:tabState,forCLI:forCLI,intent:intent,resourcesClosed:true)
         }) { return }
 
         if tabState === sidebar.tab {
@@ -1916,6 +2004,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         tabState.removePaneFromFocusHistory(paneID)
         if removed is AgentSessionPaneController {
             herdrCoreClient.agents.removeNativeAgent(paneID)
+            if !latestDaemonSessionSummaries.isEmpty {
+                reconcileDaemonAgents(baseline: false)
+            }
         }
     }
 
@@ -3794,6 +3885,76 @@ extension WorkspaceViewController {
                 }
             })
         }
+        if nativeAgentSessionServiceForTesting != nil
+            || (nativeAgentAdapterFactoryForTesting == nil && NSClassFromString("XCTestCase") == nil) {
+            startDaemonAgentMonitoring()
+        }
+    }
+
+    func startDaemonAgentMonitoring() {
+        daemonSessionsTask?.cancel()
+        hasReceivedDaemonSessionBaseline = false
+        let service = resolvedNativeAgentSessionService
+        daemonSessionsTask = Task { @MainActor [weak self] in
+            let stream = await service.subscribeRuntimeSessions()
+            for await summaries in stream {
+                if Task.isCancelled { break }
+                guard let self, !self.isClosingWindow else { break }
+                self.latestDaemonSessionSummaries = summaries
+                let isBaseline = !self.hasReceivedDaemonSessionBaseline
+                self.hasReceivedDaemonSessionBaseline = true
+                self.reconcileDaemonAgents(baseline: isBaseline)
+            }
+        }
+    }
+
+    private func reconcileDaemonAgents(baseline: Bool = false) {
+        let openThreadIDs = Set(allNativeAgentPanes().map(\.state.threadID))
+        let updates: [DaemonAgentSessionUpdate] = latestDaemonSessionSummaries.compactMap { summary in
+            // Avoid duplicating threads already represented by an open NativeAgent pane.
+            guard !openThreadIDs.contains(summary.threadID) else { return nil }
+            let descriptor = nativeAgentSettingsStore.descriptor(for: summary.providerID)
+            let agent = AgentKind(
+                rawValue: summary.providerID.rawValue,
+                displayName: descriptor?.displayName ?? summary.providerDisplayName
+            )
+            let displayState: AgentSessionDisplayState = {
+                if summary.hasPendingApproval || summary.hasPendingQuestion {
+                    return .waitingForUser
+                }
+                if summary.isBusy {
+                    return .running
+                }
+                if case .failed = summary.connectionState {
+                    return .failed
+                }
+                return .idle
+            }()
+            let notable: NativeAgentNotableEvent? = summary.lastNotableEvent.map { event in
+                let eventState: AgentSessionDisplayState = switch event.kind {
+                case .waitingApproval, .waitingQuestion: .waitingForUser
+                case .turnCompleted: .turnCompleted
+                case .turnFailed: .failed
+                }
+                return NativeAgentNotableEvent(
+                    deduplicationKey: event.deduplicationKey,
+                    state: eventState,
+                    verb: event.verb,
+                    body: event.body
+                )
+            }
+            return DaemonAgentSessionUpdate(
+                threadID: summary.threadID,
+                agent: agent,
+                title: summary.title,
+                workingDirectory: summary.workingDirectory,
+                state: displayState,
+                message: summary.statusMessage,
+                updatedAt: summary.updatedAt,
+                notableEvent: notable
+            )
+        }
+        herdrCoreClient.agents.reconcileDaemonAgents(updates, baseline: baseline)
     }
 
     private func agentLocation(_ binding: HerdrTerminalBinding) -> (UUID, WorkspaceTabState, TerminalPaneController)? {
@@ -3846,6 +4007,14 @@ extension WorkspaceViewController {
                 paneName: paneName,
                 location: [workspace.name, tab.displayTitle].joined(separator: " › ")
             )
+
+        case let .daemonThread(threadID):
+            if let summary = latestDaemonSessionSummaries.first(where: { $0.threadID == threadID }) {
+                let folder = URL(fileURLWithPath: summary.workingDirectory).lastPathComponent
+                let location = folder.isEmpty ? "Background · santtyd" : "Background · \(folder)"
+                return AgentTerminalContext(paneName: summary.title, location: location)
+            }
+            return AgentTerminalContext(paneName: nil, location: "Background · santtyd")
         }
     }
 
@@ -3863,6 +4032,9 @@ extension WorkspaceViewController {
             return tab.isPaneTiled(pane.id)
                 || tab.activeDetachedPaneID == pane.id
                 || tab.activeFloatingPaneState?.paneID == pane.id
+        case .daemonThread:
+            // Detached background daemon sessions have no visible pane until reopened.
+            return false
         }
     }
 
@@ -3875,6 +4047,9 @@ extension WorkspaceViewController {
     private func reconcileNativeAgents() {
         let updates = allNativeAgentPanes().map(\.agentStatusUpdate)
         herdrCoreClient.agents.reconcileNativeAgents(updates)
+        if !latestDaemonSessionSummaries.isEmpty {
+            reconcileDaemonAgents(baseline: false)
+        }
     }
 
     private func updateAgentPresentation() {
@@ -3920,7 +4095,53 @@ extension WorkspaceViewController {
             navigateToAgent(binding)
         case let .nativePane(paneID):
             navigateToNativeAgentPane(paneID)
+        case let .daemonThread(threadID):
+            navigateToDaemonThread(threadID)
         }
+    }
+
+    func navigateToDaemonThread(_ threadID: UUID) {
+        guard !isClosingWindow else { return }
+        // 1. If an open pane already shows this threadID, focus it.
+        if let existing = allNativeAgentPanes().first(where: { $0.state.threadID == threadID }) {
+            navigateToNativeAgentPane(existing.id)
+            return
+        }
+        // 2. Otherwise open a new NativeAgent pane bound to this background daemon threadID.
+        let summary = latestDaemonSessionSummaries.first(where: { $0.threadID == threadID })
+        let providerID = summary?.providerID ?? nativeAgentSettingsStore.resolvedDefaultProviderID()
+        let cwd = summary?.workingDirectory ?? resolvedWorkingDirectoryForNewAgentPane()
+        guard canCreateNativeAgentPane else {
+            // Switch to a local/non-remote workspace if currently on a remote workspace.
+            if let localWorkspace = localWorkspaceStates.first(where: { $0.remote == nil }) {
+                selectLocalWorkspace(localWorkspace.id)
+            }
+            guard canCreateNativeAgentPane else {
+                rootView.toolbarView.showNavigationStatus("Agent unavailable: Switch to a local workspace to open this background session")
+                return
+            }
+            splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) {
+                self.makeAgentSessionPaneController(
+                    providerID: providerID,
+                    workingDirectory: cwd,
+                    threadID: threadID
+                )
+            }
+            reconcileNativeAgents()
+            rootView.toolbarView.showNavigationStatus(nil)
+            updateAgentPresentation()
+            return
+        }
+        splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) {
+            self.makeAgentSessionPaneController(
+                providerID: providerID,
+                workingDirectory: cwd,
+                threadID: threadID
+            )
+        }
+        reconcileNativeAgents()
+        rootView.toolbarView.showNavigationStatus(nil)
+        updateAgentPresentation()
     }
 
     func navigateToAgent(_ binding: HerdrTerminalBinding) {
@@ -4997,6 +5218,9 @@ extension WorkspaceViewController {
                     isInCurrentWorkspace = false
                     isCurrent = false
                 }
+            case .daemonThread:
+                isInCurrentWorkspace = false
+                isCurrent = false
             }
             let subtitle = [session.paneTitle, session.location, session.statusText, session.message]
                 .compactMap { $0 }

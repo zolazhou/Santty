@@ -49,7 +49,15 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         case let .nativePane(paneID):
             content.userInfo = ["nativeAgentPaneID": paneID.uuidString]
             return UNNotificationRequest(identifier: "native.agent." + message.id, content: content, trigger: nil)
+        case let .daemonThread(threadID):
+            content.userInfo = ["daemonThreadID": threadID.uuidString]
+            return UNNotificationRequest(identifier: "daemon.agent." + message.id, content: content, trigger: nil)
         }
+    }
+
+    static func daemonThreadID(from userInfo: [AnyHashable: Any]) -> UUID? {
+        guard let raw = userInfo["daemonThreadID"] as? String else { return nil }
+        return UUID(uuidString: raw)
     }
 
     static func target(from userInfo: [AnyHashable: Any]) -> HerdrTerminalBinding? {
@@ -69,6 +77,9 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         if let paneID = nativeAgentPaneID(from: userInfo) {
             return .nativePane(paneID)
         }
+        if let threadID = daemonThreadID(from: userInfo) {
+            return .daemonThread(threadID)
+        }
         return nil
     }
 
@@ -78,6 +89,9 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         if identifier.hasPrefix("native.agent.") {
             return String(identifier.dropFirst("native.agent.".count))
+        }
+        if identifier.hasPrefix("daemon.agent.") {
+            return String(identifier.dropFirst("daemon.agent.".count))
         }
         return nil
     }
@@ -89,6 +103,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             let messageID = Self.messageID(fromNotificationIdentifier: response.notification.request.identifier)
             let encoded = info["herdrTarget"] as? String
             let nativePaneIDString = info["nativeAgentPaneID"] as? String
+            let daemonThreadIDString = info["daemonThreadID"] as? String
             Task { @MainActor [weak self] in
                 if let encoded, let binding = Self.target(from: ["herdrTarget": encoded]) {
                     if let messageID { self?.onReadMessage?(messageID) }
@@ -96,6 +111,9 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
                 } else if let nativePaneIDString, let paneID = UUID(uuidString: nativePaneIDString) {
                     if let messageID { self?.onReadMessage?(messageID) }
                     self?.onActivate?(.nativePane(paneID))
+                } else if let daemonThreadIDString, let threadID = UUID(uuidString: daemonThreadIDString) {
+                    if let messageID { self?.onReadMessage?(messageID) }
+                    self?.onActivate?(.daemonThread(threadID))
                 }
             }
         }
