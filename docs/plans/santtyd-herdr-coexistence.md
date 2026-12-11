@@ -43,11 +43,11 @@
                  │                │   │  - Event Log (seq) + Snapshot      │
                  │ - PTY 托管     │   │  - Approval Coordinator            │
                  │ - VT 快照      │   │  - Thread SQLite Store (单一权威)  │
-                 │ - OSC 7501     │   │  - Remote Gateway (Phase 2)        │
-                 │ - hc machine   │   │  - HerdrBridge (Phase 2, 供移动端) │
-                 │ - doc sync     │   └─────────────────▲──────────────────┘
-                 └────────────────┘                     │
-                                                        │ WebSocket / TLS (Phase 2)
+                 │ - OSC 7501     │   │  - Linux Remote Runtime (Phase 2)  │
+                 │ - hc machine   │   │  - Mobile Gateway & HerdrBridge    │
+                 │ - doc sync     │   │    (Phase 3)                       │
+                 └────────────────┘   └─────────────────▲──────────────────┘
+                                                        │ WebSocket / TLS (Phase 3)
                                                         │ (Tailscale / SSH / Relay)
                                           ┌─────────────┴─────────────┐
                                           │    Santty Mobile / Web    │
@@ -60,7 +60,7 @@
 | 组件 | 负责内容 | 明确不负责 |
 | --- | --- | --- |
 | **`herdr-core`（官方）** | 本地/远程 PTY 终端、VT 屏幕与历史快照、OSC 7501 终端内 Agent 状态、`herdr-app` 共享文档、`hc machine` 远程机器管理 | NativeAgent 协议解析、结构化聊天记录、NativeAgent 审批流 |
-| **`santtyd`** | NativeAgent 进程生命周期托管、协议适配器、有序事件流与重放、多端审批仲裁、`threads.sqlite` 独占读写、离线通知触发；Phase 2 起作为移动端统一网关（按需通过 `hc connect` 桥接 `herdr-core` 终端） | 在 Phase 1–2 重写 PTY / VT 引擎；直接修改 `herdr-core` 内部状态文件 |
+| **`santtyd`** | NativeAgent 进程生命周期托管、协议适配器、有序事件流与重放、多端审批仲裁、`threads.sqlite` 独占读写、离线通知触发；Phase 2 起可部署至远端 Linux 开发机托管远程 NativeAgent；Phase 3 起作为移动端统一网关（按需通过 `hc connect` 桥接 `herdr-core` 终端） | 在 Phase 1–3 重写 PTY / VT 引擎；直接修改 `herdr-core` 内部状态文件 |
 | **Santty 桌面端 UI** | 窗口/分屏/标签布局、Timeline 渲染、Composer 输入、聚焦与快捷键；作为 `herdr-core` 和 `santtyd` 的薄客户端 | 直接持有 backend Agent 子进程；直写 `threads.sqlite` |
 | **Santty 移动端（远期）** | 仅对接 `santtyd` 一套协议：查看/续接 NativeAgent 会话、审批工具调用、接收推送；按需通过 `santtyd` 桥接查看/操作终端 | 直接管理多种协议和零散连接 |
 
@@ -87,7 +87,7 @@ Client Connections (Santty macOS / Mobile / CLI)
 1. **协议握手唯一性**：`initialize`、`session/new` / `session/resume`、`JSON-RPC id` 分配只在 `santtyd` 与 backend 之间发生一次，多端 attach 或重连不会打乱协议状态。
 2. **断线无损续传**：每条标准化 `AgentSessionEvent` 在 `santtyd` 内分配单调递增序号 `seq`。UI 断开后重连只需发送 `session.subscribe(threadID, afterSeq)`，即可精确补齐断开期间的文本 delta、thinking、tool call 进度与状态变化。
 3. **审批挂起与多端互斥**：当 backend 发出 `approvalRequested`（JSON-RPC server request）时，`santtyd` 保持挂起等待，不因 UI 断开而取消或超时误拒；任意已认证客户端（Mac 或手机）提交决策后，`santtyd` 幂等回复 backend，并向所有订阅端广播 `approvalResolved`。
-4. **后台通知不依赖 GUI 存活**：`santtyd` 检测到 `waitingApproval`、`turnCompleted`、`turnFailed` 时，即使 Santty 桌面窗口已关闭，仍可发出系统通知或（Phase 2）移动端推送。
+4. **后台通知不依赖 GUI 存活**：`santtyd` 检测到 `waitingApproval`、`turnCompleted`、`turnFailed` 时，即使 Santty 桌面窗口已关闭，仍可发出系统通知或（Phase 3）移动端推送。
 
 ### 3.2 会话实体与生命周期语义
 
@@ -124,7 +124,8 @@ Client Connections (Santty macOS / Mobile / CLI)
 ### 4.1 传输层
 
 - **Phase 1（本机）**：Unix Domain Socket，路径为 `~/.santty/run/santtyd.sock`（支持 `SANTTY_HOME` / `SANTTY_DAEMON_SOCKET` 覆盖，目录 `0700`，socket `0600`），使用 NDJSON（LF 分隔 JSON-RPC 2.0）。
-- **Phase 2（移动端 / 远端）**：在同一套 JSON-RPC 方法与事件模型上挂接 WebSocket 传输层（优先运行在 Tailscale / WireGuard / SSH 隧道之上，并强制 Bearer Token / 设备配对鉴权）。
+- **Phase 2（远端 Linux 开发机）**：复用同一套 NDJSON Unix Socket 协议，通过 SSH Unix Socket 转发（`ssh -L` / `stdio` 代理）直连远端主机上的 `~/.santty/run/santtyd.sock`，零公网端口暴露。
+- **Phase 3（移动端）**：在同一套 JSON-RPC 方法与事件模型上挂接 WebSocket 传输层（优先运行在 Tailscale / WireGuard / SSH 隧道之上，并强制 Bearer Token / 设备配对鉴权）。
 
 ### 4.2 核心 RPC 方法
 
@@ -251,7 +252,7 @@ struct AgentSession: Codable, Sendable, Equatable {
 
 ---
 
-## 7. 移动端接入设计（Phase 2 细化）
+## 7. 移动端接入设计（Phase 3 细化）
 
 ### 7.1 为什么由 `santtyd` 做移动端统一入口
 
@@ -270,21 +271,22 @@ struct AgentSession: Codable, Sendable, Equatable {
 
 - **现状（已实现本地图片托管）**：当前代码已通过 `AgentImageAttachmentStore`（`Packages/SanttyAgentRuntime/Sources/SanttyAgentRuntime/History/AgentImageAttachmentStore.swift`）实现图片附件的内容寻址本地托管——用户附加或内联引用的图片会被原子归档至 `~/.santty/threads/attachments/<sha256-prefix>.<ext>`（`0700/0600` 权限、单文件上限 25 MiB），并由 `AgentThreadStore` 在删除线程时基于引用计数自动清理孤儿文件。
 - **Phase 1 迁移**：`AgentImageAttachmentStore` 随 `AgentThreadStore` 一并迁入 `santtyd` 独占管理，由 daemon 负责归档与孤儿清理。
-- **Phase 2 跨设备补齐**：
-  - 目前 `turns.user_images_json` 仍保存指向 `attachments/` 的 Mac 本地绝对路径，且非图片文件附件（`nonImageAttachments`）仍直接引用原始工作区/本机路径。
-  - 面向移动端接入时，直接复用现有 `AgentImageAttachmentStore` 内容寻址存储：在协议层用稳定的内容 ID（如 `attachmentID = "<digest>.<ext>"`，本机由 `santtyd` 解析回托管目录路径）替代裸绝对路径，并在 `santtyd` 上暴露 `attachment.upload` / `attachment.get`（按需扩展至非图片附件），使移动端无需依赖 Mac 文件路径即可上传与预览附件。
+- **Phase 2 / Phase 3 跨设备补齐**：
+  - 目前 `turns.user_images_json` 仍保存指向 `attachments/` 的本机绝对路径，且非图片文件附件（`nonImageAttachments`）仍直接引用原始工作区/本机路径。
+  - 面向远端 Linux Workspace（Phase 2）与移动端（Phase 3）接入时，直接复用现有 `AgentImageAttachmentStore` 内容寻址存储：在协议层用稳定的内容 ID（如 `attachmentID = "<digest>.<ext>"`，由对应主机上的 `santtyd` 解析回托管目录路径）替代裸本机路径，并在 `santtyd` 上暴露 `attachment.upload` / `attachment.get`（按需扩展至非图片附件），使客户端无需依赖远端文件系统路径即可上传与预览附件。
 
 ### 7.3 安全边界
 
 - **Phase 1 默认仅监听本地 Unix Socket**，不开放任何网络端口。
-- **Phase 2 远程监听默认关闭**，需用户在 `Settings → Agents / Remote` 显式开启。
+- **Phase 2 远端 Linux 接入复用 SSH 隧道 / Unix Socket 转发**，远端 `santtyd` 同样仅监听本机 `0700/0600` Unix Socket，不监听公网端口。
+- **Phase 3 移动端远程监听默认关闭**，需用户在 `Settings → Agents / Remote` 显式开启。
 - 网络接入优先推荐 **Tailscale / WireGuard / SSH 隧道**，不要求把明文服务暴露到公网；传输层强制认证，诊断导出继续遵守 Santty 既有原则，不包含 token、环境变量、原始命令与对话正文。
 
 ---
 
 ## 8. 分阶段实施路线图与验收标准
 
-### Phase 0：进程内解耦（无新进程，低风险重构）
+### Phase 0：进程内解耦（已完成）
 
 - **改动**：
   1. 将 `Santty/Sources/NativeAgents/` 拆分为清晰的两层：跨平台 Local Swift Package `Packages/SanttyAgentRuntime/`（按 6.2 清单剥离 `AppKit`/`UniformTypeIdentifiers`/`OSLog`/`CryptoKit`/系统 `SQLite3` 等 Apple 专有依赖）与 `NativeAgentsUI`（保留在 macOS App target 中的 AppKit 视图、FSEvents 文件索引与设置绑定）。
@@ -296,7 +298,7 @@ struct AgentSession: Codable, Sendable, Equatable {
   - `Packages/SanttyAgentRuntime/` 可通过 `swift test` 独立构建测试（为后续 Linux 交叉编译打好基础）；
   - 关闭含运行中 NativeAgent 的窗口（不退出 App）再重开，对话流继续进行不中断。
 
-### Phase 1：本地 `santtyd` 落地（跨重启 / 崩溃 / 升级不中断）
+### Phase 1：本地 `santtyd` 落地与 `~/.santty/` 统一状态目录（已完成）
 
 - **改动**：
   1. 在 `Packages/SanttyAgentRuntime/` 中新增 `santtyd` 可执行 target，并在 `Project.swift` 打包进 `Contents/Helpers/santtyd`。
@@ -309,21 +311,28 @@ struct AgentSession: Codable, Sendable, Equatable {
   3. 同时打开两个视图/客户端订阅同一 `threadID`：一边发消息或审批，另一边实时同步且无重复提交。
   4. `herdr-core` 终端功能、共享工作区同步与既有测试全部不受影响。
 
-### Phase 2：移动端接入与统一 Inbox
+### Phase 2：Linux 交叉编译与远端 Workspace NativeAgent（当前下一阶段）
 
 - **改动**：
-  1. 为 `santtyd` 增加 WebSocket 远程接入层与设备配对鉴权。
-  2. 实现离线通知通道（`waitingApproval` / `turnCompleted` / `turnFailed`）。
-  3. 基于现有 `AgentImageAttachmentStore` 补齐协议层的 `attachmentID` 抽象与远程 `attachment.upload` / `attachment.get` 端点。
-  4. 增加 `HerdrBridge`，将 `herdr-core` 终端列表、PTY 流与 OSC 7501 状态统一汇总至 `santtyd` 协议，供移动端统一消费。
+  1. **静态 Linux `santtyd` 构建链**：在 `Packages/SanttyAgentRuntime/` 补齐内嵌 SQLite amalgamation C target（`CSQLite`，开启 FTS5，兼容 `musl`），编写可复现的交叉编译脚本（基于 `swiftly` + Swift Static Linux SDK）产出 `x86_64` / `aarch64` 零依赖单文件 `santtyd`。
+  2. **远端 `santtyd` 部署与 SSH 传输层**：复用现有 `hc machine` profile 的 SSH 目标信息，在 Mac 端通过 SSH Unix Socket 转发（或 `santtyd` 远端启动/探测）连接远端 Linux 主机上的 `~/.santty/run/santtyd.sock`，不开放任何公网端口，支持断线自动重连与 `afterSeq` 增量补发。
+  3. **放开远端 Workspace 的 NativeAgent 支持**：解除 `SavedWorkspace` / `WorkspaceViewController` 中对远端 workspace 创建 Agent Pane 的限制；将每个远端 workspace（按 `coreID` / machine profile）路由到对应的远端 `SanttyDaemonClient` 实例；确保远端 Agent 的工作目录、文件补全、Git diff、技能发现全部在远端执行，绝不落回 Mac 本地文件系统检查。
+  4. **跨主机图片附件上传/拉取**：补齐 `attachment.upload` / `attachment.get` 与 `attachmentID` 协议，使在 Mac 上拖拽/粘贴到远端 Agent Pane 的图片能安全归档到远端 `~/.santty/threads/attachments/` 并在 Mac 端缩略图/灯箱正常预览。
+  5. **统一 Agents 面板聚合远端会话**：将各已连接远端 `santtyd` 的运行中/待审批会话按主机身份（`coreID` / machine）隔离聚合进 Agents 面板。
 - **验收**：
-  - 手机端（PWA / 原生 iOS）通过 Tailscale 或 SSH 隧道连接 Mac 上运行的 `santtyd`：能查看 Mac 上正在进行的 NativeAgent 会话、实时看流式输出、远程审批工具调用、发起新 turn，并在需要时切到 `herdr-core` 终端视图。
+  1. 在 macOS 上单条命令交叉编译出可在 Ubuntu/Debian/Alpine（`x86_64` 与 `aarch64`）无依赖直接运行的 `santtyd` 二进制并通过 Linux 侧测试。
+  2. 在 Santty 远端 Workspace 中打开 NativeAgent Pane（Codex / Claude Code / Pi / ACP 等装在远端 Linux 上的 Agent），正常对话、看 diff、审批工具调用，且 Mac 断网/重启 Santty 后重连无缝接续远端正在执行的 turn。
+  3. 远端 workspace 的 cwd / 文件索引 / 附件严格隔离，不触碰 Mac 本地文件系统，也不泄露 Mac 本地 CLI 控制 socket 到远端进程。
 
-### Phase 3（可选）：远端 Linux NativeAgent 与终端层再评估
+### Phase 3：移动端接入与统一 Inbox
 
-- 基于 `Packages/SanttyAgentRuntime/` + Static Linux SDK 产出 `x86_64` / `aarch64` 零依赖静态 `santtyd` 二进制，部署到远端 Linux 开发机（配合 `swiftly` 与构建脚本固化工具链版本）。
-- 放开远程 workspace 的 NativeAgent 创建限制（当前受 `SavedWorkspace.swift` 与 `WorkspaceViewController.swift` 中 `remote == nil` 约束），支持通过 SSH 转发或网络隧道连接远端开发机上的 `santtyd`。
-- 届时再根据真实痛点决定是否保留 `HerdrBridge → herdr-core`，或将 `santtyd` 内部的终端引擎替换为自研实现——此时桌面端与移动端协议均无需大改。
+- **改动**：
+  1. 为 `santtyd` 增加 WebSocket 远程接入层与设备配对鉴权（可选 `launchd` / `systemd --user` 常驻）。
+  2. 实现离线通知通道（`waitingApproval` / `turnCompleted` / `turnFailed`）。
+  3. 增加 `HerdrBridge`，将 `herdr-core` 终端列表、PTY 流与 OSC 7501 状态统一汇总至 `santtyd` 协议，供移动端统一消费。
+  4. 实现移动端客户端（PWA / 原生 iOS），并在此阶段按真实痛点再评估是否需要替换终端引擎。
+- **验收**：
+  - 手机端通过 Tailscale 或 SSH 隧道连接本机或远端 Linux 上运行的 `santtyd`：能查看正在进行的 NativeAgent 会话、实时看流式输出、远程审批工具调用、发起新 turn，并在需要时切到 `herdr-core` 终端视图。
 
 ---
 
