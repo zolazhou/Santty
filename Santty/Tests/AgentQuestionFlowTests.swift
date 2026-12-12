@@ -702,6 +702,88 @@ final class AgentQuestionFlowTests: XCTestCase {
         XCTAssertEqual(answers[2].customText, "https://santty.dev/auth")
     }
 
+    @MainActor
+    func testQuestionPanelOptionWrappingFitsFullCJKAndMultiLineText() {
+        let twoLineCJKOption = "(Recommended) 弹层/面板内支持：勾选文件、留空自动生成或先“生成预览再编辑”、切换 Commit / Push / PR 与新建分支"
+        let multiLineCJKOption = "(Recommended) 弹层/面板内支持：勾选文件、留空自动生成或先“生成预览再编辑”、切换 Commit / Push / PR 与新建分支，并在提交后自动刷新状态与 Diff，同时保留手动编辑能力与自定义分支名称设置"
+        let multiLineDescription = "详细说明：当选项说明文本较长并超过两行时，也应当完整换行展示，避免在容器内被静默裁切或隐藏最后一行文字。"
+
+        let request = AgentQuestionRequest(
+            id: "req-wrap",
+            title: "The agent has 4 questions.",
+            questions: [
+                AgentQuestionItem(
+                    id: "q1",
+                    prompt: "提交交互更偏好哪种方式？这是一个用来确认较长中文问题标题也能按真实行高完整换行的测试标题。",
+                    inputKind: .singleSelect,
+                    options: [
+                        AgentQuestionOption(id: "opt1", label: twoLineCJKOption),
+                        AgentQuestionOption(id: "opt2", label: multiLineCJKOption, description: multiLineDescription),
+                    ],
+                    allowsOther: true
+                ),
+            ]
+        )
+
+        let panel = AgentQuestionPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: 420), presentationMode: .embedded)
+        panel.applyTypography(AgentPaneTypography(baseFontSize: 16))
+        panel.update(pendingQuestions: [request])
+        let preferredH = panel.preferredHeight(forWidth: 720)
+        panel.frame = NSRect(x: 0, y: 0, width: 720, height: preferredH)
+        panel.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(panel.optionTitleLabels.count, 3)
+
+        // Prompt label must be tall enough for its actual NSTextFieldCell layout height.
+        let promptLabel = panel.promptTextField
+        let requiredPromptH = ceil(
+            promptLabel.cell!.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: promptLabel.bounds.width, height: .greatestFiniteMagnitude)
+            ).height
+        )
+        XCTAssertGreaterThanOrEqual(promptLabel.frame.height, requiredPromptH)
+
+        // Option 0: 2-line CJK option must fit its full cellSize (preventing AppKit from dropping line 2).
+        let firstTitle = panel.optionTitleLabels[0]
+        XCTAssertEqual(firstTitle.maximumNumberOfLines, 0)
+        let firstRequiredH = ceil(
+            firstTitle.cell!.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: firstTitle.bounds.width, height: .greatestFiniteMagnitude)
+            ).height
+        )
+        XCTAssertGreaterThan(firstRequiredH, 24, "Expected first CJK option to wrap onto at least 2 lines")
+        XCTAssertGreaterThanOrEqual(
+            firstTitle.frame.height,
+            firstRequiredH,
+            "Option title frame must be at least as tall as NSTextFieldCell's wrapping height"
+        )
+
+        // Option 1: 3+ line title and multi-line description must not be clamped to 2 lines.
+        let secondTitle = panel.optionTitleLabels[1]
+        XCTAssertEqual(secondTitle.maximumNumberOfLines, 0)
+        let secondRequiredH = ceil(
+            secondTitle.cell!.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: secondTitle.bounds.width, height: .greatestFiniteMagnitude)
+            ).height
+        )
+        XCTAssertGreaterThan(secondRequiredH, firstRequiredH, "Longer option should wrap beyond 2 lines")
+        XCTAssertGreaterThanOrEqual(secondTitle.frame.height, secondRequiredH)
+
+        let secondDesc = panel.optionDescriptionLabels[1]
+        XCTAssertFalse(secondDesc.isHidden)
+        XCTAssertEqual(secondDesc.maximumNumberOfLines, 0)
+        let secondDescRequiredH = ceil(
+            secondDesc.cell!.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: secondDesc.bounds.width, height: .greatestFiniteMagnitude)
+            ).height
+        )
+        XCTAssertGreaterThanOrEqual(secondDesc.frame.height, secondDescRequiredH)
+        XCTAssertGreaterThanOrEqual(
+            panel.optionRowFrames[1].height,
+            secondTitle.frame.height + secondDesc.frame.height + 16
+        )
+    }
+
     // MARK: - Timeline Feedback Card Cell (Image 1 Layout)
 
     @MainActor

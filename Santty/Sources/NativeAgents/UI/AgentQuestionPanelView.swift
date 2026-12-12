@@ -63,7 +63,10 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     var progressCounterText: String { progressView.counterText }
     var isProgressVisible: Bool { !progressView.isHidden }
     var promptText: String { promptLabel.stringValue }
+    var promptTextField: NSTextField { promptLabel }
     var optionRowFrames: [NSRect] { optionRows.map(\.frame) }
+    var optionTitleLabels: [NSTextField] { optionRows.map(\.titleTextField) }
+    var optionDescriptionLabels: [NSTextField] { optionRows.map(\.descriptionTextField) }
     var skipButtonFrame: NSRect { skipButton.frame }
     var primaryButtonFrame: NSRect { primaryButton.frame }
     var skipButtonLabelAlignment: NSTextAlignment { skipButton.effectiveLabelAlignment }
@@ -112,6 +115,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         promptLabel.textColor = ListPaneStyle.primaryTextColor
         promptLabel.lineBreakMode = .byWordWrapping
         promptLabel.maximumNumberOfLines = 4
+        promptLabel.cell?.truncatesLastVisibleLine = true
         promptLabel.isEditable = false
         promptLabel.isSelectable = false
         cardView.addSubview(promptLabel)
@@ -892,12 +896,13 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
 
         // 2. Bold question prompt (full width, no close button)
         let promptFont = typography.bodyFont(ofSize: typography.approvalTitleFontSize + 1, weight: .semibold)
-        let singleLinePromptH = ceil(promptFont.ascender - promptFont.descender + promptFont.leading + 3)
-        let measuredPromptH = SelectableDisplayTextView.measureHeight(
-            for: NSAttributedString(string: question.prompt, attributes: [.font: promptFont]),
-            width: innerW
+        let promptH = AgentQuestionLabelMetrics.measureHeight(
+            text: question.prompt,
+            font: promptFont,
+            width: innerW,
+            maximumNumberOfLines: 4,
+            minLineExtra: 3
         )
-        let promptH = min(ceil(singleLinePromptH * 4), max(singleLinePromptH, measuredPromptH))
         let promptFrame = NSRect(x: padX, y: y, width: innerW, height: promptH)
         y += promptH
 
@@ -1000,6 +1005,41 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     }
 }
 
+// MARK: - Wrapping Label Measurement
+
+@MainActor
+private enum AgentQuestionLabelMetrics {
+    private static let measurementField: NSTextField = {
+        let field = NSTextField(wrappingLabelWithString: "")
+        field.isEditable = false
+        field.isSelectable = false
+        field.lineBreakMode = .byWordWrapping
+        return field
+    }()
+
+    static func measureHeight(
+        text: String,
+        font: NSFont,
+        width: CGFloat,
+        maximumNumberOfLines: Int = 0,
+        minLineExtra: CGFloat = 2
+    ) -> CGFloat {
+        let minSingleLineH = ceil(font.ascender - font.descender + font.leading + minLineExtra)
+        guard width > 4, !text.isEmpty else {
+            return minSingleLineH
+        }
+        measurementField.font = font
+        measurementField.maximumNumberOfLines = maximumNumberOfLines
+        measurementField.lineBreakMode = .byWordWrapping
+        measurementField.cell?.truncatesLastVisibleLine = maximumNumberOfLines > 0
+        measurementField.stringValue = text
+        let fitted = measurementField.cell?.cellSize(
+            forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+        ) ?? measurementField.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude))
+        return max(minSingleLineH, ceil(fitted.height))
+    }
+}
+
 // MARK: - Option Row View (Radio / Checkbox + Title + Optional Description)
 
 @MainActor
@@ -1013,6 +1053,8 @@ private final class AgentQuestionOptionRowView: NSControl {
     private let checkIconView = NSImageView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let descriptionLabel = NSTextField(wrappingLabelWithString: "")
+    var titleTextField: NSTextField { titleLabel }
+    var descriptionTextField: NSTextField { descriptionLabel }
     private var typography: AgentPaneTypography
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
@@ -1070,7 +1112,8 @@ private final class AgentQuestionOptionRowView: NSControl {
         titleLabel.isEditable = false
         titleLabel.isSelectable = false
         titleLabel.lineBreakMode = .byWordWrapping
-        titleLabel.maximumNumberOfLines = 2
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.cell?.truncatesLastVisibleLine = false
         addSubview(titleLabel)
 
         if let desc = self.descriptionText {
@@ -1078,7 +1121,8 @@ private final class AgentQuestionOptionRowView: NSControl {
             descriptionLabel.isEditable = false
             descriptionLabel.isSelectable = false
             descriptionLabel.lineBreakMode = .byWordWrapping
-            descriptionLabel.maximumNumberOfLines = 2
+            descriptionLabel.maximumNumberOfLines = 0
+            descriptionLabel.cell?.truncatesLastVisibleLine = false
             descriptionLabel.isHidden = false
         } else {
             descriptionLabel.isHidden = true
@@ -1124,11 +1168,12 @@ private final class AgentQuestionOptionRowView: NSControl {
 
         let titleFont = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .medium)
         let singleTitleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 2)
-        let measuredTitleH = SelectableDisplayTextView.measureHeight(
-            for: NSAttributedString(string: titleText, attributes: [.font: titleFont]),
-            width: textW
+        let titleH = AgentQuestionLabelMetrics.measureHeight(
+            text: titleText,
+            font: titleFont,
+            width: textW,
+            maximumNumberOfLines: 0
         )
-        let titleH = min(ceil(singleTitleH * 2), max(singleTitleH, measuredTitleH))
 
         let indicatorY = padY + floor((singleTitleH - indicatorSize) / 2)
         indicatorView.frame = NSRect(x: padX, y: indicatorY, width: indicatorSize, height: indicatorSize)
@@ -1150,12 +1195,12 @@ private final class AgentQuestionOptionRowView: NSControl {
 
         if let desc = descriptionText {
             let descFont = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
-            let singleDescH = ceil(descFont.ascender - descFont.descender + descFont.leading + 2)
-            let measuredDescH = SelectableDisplayTextView.measureHeight(
-                for: NSAttributedString(string: desc, attributes: [.font: descFont]),
-                width: textW
+            let descH = AgentQuestionLabelMetrics.measureHeight(
+                text: desc,
+                font: descFont,
+                width: textW,
+                maximumNumberOfLines: 0
             )
-            let descH = min(ceil(singleDescH * 2), max(singleDescH, measuredDescH))
             descriptionLabel.frame = NSRect(x: textX, y: padY + titleH + 3, width: textW, height: descH)
         }
     }
@@ -1249,22 +1294,22 @@ private final class AgentQuestionOptionRowView: NSControl {
         let textW = max(40, width - padX * 2 - indicatorSize - 12)
 
         let titleFont = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .medium)
-        let singleTitleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 2)
-        let measuredTitleH = SelectableDisplayTextView.measureHeight(
-            for: NSAttributedString(string: title, attributes: [.font: titleFont]),
-            width: textW
+        let titleH = AgentQuestionLabelMetrics.measureHeight(
+            text: title,
+            font: titleFont,
+            width: textW,
+            maximumNumberOfLines: 0
         )
-        let titleH = min(ceil(singleTitleH * 2), max(singleTitleH, measuredTitleH))
 
         var totalH = padY + titleH + padY
         if let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
             let descFont = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
-            let singleDescH = ceil(descFont.ascender - descFont.descender + descFont.leading + 2)
-            let measuredDescH = SelectableDisplayTextView.measureHeight(
-                for: NSAttributedString(string: desc, attributes: [.font: descFont]),
-                width: textW
+            let descH = AgentQuestionLabelMetrics.measureHeight(
+                text: desc,
+                font: descFont,
+                width: textW,
+                maximumNumberOfLines: 0
             )
-            let descH = min(ceil(singleDescH * 2), max(singleDescH, measuredDescH))
             totalH += 3 + descH
         }
         return max(ceil(34 * typography.chromeScale), totalH)
