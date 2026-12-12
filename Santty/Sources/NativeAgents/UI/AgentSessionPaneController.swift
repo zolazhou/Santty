@@ -332,6 +332,8 @@ final class AgentSessionPaneController: PaneControlling {
     private var persistTask: Task<Void, Never>?
     private var modelPickerPopover: AgentModelPickerPopoverController?
     private var modelProbeTasks: [NativeAgentProviderID: Task<Void, Never>] = [:]
+    private var contextUsagePopover: AgentContextUsagePopoverController?
+    private var lastContextUsageToggleDismissTime: CFAbsoluteTime = 0
     private var permissionPickerPopover: AgentPermissionPickerPopoverController?
     private var diffReviewController: AgentTurnDiffReviewController?
     private var gitCommitPopover: GitCommitPopoverController?
@@ -487,6 +489,7 @@ final class AgentSessionPaneController: PaneControlling {
 
     var hasPresentedFloatingPicker: Bool {
         modelPickerPopover?.isShown == true
+            || contextUsagePopover?.isShown == true
             || permissionPickerPopover?.isShown == true
             || diffReviewController?.isShown == true
             || gitCommitPopover?.isShown == true
@@ -625,6 +628,9 @@ final class AgentSessionPaneController: PaneControlling {
         )
         container.applyTypography(next, notify: false)
         diffReviewController?.contentView.applyTypography(next)
+        if let contextUsagePopover, contextUsagePopover.isShown, let usage = state.contextUsage, usage.hasMeaningfulData {
+            contextUsagePopover.update(usage: usage, typography: next)
+        }
     }
 
     static func defaultAdapterFactory(for providerID: NativeAgentProviderID) -> (any AgentProviderAdapter)? {
@@ -1521,6 +1527,44 @@ final class AgentSessionPaneController: PaneControlling {
         textView.didChangeText()
     }
 
+    func openContextUsagePopover() {
+        if let existing = contextUsagePopover, existing.isShown {
+            existing.close()
+            lastContextUsageToggleDismissTime = 0
+            return
+        }
+        // Clicking the context button while its floating panel is key resigns the panel
+        // immediately before mouseDown reaches the button; treat that click as toggle-close.
+        if CFAbsoluteTimeGetCurrent() - lastContextUsageToggleDismissTime < 0.3 {
+            lastContextUsageToggleDismissTime = 0
+            return
+        }
+        guard let usage = state.contextUsage, usage.hasMeaningfulData else {
+            return
+        }
+        closeAllPopovers()
+        let anchorView = container.composerView.contextUsageAnchorView
+        let popover = AgentContextUsagePopoverController(
+            usage: usage,
+            typography: container.composerView.typography,
+            previousFirstResponder: container.composerView.textView,
+            onClose: { [weak self] in
+                guard let self else { return }
+                if let window = anchorView.window {
+                    let anchorRectInScreen = window.convertToScreen(anchorView.convert(anchorView.bounds, to: nil))
+                    if anchorRectInScreen.contains(NSEvent.mouseLocation) {
+                        self.lastContextUsageToggleDismissTime = CFAbsoluteTimeGetCurrent()
+                    }
+                }
+                self.contextUsagePopover = nil
+                self.container.composerView.setContextUsagePopoverOpen(false)
+            }
+        )
+        contextUsagePopover = popover
+        container.composerView.setContextUsagePopoverOpen(true)
+        popover.show(relativeTo: anchorView)
+    }
+
     func openPermissionPicker() {
         if let existing = permissionPickerPopover, existing.isShown {
             existing.close()
@@ -1895,6 +1939,8 @@ final class AgentSessionPaneController: PaneControlling {
             return
         }
         modelPickerPopover?.close()
+        contextUsagePopover?.close()
+        lastContextUsageToggleDismissTime = 0
         permissionPickerPopover?.close()
         dismissEmbeddedCommandPalette(restoreFocus: false)
         dismissCompletion()
@@ -1937,6 +1983,8 @@ final class AgentSessionPaneController: PaneControlling {
         remoteFilePreviewController?.close()
         remoteFilePreviewController = nil
         modelPickerPopover?.close()
+        contextUsagePopover?.close()
+        lastContextUsageToggleDismissTime = 0
         permissionPickerPopover?.close()
         diffReviewController?.close(restoreFocus: false)
         diffReviewController = nil
@@ -2540,6 +2588,9 @@ final class AgentSessionPaneController: PaneControlling {
         container.composerView.onOpenModelPicker = { [weak self] in
             self?.openModelPicker()
         }
+        container.composerView.onOpenContextUsage = { [weak self] in
+            self?.openContextUsagePopover()
+        }
         container.composerView.onOpenPermissionPicker = { [weak self] in
             self?.openPermissionPicker()
         }
@@ -2745,6 +2796,13 @@ final class AgentSessionPaneController: PaneControlling {
         container.approvalPanelView.update(pendingApprovals: state.pendingApprovals)
         container.questionPanelView.update(pendingQuestions: state.pendingQuestions)
         container.composerView.update(state: state)
+        if let contextUsagePopover, contextUsagePopover.isShown {
+            if let usage = state.contextUsage, usage.hasMeaningfulData {
+                contextUsagePopover.update(usage: usage, typography: container.composerView.typography)
+            } else {
+                contextUsagePopover.close(restoreFocus: false)
+            }
+        }
         container.timelineView.update(state: state, immediate: immediate)
         if immediate {
             container.needsLayout = true

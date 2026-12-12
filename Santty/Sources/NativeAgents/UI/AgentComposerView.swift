@@ -492,6 +492,19 @@ private final class AgentComposerPillControl: NSControl {
 }
 
 enum AgentContextUsageFormatter {
+    struct DetailRow: Equatable {
+        let label: String
+        let value: String
+    }
+
+    struct PopoverContent: Equatable {
+        let title: String
+        let percentText: String?
+        let summaryText: String?
+        let fraction: Double?
+        let rows: [DetailRow]
+    }
+
     static func compactTokenCount(_ tokens: Int) -> String {
         let clamped = max(0, tokens)
         if clamped >= 1_000_000 {
@@ -539,6 +552,71 @@ enum AgentContextUsageFormatter {
         return lines.joined(separator: "\n")
     }
 
+    static func popoverContent(for usage: AgentContextUsage) -> PopoverContent {
+        let exactUsed = groupedInteger(usage.usedTokens)
+        var rows: [DetailRow] = []
+        let title: String
+        let percentText: String?
+        let summaryText: String?
+
+        if usage.contextWindow > 0 {
+            let percent = usage.percent ?? 0
+            let compactUsed = compactTokenCount(usage.usedTokens)
+            let compactWindow = compactTokenCount(usage.contextWindow)
+            let exactWindow = groupedInteger(usage.contextWindow)
+            let exactRemaining = groupedInteger(max(0, usage.contextWindow - usage.usedTokens))
+            title = "Context Window"
+            percentText = "\(percent)%"
+            summaryText = "\(compactUsed) / \(compactWindow) tokens"
+            rows.append(DetailRow(label: "Used", value: "\(exactUsed) tokens"))
+            rows.append(DetailRow(label: "Limit", value: "\(exactWindow) tokens"))
+            rows.append(DetailRow(label: "Remaining", value: "\(exactRemaining) tokens"))
+        } else {
+            title = "Context Usage"
+            percentText = nil
+            summaryText = nil
+            rows.append(DetailRow(label: "Used", value: "\(exactUsed) tokens"))
+        }
+
+        if let costUSD = usage.costUSD, costUSD > 0 {
+            rows.append(DetailRow(label: "Session cost", value: formattedUSD(costUSD)))
+        }
+
+        return PopoverContent(
+            title: title,
+            percentText: percentText,
+            summaryText: summaryText,
+            fraction: usage.fraction,
+            rows: rows
+        )
+    }
+
+    static func ringColor(for fraction: Double?) -> NSColor {
+        guard let fraction else {
+            return NSColor.white.withAlphaComponent(0.62)
+        }
+        if fraction >= 0.85 {
+            return NSColor.systemRed
+        }
+        if fraction >= 0.70 {
+            return NSColor.systemOrange
+        }
+        return NSColor.white.withAlphaComponent(0.62)
+    }
+
+    static func accentTextColor(for fraction: Double?) -> NSColor {
+        guard let fraction else {
+            return ListPaneStyle.primaryTextColor
+        }
+        if fraction >= 0.85 {
+            return NSColor.systemRed
+        }
+        if fraction >= 0.70 {
+            return NSColor.systemOrange
+        }
+        return ListPaneStyle.primaryTextColor
+    }
+
     private static func groupedInteger(_ value: Int) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
@@ -581,6 +659,11 @@ private final class AgentContextRingView: NSView {
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -612,17 +695,19 @@ private final class AgentContextRingView: NSView {
     }
 }
 
-/// Compact read-only context window indicator placed to the right of the Composer model selector.
+/// Interactive circular chart button placed to the right of the Composer model selector.
+/// Clicking opens `AgentContextUsagePopoverController` with full context window details.
 @MainActor
-private final class AgentComposerContextUsageView: NSView {
+private final class AgentComposerContextUsageView: NSControl {
     private let ringView = AgentContextRingView()
-    private let labelField = NSTextField(labelWithString: "")
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var chromeScale: CGFloat = 1
     private var currentUsage: AgentContextUsage?
 
-    var displayedText: String { labelField.stringValue }
+    var isActivePopover = false { didSet { updateAppearance() } }
+    var onPress: (() -> Void)?
+    var ringFrame: NSRect { ringView.frame }
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -630,14 +715,9 @@ private final class AgentComposerContextUsageView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 13
 
         addSubview(ringView)
-
-        labelField.lineBreakMode = .byClipping
-        labelField.maximumNumberOfLines = 1
-        addSubview(labelField)
-
         updateAppearance()
     }
 
@@ -645,66 +725,37 @@ private final class AgentComposerContextUsageView: NSView {
     required init?(coder: NSCoder) { nil }
 
     func configure(usage: AgentContextUsage?, typography: AgentPaneTypography) {
-        let scaleChanged = chromeScale != typography.chromeScale
         chromeScale = typography.chromeScale
-        if scaleChanged {
-            layer?.cornerRadius = ceil(11 * chromeScale)
-        }
         currentUsage = usage
         guard let usage, usage.hasMeaningfulData else {
-            labelField.stringValue = ""
             toolTip = nil
             ringView.isHidden = true
             return
         }
 
-        let badge = AgentContextUsageFormatter.badgeText(for: usage)
         let fraction = usage.fraction
-        let (ringColor, textColor) = Self.colors(for: fraction)
-
-        ringView.isHidden = (fraction == nil)
+        ringView.isHidden = false
         ringView.fraction = fraction ?? 0
-        ringView.strokeWidth = max(1.4, 1.65 * chromeScale)
-        ringView.progressColor = ringColor
-
-        let font = typography.monospacedDigitFont(ofSize: typography.composerContextUsageFontSize, weight: .medium)
-        let attributed = NSAttributedString(string: badge, attributes: [
-            .font: font,
-            .foregroundColor: textColor,
-        ])
-        if labelField.attributedStringValue != attributed {
-            labelField.attributedStringValue = attributed
-        }
+        ringView.strokeWidth = max(1.6, 1.75 * chromeScale)
+        ringView.progressColor = AgentContextUsageFormatter.ringColor(for: fraction)
         toolTip = AgentContextUsageFormatter.toolTipText(for: usage)
         needsLayout = true
     }
 
     func fittingWidth() -> CGFloat {
         guard currentUsage?.hasMeaningfulData == true else { return 0 }
-        let ringW: CGFloat = ringView.isHidden ? 0 : ceil(12 * chromeScale) + 5
-        let textW = ceil(labelField.attributedStringValue.size().width)
-        return ceil(7 + ringW + textW + 7)
+        return ceil(26 * chromeScale)
     }
 
     override func layout() {
         super.layout()
-        var x: CGFloat = 7
-        if !ringView.isHidden {
-            let ringSize = ceil(12 * chromeScale)
-            ringView.frame = NSRect(
-                x: x,
-                y: floor((bounds.height - ringSize) / 2),
-                width: ringSize,
-                height: ringSize
-            )
-            x += ringSize + 5
-        }
-        let labelH = max(15, ceil(labelField.attributedStringValue.size().height) + 2)
-        labelField.frame = NSRect(
-            x: x,
-            y: floor((bounds.height - labelH) / 2),
-            width: max(0, bounds.width - x - 7),
-            height: labelH
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+        let ringSize = ceil(14 * chromeScale)
+        ringView.frame = NSRect(
+            x: (bounds.width - ringSize) / 2,
+            y: (bounds.height - ringSize) / 2,
+            width: ringSize,
+            height: ringSize
         )
     }
 
@@ -731,6 +782,10 @@ private final class AgentComposerContextUsageView: NSView {
         updateAppearance()
     }
 
+    override func mouseDown(with event: NSEvent) {
+        onPress?()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateAppearance()
@@ -739,23 +794,327 @@ private final class AgentComposerContextUsageView: NSView {
 
     func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = isHovered
-                ? NSColor.white.withAlphaComponent(0.06).cgColor
-                : NSColor.clear.cgColor
+            if isActivePopover {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            } else if isHovered {
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            }
+        }
+    }
+}
+
+/// Floating details popover shown when clicking the Composer's context usage circle button.
+@MainActor
+final class AgentContextUsagePopoverController: NSObject {
+    private var panelController: AgentFloatingPanelController?
+    private let contentView: AgentContextUsagePopoverView
+
+    init(
+        usage: AgentContextUsage,
+        typography: AgentPaneTypography = .default,
+        previousFirstResponder: NSResponder?,
+        onClose: @escaping () -> Void = {}
+    ) {
+        self.contentView = AgentContextUsagePopoverView(usage: usage, typography: typography)
+        super.init()
+
+        let controller = AgentFloatingPanelController(
+            contentView: contentView,
+            initialSize: contentView.preferredSize,
+            previousFirstResponder: previousFirstResponder,
+            onKeyDown: { [weak contentView] event in
+                contentView?.handleKeyDown(event) ?? false
+            },
+            onClose: onClose
+        )
+        self.panelController = controller
+
+        contentView.onCancel = { [weak self] in
+            self?.panelController?.close(restoreFocus: true)
         }
     }
 
-    private static func colors(for fraction: Double?) -> (ring: NSColor, text: NSColor) {
-        guard let fraction else {
-            return (NSColor.white.withAlphaComponent(0.62), ListPaneStyle.secondaryTextColor)
+    var isShown: Bool { panelController?.isShown == true }
+    var displayedContent: AgentContextUsageFormatter.PopoverContent { contentView.content }
+
+    func show(relativeTo anchorView: NSView) {
+        panelController?.show(
+            placement: .aboveView(anchorView, alignment: .center),
+            size: contentView.preferredSize,
+            initialFirstResponder: { [weak contentView] in contentView }
+        )
+    }
+
+    func update(usage: AgentContextUsage, typography: AgentPaneTypography? = nil) {
+        contentView.update(usage: usage, typography: typography)
+        panelController?.updateSize(contentView.preferredSize, keepBottomEdgePinned: true)
+    }
+
+    func close(restoreFocus: Bool = true) {
+        panelController?.close(restoreFocus: restoreFocus)
+    }
+}
+
+@MainActor
+private final class AgentContextUsagePopoverView: NSView {
+    private let ringView = AgentContextRingView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let percentLabel = NSTextField(labelWithString: "")
+    private let summaryLabel = NSTextField(labelWithString: "")
+    private let progressTrackView = NSView()
+    private let progressFillView = NSView()
+    private let dividerView = NSView()
+    private var detailRowViews: [(label: NSTextField, value: NSTextField)] = []
+
+    private var typography: AgentPaneTypography
+    private(set) var content: AgentContextUsageFormatter.PopoverContent
+
+    var onCancel: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    private var chromeScale: CGFloat { typography.chromeScale }
+
+    var preferredSize: NSSize {
+        let width = ceil(256 * chromeScale)
+        let pad = ceil(12 * chromeScale)
+        let headerH = ceil(20 * chromeScale)
+        let hasProgressSection = content.summaryText != nil || content.fraction != nil
+        let summaryBlockH: CGFloat = hasProgressSection
+            ? (ceil(6 * chromeScale) + ceil(15 * chromeScale) + ceil(7 * chromeScale) + ceil(4 * chromeScale))
+            : 0
+        let dividerBlockH = ceil(10 * chromeScale) + 1 + ceil(8 * chromeScale)
+        let rowH = ceil(18 * chromeScale)
+        let rowGap = ceil(4 * chromeScale)
+        let rowsH = content.rows.isEmpty
+            ? 0
+            : CGFloat(content.rows.count) * rowH + CGFloat(max(0, content.rows.count - 1)) * rowGap
+        let totalH = pad + headerH + summaryBlockH + dividerBlockH + rowsH + pad
+        return NSSize(width: width, height: ceil(totalH))
+    }
+
+    init(usage: AgentContextUsage, typography: AgentPaneTypography) {
+        self.typography = typography
+        self.content = AgentContextUsageFormatter.popoverContent(for: usage)
+        super.init(frame: .zero)
+        wantsLayer = true
+
+        addSubview(ringView)
+
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        addSubview(titleLabel)
+
+        percentLabel.alignment = .right
+        percentLabel.lineBreakMode = .byClipping
+        percentLabel.maximumNumberOfLines = 1
+        addSubview(percentLabel)
+
+        summaryLabel.lineBreakMode = .byTruncatingTail
+        summaryLabel.maximumNumberOfLines = 1
+        addSubview(summaryLabel)
+
+        progressTrackView.wantsLayer = true
+        progressTrackView.layer?.masksToBounds = true
+        addSubview(progressTrackView)
+
+        progressFillView.wantsLayer = true
+        progressTrackView.addSubview(progressFillView)
+
+        dividerView.wantsLayer = true
+        addSubview(dividerView)
+
+        applyContent()
+        frame = NSRect(origin: .zero, size: preferredSize)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func update(usage: AgentContextUsage, typography: AgentPaneTypography? = nil) {
+        if let typography {
+            self.typography = typography
         }
-        if fraction >= 0.85 {
-            return (NSColor.systemRed, NSColor.systemRed.withAlphaComponent(0.92))
+        self.content = AgentContextUsageFormatter.popoverContent(for: usage)
+        applyContent()
+        needsLayout = true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !handleKeyDown(event) {
+            super.keyDown(with: event)
         }
-        if fraction >= 0.70 {
-            return (NSColor.systemOrange, NSColor.systemOrange.withAlphaComponent(0.92))
+    }
+
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53 || event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49 {
+            onCancel?()
+            return true
         }
-        return (NSColor.white.withAlphaComponent(0.62), ListPaneStyle.secondaryTextColor)
+        return false
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+        ringView.needsDisplay = true
+    }
+
+    private func applyContent() {
+        let fraction = content.fraction
+        ringView.fraction = fraction ?? 0
+        ringView.strokeWidth = max(1.8, 1.9 * chromeScale)
+        ringView.progressColor = AgentContextUsageFormatter.ringColor(for: fraction)
+
+        titleLabel.stringValue = content.title
+        titleLabel.font = typography.bodyFont(ofSize: max(11, 12.5 * chromeScale), weight: .semibold)
+        titleLabel.textColor = ListPaneStyle.primaryTextColor
+
+        percentLabel.stringValue = content.percentText ?? ""
+        percentLabel.isHidden = content.percentText == nil
+        percentLabel.font = typography.monospacedDigitFont(ofSize: max(11, 12.5 * chromeScale), weight: .semibold)
+        percentLabel.textColor = AgentContextUsageFormatter.accentTextColor(for: fraction)
+
+        let hasProgressSection = content.summaryText != nil || fraction != nil
+        summaryLabel.stringValue = content.summaryText ?? ""
+        summaryLabel.isHidden = !hasProgressSection
+        summaryLabel.font = typography.monospacedDigitFont(ofSize: max(10, 11.5 * chromeScale), weight: .regular)
+        summaryLabel.textColor = ListPaneStyle.secondaryTextColor
+
+        progressTrackView.isHidden = !hasProgressSection
+
+        for pair in detailRowViews {
+            pair.label.removeFromSuperview()
+            pair.value.removeFromSuperview()
+        }
+        let rowFontSize = max(10, 11.5 * chromeScale)
+        let labelFont = typography.bodyFont(ofSize: rowFontSize, weight: .regular)
+        let valueFont = typography.monospacedDigitFont(ofSize: rowFontSize, weight: .medium)
+        detailRowViews = content.rows.map { row in
+            let left = NSTextField(labelWithString: row.label)
+            left.font = labelFont
+            left.textColor = ListPaneStyle.secondaryTextColor
+            left.lineBreakMode = .byTruncatingTail
+            left.maximumNumberOfLines = 1
+            addSubview(left)
+
+            let right = NSTextField(labelWithString: row.value)
+            right.font = valueFont
+            right.textColor = ListPaneStyle.primaryTextColor
+            right.alignment = .right
+            right.lineBreakMode = .byTruncatingHead
+            right.maximumNumberOfLines = 1
+            addSubview(right)
+
+            return (label: left, value: right)
+        }
+
+        updateColors()
+    }
+
+    private func updateColors() {
+        let fillColor: NSColor
+        if let fraction = content.fraction, fraction >= 0.85 {
+            fillColor = NSColor.systemRed
+        } else if let fraction = content.fraction, fraction >= 0.70 {
+            fillColor = NSColor.systemOrange
+        } else {
+            fillColor = NSColor.white.withAlphaComponent(0.72)
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            progressTrackView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            progressFillView.layer?.backgroundColor = fillColor.cgColor
+            dividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let pad = ceil(12 * chromeScale)
+        let contentW = max(40, bounds.width - pad * 2)
+        var y = pad
+
+        // Header row: ring + title on left, percentage on right
+        let headerH = ceil(20 * chromeScale)
+        let ringSize = ceil(15 * chromeScale)
+        ringView.frame = NSRect(
+            x: pad,
+            y: y + (headerH - ringSize) / 2,
+            width: ringSize,
+            height: ringSize
+        )
+
+        let percentW: CGFloat
+        if percentLabel.isHidden {
+            percentLabel.frame = .zero
+            percentW = 0
+        } else {
+            percentW = ceil(percentLabel.attributedStringValue.size().width) + 6
+            let percentH = max(16, ceil(percentLabel.attributedStringValue.size().height) + 2)
+            percentLabel.frame = NSRect(
+                x: bounds.width - pad - percentW,
+                y: y + floor((headerH - percentH) / 2),
+                width: percentW,
+                height: percentH
+            )
+        }
+
+        let titleX = ringView.frame.maxX + ceil(7 * chromeScale)
+        let titleH = max(16, ceil(titleLabel.attributedStringValue.size().height) + 2)
+        titleLabel.frame = NSRect(
+            x: titleX,
+            y: y + floor((headerH - titleH) / 2),
+            width: max(20, bounds.width - pad - percentW - (percentW > 0 ? 6 : 0) - titleX),
+            height: titleH
+        )
+        y += headerH
+
+        // Compact summary + horizontal progress bar
+        if !progressTrackView.isHidden {
+            y += ceil(6 * chromeScale)
+            let summaryH = ceil(15 * chromeScale)
+            summaryLabel.frame = NSRect(x: pad, y: y, width: contentW, height: summaryH)
+            y += summaryH + ceil(7 * chromeScale)
+
+            let barH = ceil(4 * chromeScale)
+            progressTrackView.layer?.cornerRadius = barH / 2
+            progressTrackView.frame = NSRect(x: pad, y: y, width: contentW, height: barH)
+
+            let clampedFraction = min(1.0, max(0.0, content.fraction ?? 0))
+            let fillW = clampedFraction > 0 ? max(barH, contentW * CGFloat(clampedFraction)) : 0
+            progressFillView.layer?.cornerRadius = barH / 2
+            progressFillView.frame = NSRect(x: 0, y: 0, width: min(contentW, fillW), height: barH)
+            y += barH
+        } else {
+            summaryLabel.frame = .zero
+            progressTrackView.frame = .zero
+            progressFillView.frame = .zero
+        }
+
+        // Hairline divider
+        y += ceil(10 * chromeScale)
+        dividerView.frame = NSRect(x: pad, y: y, width: contentW, height: 1)
+        y += 1 + ceil(8 * chromeScale)
+
+        // Key-value detail rows
+        let rowH = ceil(18 * chromeScale)
+        let rowGap = ceil(4 * chromeScale)
+        for pair in detailRowViews {
+            let valueW = min(contentW * 0.68, ceil(pair.value.attributedStringValue.size().width) + 6)
+            let labelW = max(20, contentW - valueW - 8)
+            pair.label.frame = NSRect(x: pad, y: y, width: labelW, height: rowH)
+            pair.value.frame = NSRect(x: bounds.width - pad - valueW, y: y, width: valueW, height: rowH)
+            y += rowH + rowGap
+        }
     }
 }
 
@@ -1074,14 +1433,16 @@ final class AgentComposerView: NSView {
     private weak var lastState: AgentThreadState?
 
     var modelPickerAnchorView: NSView { modelPill }
+    var contextUsageAnchorView: NSView { contextUsageView }
     var permissionPickerAnchorView: NSView { permissionPill }
     var completionAnchorView: NSView { innerCardView }
     var outerCardAnchorView: NSView { outerCardView }
 
     var isContextUsageVisible: Bool { !contextUsageView.isHidden && contextUsageView.frame.width > 0 }
-    var contextUsageText: String { contextUsageView.displayedText }
     var contextUsageToolTip: String? { contextUsageView.toolTip }
     var contextUsageFrame: NSRect { contextUsageView.frame }
+    var contextUsageRingFrame: NSRect { contextUsageView.ringFrame }
+    var contextUsageSubviewCount: Int { contextUsageView.subviews.count }
     var modelPillFrame: NSRect { modelPill.frame }
     var permissionPillFrame: NSRect { permissionPill.frame }
 
@@ -1089,6 +1450,7 @@ final class AgentComposerView: NSView {
     var onStop: (() -> Void)?
     var onNewSession: (() -> Void)?
     var onOpenModelPicker: (() -> Void)?
+    var onOpenContextUsage: (() -> Void)?
     var onOpenPermissionPicker: (() -> Void)?
     var onCyclePermissionMode: (() -> Void)?
     var onHeightChange: (() -> Void)?
@@ -1243,6 +1605,10 @@ final class AgentComposerView: NSView {
         innerCardView.addSubview(modelPill)
 
         contextUsageView.isHidden = true
+        contextUsageView.onPress = { [weak self] in
+            self?.onFocusRequest?()
+            self?.onOpenContextUsage?()
+        }
         innerCardView.addSubview(contextUsageView)
 
         permissionPill.toolTip = "Permissions (⇧Tab to cycle, ⌘⇧L for menu)"
@@ -1425,8 +1791,16 @@ final class AgentComposerView: NSView {
         modelPill.isActivePopover = isOpen
     }
 
+    func setContextUsagePopoverOpen(_ isOpen: Bool) {
+        contextUsageView.isActivePopover = isOpen
+    }
+
     func setPermissionPopoverOpen(_ isOpen: Bool) {
         permissionPill.isActivePopover = isOpen
+    }
+
+    func triggerContextUsagePress() {
+        contextUsageView.onPress?()
     }
 
     /// Presents a `CommandPalettePage` directly inside the Composer's darker outer layer above the input card.

@@ -891,7 +891,25 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         composer.layoutSubtreeIfNeeded()
 
         XCTAssertTrue(composer.isContextUsageVisible)
-        XCTAssertEqual(composer.contextUsageText, "27%")
+        XCTAssertEqual(composer.contextUsageSubviewCount, 1, "Context indicator should only render the circle chart without numeric text")
+        XCTAssertEqual(
+            composer.contextUsageFrame.width,
+            composer.contextUsageFrame.height,
+            accuracy: 0.5,
+            "Context indicator button should be a square circle-chart button"
+        )
+        XCTAssertEqual(
+            composer.contextUsageRingFrame.midX,
+            composer.contextUsageFrame.width / 2,
+            accuracy: 0.5,
+            "Circle chart must be horizontally centered inside the button"
+        )
+        XCTAssertEqual(
+            composer.contextUsageRingFrame.midY,
+            composer.contextUsageFrame.height / 2,
+            accuracy: 0.5,
+            "Circle chart must be vertically centered inside the button"
+        )
         XCTAssertEqual(
             composer.contextUsageToolTip,
             "Context: 53k / 200k (27%)\n53,000 / 200,000 tokens\nSession cost: $0.12"
@@ -905,6 +923,49 @@ final class NativeAgentsPhase3Tests: XCTestCase {
             composer.contextUsageFrame.maxX,
             composer.permissionPillFrame.minX,
             "Context indicator must not overlap the permission selector"
+        )
+
+        var openedContextPopover = false
+        composer.onOpenContextUsage = {
+            openedContextPopover = true
+        }
+        composer.triggerContextUsagePress()
+        XCTAssertTrue(openedContextPopover, "Clicking context usage circle button should open the details popover")
+
+        let popoverContent = AgentContextUsageFormatter.popoverContent(
+            for: AgentContextUsage(usedTokens: 53_000, contextWindow: 200_000, costUSD: 0.12)
+        )
+        XCTAssertEqual(popoverContent.title, "Context Window")
+        XCTAssertEqual(popoverContent.percentText, "27%")
+        XCTAssertEqual(popoverContent.summaryText, "53k / 200k tokens")
+        XCTAssertEqual(
+            popoverContent.rows,
+            [
+                .init(label: "Used", value: "53,000 tokens"),
+                .init(label: "Limit", value: "200,000 tokens"),
+                .init(label: "Remaining", value: "147,000 tokens"),
+                .init(label: "Session cost", value: "$0.12"),
+            ]
+        )
+
+        let noWindowContent = AgentContextUsageFormatter.popoverContent(
+            for: AgentContextUsage(usedTokens: 12_345, contextWindow: 0)
+        )
+        XCTAssertEqual(noWindowContent.title, "Context Usage")
+        XCTAssertNil(noWindowContent.percentText)
+        XCTAssertNil(noWindowContent.summaryText)
+        XCTAssertEqual(noWindowContent.rows, [.init(label: "Used", value: "12,345 tokens")])
+
+        let popoverController = AgentContextUsagePopoverController(
+            usage: AgentContextUsage(usedTokens: 53_000, contextWindow: 200_000, costUSD: 0.12),
+            previousFirstResponder: nil
+        )
+        XCTAssertEqual(popoverController.displayedContent, popoverContent)
+        let updatedUsage = AgentContextUsage(usedTokens: 89_049, contextWindow: 1_048_576)
+        popoverController.update(usage: updatedUsage)
+        XCTAssertEqual(
+            popoverController.displayedContent,
+            AgentContextUsageFormatter.popoverContent(for: updatedUsage)
         )
 
         // Switching provider clears stale context usage
