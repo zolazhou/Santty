@@ -258,6 +258,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     private let totalStatsLabel = NSTextField(labelWithString: "")
     private let openFileButton = NSButton(title: "Open File", target: nil, action: nil)
     private let copyAllButton = NSButton(title: "Copy Patch", target: nil, action: nil)
+    private let commitButton = NSButton(title: "Commit…", target: nil, action: nil)
     private let closeButton = NSButton(title: "", target: nil, action: nil)
 
     private let sidebarBackgroundView = NSView()
@@ -278,6 +279,12 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
 
     var onClose: (() -> Void)?
     var onOpenFile: ((AgentTurnFileChange) -> Void)?
+    var onCommit: ((NSView) -> Void)? {
+        didSet {
+            commitButton.isHidden = onCommit == nil
+            needsLayout = true
+        }
+    }
 
     var displayedDiffFileCount: Int { summary.files.count }
     var isEmptyPlaceholderVisible: Bool { !emptyDiffContainer.isHidden }
@@ -351,6 +358,14 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
 
         configureActionButton(copyAllButton, action: #selector(copyAllTapped))
         topBar.addSubview(copyAllButton)
+
+        configureActionButton(commitButton, action: #selector(commitTapped))
+        commitButton.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Commit changes")?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        commitButton.imagePosition = .imageLeading
+        commitButton.imageHugsTitle = true
+        commitButton.isHidden = true
+        topBar.addSubview(commitButton)
 
         closeButton.isBordered = false
         closeButton.refusesFirstResponder = true
@@ -432,6 +447,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         emptyDiffDetailLabel.font = typography.bodyFont(ofSize: typography.scaled(12), weight: .regular)
         openFileButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
         copyAllButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
+        commitButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
         let count = summary.fileCount
         fileCountLabel.stringValue = count == 1 ? "·  1 file" : "·  \(count) files"
         totalStatsLabel.attributedStringValue = AgentDiffViewerView.attributedStats(
@@ -553,6 +569,10 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: reset)
     }
 
+    @objc private func commitTapped() {
+        onCommit?(commitButton)
+    }
+
     @objc private func closeTapped() {
         onClose?()
     }
@@ -572,7 +592,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
             sidebarBackgroundView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.02).cgColor
             verticalDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
 
-            for button in [openFileButton, copyAllButton, closeButton] {
+            for button in [openFileButton, copyAllButton, commitButton, closeButton] {
                 button.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.07).cgColor
                 button.layer?.borderWidth = 1
                 button.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
@@ -598,6 +618,15 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         rightCursor -= closeW
         closeButton.frame = NSRect(x: rightCursor, y: btnY, width: closeW, height: btnH)
         rightCursor -= 8
+
+        if !commitButton.isHidden {
+            let commitW = max(84, ceil(commitButton.attributedTitle.size().width) + 34)
+            rightCursor -= commitW
+            commitButton.frame = NSRect(x: rightCursor, y: btnY, width: commitW, height: btnH)
+            rightCursor -= 8
+        } else {
+            commitButton.frame = .zero
+        }
 
         if !copyAllButton.isHidden {
             let copyW = max(76, ceil(copyAllButton.attributedTitle.size().width) + 20)
@@ -728,6 +757,7 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
         typography: AgentPaneTypography = .default,
         previousFirstResponder: NSResponder?,
         onOpenFile: ((AgentTurnFileChange) -> Void)? = nil,
+        onCommit: ((NSView) -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.summary = summary
@@ -755,6 +785,7 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
             onOpenFile?(file)
             self?.close(restoreFocus: false)
         }
+        contentView.onCommit = onCommit
     }
 
     func show(in parentWindow: NSWindow?) {

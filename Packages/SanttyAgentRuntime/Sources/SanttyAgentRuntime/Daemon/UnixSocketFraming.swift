@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 #if canImport(Darwin)
@@ -71,6 +72,30 @@ public final class SanttyDaemonLock: @unchecked Sendable {
         return SanttyDaemonLock(fd: fd, path: path)
     }
 
+    /// Returns true if another process currently holds an exclusive `flock` on `path`.
+    public static func isLocked(at path: String) -> Bool {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        defer { _ = PlatformPOSIX.close(fd: fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            _ = flock(fd, LOCK_UN)
+            return false
+        }
+        let err = PlatformPOSIX.currentErrno()
+        return err == EWOULDBLOCK || err == EAGAIN
+    }
+
+    /// Reads the daemon PID recorded inside `path`, if readable and valid.
+    public static func readLockPID(at path: String) -> Int32? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return nil
+        }
+        guard let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else {
+            return nil
+        }
+        return pid
+    }
+
     deinit {
         _ = flock(fd, LOCK_UN)
         _ = PlatformPOSIX.close(fd: fd)
@@ -78,7 +103,7 @@ public final class SanttyDaemonLock: @unchecked Sendable {
 }
 
 public enum UnixSocketSupport {
-    public static let maxLineBytes = 32 * 1024 * 1024
+    public static let maxLineBytes = 40 * 1024 * 1024
 
     public static func prepareDirectory(for socketPath: String) throws {
         let dir = (socketPath as NSString).deletingLastPathComponent
@@ -127,10 +152,10 @@ public enum UnixSocketSupport {
 
     public static func createListeningSocket(at path: String, backlog: Int32 = 32) throws -> Int32 {
         try prepareDirectory(for: path)
-        #if canImport(Darwin)
-        let sockType = SOCK_STREAM
-        #else
+        #if canImport(Glibc)
         let sockType = Int32(SOCK_STREAM.rawValue)
+        #else
+        let sockType = SOCK_STREAM
         #endif
         let fd = socket(AF_UNIX, sockType, 0)
         guard fd >= 0 else {
@@ -159,10 +184,10 @@ public enum UnixSocketSupport {
     }
 
     public static func connectSocket(to path: String) throws -> Int32 {
-        #if canImport(Darwin)
-        let sockType = SOCK_STREAM
-        #else
+        #if canImport(Glibc)
         let sockType = Int32(SOCK_STREAM.rawValue)
+        #else
+        let sockType = SOCK_STREAM
         #endif
         let fd = socket(AF_UNIX, sockType, 0)
         guard fd >= 0 else {
@@ -194,8 +219,15 @@ public enum UnixSocketSupport {
             throw UnixSocketError.unauthorizedPeer
         }
         #else
-        var cred = ucred()
-        var len = socklen_t(MemoryLayout<ucred>.size)
+        // Linux ABI struct ucred { pid_t pid; uid_t uid; gid_t gid; } — defined directly so
+        // static musl builds never depend on _GNU_SOURCE header macros.
+        struct LinuxPeerCred {
+            var pid: Int32 = 0
+            var uid: UInt32 = 0
+            var gid: UInt32 = 0
+        }
+        var cred = LinuxPeerCred()
+        var len = socklen_t(MemoryLayout<LinuxPeerCred>.size)
         guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 else {
             throw UnixSocketError.system(operation: "SO_PEERCRED", errnoValue: PlatformPOSIX.currentErrno())
         }
@@ -205,23 +237,18 @@ public enum UnixSocketSupport {
         #endif
     }
 
-    /// Launches a detached background process in its own session (`POSIX_SPAWN_SETSID`) so it
-    /// survives parent GUI exit, crash, or Sparkle upgrade.
+    /// Launches a detached background process in its own session / process group so it
+    /// survives parent GUI exit, crash, SSH disconnect, or Sparkle upgrade.
     public static func spawnDetached(
         executablePath: String,
         arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> pid_t {
+        #if canImport(Darwin)
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-
-        #if canImport(Darwin)
-        var flags: Int16 = Int16(POSIX_SPAWN_SETSID)
-        #else
-        var flags: Int16 = Int16(POSIX_SPAWN_SETSID)
-        #endif
-        posix_spawnattr_setflags(&attr, flags)
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
 
         var fileActions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fileActions)
@@ -229,6 +256,20 @@ public enum UnixSocketSupport {
         posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
         posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+        #else
+        var attr = posix_spawnattr_t()
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attr, 0)
+
+        var fileActions = posix_spawn_file_actions_t()
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+        #endif
 
         let argvStrings = [executablePath] + arguments
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
@@ -249,9 +290,18 @@ public enum UnixSocketSupport {
     }
 }
 
+/// Line-delimited bidirectional NDJSON stream abstraction shared by local Unix sockets
+/// and remote SSH/stdio `santtyd --connect` bridges.
+public protocol SanttyDaemonLineStream: AnyObject, Sendable {
+    var incomingLines: AsyncStream<Data> { get }
+    func sendLine(_ data: Data) async throws
+    func close()
+    func diagnosticStderr() async -> String
+}
+
 /// Persistent bidirectional LF-delimited NDJSON stream over an `AF_UNIX` socket descriptor.
 /// Uses dedicated GCD reader/writer queues so Swift's cooperative thread pool is never blocked.
-public final class UnixSocketLineConnection: @unchecked Sendable {
+public final class UnixSocketLineConnection: SanttyDaemonLineStream, @unchecked Sendable {
     public let incomingLines: AsyncStream<Data>
 
     private let fd: Int32
@@ -369,5 +419,36 @@ public final class UnixSocketLineConnection: @unchecked Sendable {
             }
             self.close()
         }
+    }
+
+    public func diagnosticStderr() async -> String {
+        ""
+    }
+}
+
+/// Persistent bidirectional LF-delimited NDJSON stream over a subprocess's stdin/stdout
+/// (e.g. `ssh -T <host> '~/.santty/bin/santtyd --connect'` or a local `santtyd --connect` bridge).
+public final class ProcessStdioDaemonConnection: SanttyDaemonLineStream, @unchecked Sendable {
+    public var incomingLines: AsyncStream<Data> {
+        transport.incomingLines
+    }
+
+    private let transport: StdioLineTransport
+
+    public init(configuration: StdioLineTransport.Configuration) throws {
+        self.transport = try StdioLineTransport(configuration: configuration)
+    }
+
+    public func sendLine(_ data: Data) async throws {
+        try await transport.sendLine(data)
+    }
+
+    public func close() {
+        let transport = self.transport
+        Task { await transport.close() }
+    }
+
+    public func diagnosticStderr() async -> String {
+        await transport.recentStderr()
     }
 }

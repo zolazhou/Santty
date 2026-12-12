@@ -8,6 +8,7 @@ public enum PiRPCProtocol {
         public let activeModelID: String?
         public let activeProvider: String?
         public let thinkingLevel: String?
+        public let contextWindow: Int?
     }
 
     public struct ModelEntry: Sendable, Equatable {
@@ -16,6 +17,7 @@ public enum PiRPCProtocol {
         public let modelID: String
         public let displayName: String
         public let supportsReasoning: Bool
+        public let contextWindow: Int?
     }
 
     public static func parseState(_ data: AgentJSONValue?) -> StateSnapshot {
@@ -27,6 +29,7 @@ public enum PiRPCProtocol {
         let modelObj = data?["model"]
         let provider = modelObj?["provider"]?.stringValue
         let modelID = modelObj?["id"]?.stringValue ?? modelObj?["modelId"]?.stringValue
+        let contextWindow = modelObj?["contextWindow"]?.intValue
         let composite: String? = {
             guard let modelID, !modelID.isEmpty else { return nil }
             if let provider, !provider.isEmpty { return "\(provider)/\(modelID)" }
@@ -39,7 +42,8 @@ public enum PiRPCProtocol {
             sessionFile: sessionFile,
             activeModelID: composite,
             activeProvider: provider,
-            thinkingLevel: thinkingLevel
+            thinkingLevel: thinkingLevel,
+            contextWindow: contextWindow
         )
     }
 
@@ -54,12 +58,14 @@ public enum PiRPCProtocol {
             let composite = provider.isEmpty ? modelID : "\(provider)/\(modelID)"
             let name = item["name"]?.stringValue ?? composite
             let reasoning = item["reasoning"]?.boolValue ?? true
+            let contextWindow = item["contextWindow"]?.intValue
             entries.append(ModelEntry(
                 compositeID: composite,
                 provider: provider,
                 modelID: modelID,
                 displayName: name,
-                supportsReasoning: reasoning
+                supportsReasoning: reasoning,
+                contextWindow: contextWindow
             ))
         }
         return entries
@@ -131,6 +137,68 @@ public enum PiRPCProtocol {
         let cost = usage["cost"]?["total"]?.doubleValue ?? usage["costUSD"]?.doubleValue
         guard input != nil || output != nil || cached != nil || cost != nil else { return nil }
         return AgentTokenUsage(inputTokens: input, outputTokens: output, cachedTokens: cached, costUSD: cost)
+    }
+
+    /// Parses active context window occupancy from `get_session_stats` response data.
+    public static func parseSessionStatsContextUsage(
+        _ data: AgentJSONValue?,
+        fallbackContextWindow: Int? = nil
+    ) -> AgentContextUsage? {
+        guard let data else { return nil }
+        guard let contextObj = data["contextUsage"], contextObj.objectValue != nil else { return nil }
+        guard let usedTokens = contextObj["tokens"]?.intValue else { return nil }
+        let contextWindow = contextObj["contextWindow"]?.intValue ?? fallbackContextWindow ?? 0
+        guard contextWindow > 0 || usedTokens > 0 else { return nil }
+        let costUSD = data["cost"]?.doubleValue
+        return AgentContextUsage(
+            usedTokens: usedTokens,
+            contextWindow: contextWindow,
+            costUSD: costUSD
+        )
+    }
+
+    public static func extractToolDiffs(
+        toolName: String,
+        args: AgentJSONValue?,
+        locations: [String],
+        result: AgentJSONValue? = nil
+    ) -> [AgentFileDiff] {
+        let kind = toolKind(for: toolName)
+        var diffs = ACPProtocol.extractDiffsFromRawInput(args, locations: locations, kind: kind)
+        let firstChangedLine = result?["details"]?["firstChangedLine"]?.intValue
+
+        if !diffs.isEmpty {
+            if let firstChangedLine, firstChangedLine > 0, diffs.count == 1, diffs[0].startLine == nil {
+                let only = diffs[0]
+                diffs[0] = AgentFileDiff(
+                    path: only.path,
+                    oldText: only.oldText,
+                    newText: only.newText,
+                    unifiedPatch: only.unifiedPatch,
+                    startLine: firstChangedLine
+                )
+            }
+            return diffs
+        }
+
+        // Fallback if a Pi tool omits edit text in `args` and returns a standard unified diff in `result.details.diff`.
+        guard kind == .edit || kind == .delete || kind == .move,
+              let patch = result?["details"]?["diff"]?.stringValue,
+              patch.contains("@@")
+        else {
+            return []
+        }
+        let path = ACPProtocol.extractFilePath(from: args)
+            ?? locations.first
+            ?? ""
+        guard !path.isEmpty else { return [] }
+        return [AgentFileDiff(
+            path: path,
+            oldText: nil,
+            newText: "",
+            unifiedPatch: patch,
+            startLine: firstChangedLine
+        )]
     }
 
     public static func summarizeToolTitle(name: String, args: AgentJSONValue?) -> String {

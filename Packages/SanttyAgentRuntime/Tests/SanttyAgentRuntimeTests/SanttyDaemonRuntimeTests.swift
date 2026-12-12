@@ -575,4 +575,578 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertFalse(core.isBusy)
         XCTAssertEqual(core.turns.count, 2)
     }
+
+    func testUploadFetchAttachmentAndListWorkspaceFilesOverDaemonRPC() async throws {
+        let socketPath = tempDir.appendingPathComponent("santtyd-remote-rpcs.sock").path
+        let storeDir = tempDir.appendingPathComponent("remote-rpcs-store", isDirectory: true)
+        let store = AgentThreadStore(baseDirectory: storeDir)
+        let manager = AgentRuntimeManager(threadStore: store, isInProcess: false, socketPath: socketPath)
+        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+
+        // 1. Upload & fetch managed image attachment + verify path-traversal rejection.
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03])
+        let uploadedOpt = try await client.uploadImageAttachment(data: pngBytes, filename: "clip.png")
+        let uploaded = try XCTUnwrap(uploadedOpt)
+        XCTAssertTrue(uploaded.attachmentID.hasSuffix(".png"))
+        XCTAssertTrue(uploaded.path.hasSuffix("/attachments/\(uploaded.attachmentID)"))
+
+        let fetchedByIDOpt = try await client.fetchImageAttachment(pathOrID: uploaded.attachmentID)
+        let fetchedByID = try XCTUnwrap(fetchedByIDOpt)
+        XCTAssertEqual(fetchedByID.data, pngBytes)
+        XCTAssertEqual(fetchedByID.mimeType, "image/png")
+
+        let fetchedByPathOpt = try await client.fetchImageAttachment(pathOrID: uploaded.path)
+        let fetchedByPath = try XCTUnwrap(fetchedByPathOpt)
+        XCTAssertEqual(fetchedByPath.data, pngBytes)
+
+        let escapedRelative = try await client.fetchImageAttachment(pathOrID: "../threads.sqlite")
+        XCTAssertNil(escapedRelative)
+        let escapedAbsolute = try await client.fetchImageAttachment(pathOrID: "/etc/hosts")
+        XCTAssertNil(escapedAbsolute)
+
+        // 2. List workspace files skipping ignored dirs (.git, node_modules).
+        let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: repoDir.appendingPathComponent("src"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: repoDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: repoDir.appendingPathComponent("node_modules/pkg"), withIntermediateDirectories: true)
+        try Data("swift".utf8).write(to: repoDir.appendingPathComponent("src/App.swift"))
+        try Data("readme".utf8).write(to: repoDir.appendingPathComponent("README.md"))
+        try Data("git".utf8).write(to: repoDir.appendingPathComponent(".git/config"))
+        try Data("js".utf8).write(to: repoDir.appendingPathComponent("node_modules/pkg/index.js"))
+
+        let allFiles = try await client.listWorkspaceFiles(workingDirectory: repoDir.path, query: "", limit: 50)
+        XCTAssertEqual(allFiles, ["README.md", "src/App.swift"])
+
+        let filtered = try await client.listWorkspaceFiles(workingDirectory: repoDir.path, query: "app", limit: 50)
+        XCTAssertEqual(filtered, ["src/App.swift"])
+    }
+
+    func testStdioConnectBridgeEndToEndWithDaemonServer() async throws {
+        // Locate built `santtyd` executable next to test bundle products dir.
+        let testBundleDir = Bundle(for: SanttyDaemonRuntimeTests.self).bundleURL.deletingLastPathComponent()
+        let candidateBins = [
+            testBundleDir.appendingPathComponent("santtyd").path,
+            testBundleDir.deletingLastPathComponent().appendingPathComponent("santtyd").path,
+        ]
+        guard let santtydPath = candidateBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("santtyd binary not adjacent to test bundle in this invocation")
+        }
+
+        let socketPath = tempDir.appendingPathComponent("bridge.sock").path
+        let storeDir = tempDir.appendingPathComponent("bridge-store", isDirectory: true)
+        let store = AgentThreadStore(baseDirectory: storeDir)
+        let manager = AgentRuntimeManager(threadStore: store, isInProcess: false, socketPath: socketPath)
+        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        // Connect using `.customStdio` running `santtyd --connect --socket <socketPath>` (same wire path as SSH!).
+        let client = SanttyDaemonClient(transport: .customStdio(
+            executablePath: santtydPath,
+            arguments: ["--connect", "--socket", socketPath, "--data-dir", storeDir.path],
+            displayName: "local-bridge-test"
+        ))
+        defer { Task { await client.disconnect() } }
+
+        let info = try await client.daemonInfo()
+        XCTAssertEqual(info.protocolVersion, AgentRuntimeManager.protocolVersion)
+        XCTAssertFalse(info.isInProcess)
+
+        let uploadedOpt = try await client.uploadImageAttachment(
+            data: Data([0x89, 0x50, 0x4E, 0x47, 0x01]),
+            filename: "bridge.png"
+        )
+        let uploaded = try XCTUnwrap(uploadedOpt)
+        let fetchedOpt = try await client.fetchImageAttachment(pathOrID: uploaded.attachmentID)
+        let fetched = try XCTUnwrap(fetchedOpt)
+        XCTAssertEqual(fetched.data, Data([0x89, 0x50, 0x4E, 0x47, 0x01]))
+    }
+
+    func testRestoreAdvancesGeneratedItemCounterPastRestoredIDs() {
+        var original = AgentThreadCoreState(providerID: .antigravity, workingDirectory: "/tmp/counter")
+        original.beginUserTurn(turnID: "turn-a", text: "First")
+        _ = original.apply(.thinkingDelta(turnID: "turn-a", itemID: nil, delta: "Think 1"))
+        _ = original.apply(.textDelta(turnID: "turn-a", itemID: nil, delta: "Reply 1"))
+        _ = original.apply(.turnCompleted(turnID: "turn-a", stopReason: .endTurn, usage: nil))
+
+        let persisted = original.snapshotForPersistence()
+
+        var restored = AgentThreadCoreState(providerID: .antigravity, workingDirectory: "/tmp/counter")
+        restored.restore(from: persisted)
+        XCTAssertGreaterThanOrEqual(restored.generatedItemCounter, 2)
+
+        restored.beginUserTurn(turnID: "turn-b", text: "Second")
+        _ = restored.apply(.thinkingDelta(turnID: "turn-b", itemID: nil, delta: "Think 2"))
+        _ = restored.apply(.textDelta(turnID: "turn-b", itemID: nil, delta: "Reply 2"))
+
+        let allItemIDs = restored.turns.flatMap { $0.items.map(\.id) }
+        XCTAssertEqual(Set(allItemIDs).count, allItemIDs.count, "Restored thread must never regenerate colliding item IDs across turns: \(allItemIDs)")
+    }
+
+    func testProvidersListDetectsHostBinariesAndManagedAdaptersOverRPC() async throws {
+        let fm = FileManager.default
+        let fakeBin = tempDir.appendingPathComponent("fake-bin", isDirectory: true)
+        let fakeAdapters = tempDir.appendingPathComponent("fake-adapters", isDirectory: true)
+        let opencodeDir = fakeAdapters.appendingPathComponent("opencode", isDirectory: true)
+        try fm.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+        try fm.createDirectory(at: opencodeDir, withIntermediateDirectories: true)
+
+        // Create fake executable for built-in `codex` and a managed `opencode` adapter.
+        let fakeCodex = fakeBin.appendingPathComponent("codex")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeCodex)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeCodex.path)
+
+        let fakeOpenCodeBin = opencodeDir.appendingPathComponent("opencode-acp")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeOpenCodeBin)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeOpenCodeBin.path)
+
+        let manifestJSON = """
+        {
+          "id": "opencode",
+          "name": "OpenCode",
+          "executablePath": "\(fakeOpenCodeBin.path)",
+          "arguments": ["acp"],
+          "environment": {"OPENCODE_MODE": "test"}
+        }
+        """
+        try Data(manifestJSON.utf8).write(to: opencodeDir.appendingPathComponent("manifest.json"))
+
+        // 1. Direct host probe with isolated PATH (no fallback shell probe or system fallback dirs).
+        let probed = AgentRuntimeManager.probeAvailableProvidersOnHost(
+            environment: ["PATH": fakeBin.path, "HOME": tempDir.path],
+            adaptersDirectory: fakeAdapters,
+            allowShellProbe: false,
+            includeFallbackDirectories: false
+        )
+        let codexEntry = try XCTUnwrap(probed.first(where: { $0.providerID == .codex }))
+        XCTAssertTrue(codexEntry.installed)
+        XCTAssertEqual(codexEntry.resolvedExecutablePath, fakeCodex.path)
+        XCTAssertFalse(codexEntry.isManagedAdapter)
+
+        let agyEntry = try XCTUnwrap(probed.first(where: { $0.providerID == .antigravity }))
+        XCTAssertFalse(agyEntry.installed)
+        XCTAssertNil(agyEntry.resolvedExecutablePath)
+
+        let opencodeEntry = try XCTUnwrap(probed.first(where: { $0.providerID == NativeAgentProviderID(rawValue: "opencode") }))
+        XCTAssertTrue(opencodeEntry.installed)
+        XCTAssertTrue(opencodeEntry.isManagedAdapter)
+        XCTAssertEqual(opencodeEntry.displayName, "OpenCode")
+        XCTAssertEqual(opencodeEntry.defaultArguments, ["acp"])
+
+        // 2. Host-side managed adapter launchSpec resolution fills executableOverridePath + env
+        //    while preserving caller-injected Santty identity/control environment variables.
+        let paneID = UUID().uuidString
+        let threadID = UUID().uuidString
+        let unresolvedSpec = AgentProviderLaunchSpec(
+            providerID: NativeAgentProviderID(rawValue: "opencode"),
+            displayName: "OpenCode",
+            protocolKind: .acp,
+            executableName: "opencode",
+            defaultArguments: [],
+            extraEnvironment: [
+                "SANTTY_PANE_ID": paneID,
+                "SANTTY_THREAD_ID": threadID,
+                "SANTTY_CONTROL_SOCKET": "/tmp/santty-test/control.sock",
+            ]
+        )
+        let resolvedSpec = AgentRuntimeManager.resolvingHostManagedAdapter(
+            for: unresolvedSpec,
+            adaptersDirectory: fakeAdapters
+        )
+        XCTAssertEqual(resolvedSpec.executableOverridePath, fakeOpenCodeBin.path)
+        XCTAssertEqual(resolvedSpec.defaultArguments, ["acp"])
+        XCTAssertEqual(resolvedSpec.extraEnvironment["OPENCODE_MODE"], "test")
+        XCTAssertEqual(resolvedSpec.extraEnvironment["SANTTY_PANE_ID"], paneID)
+        XCTAssertEqual(resolvedSpec.extraEnvironment["SANTTY_THREAD_ID"], threadID)
+        XCTAssertEqual(resolvedSpec.extraEnvironment["SANTTY_CONTROL_SOCKET"], "/tmp/santty-test/control.sock")
+
+        // 3. Round-trip `providers.list` over Unix socket RPC server <-> client.
+        let socketPath = tempDir.appendingPathComponent("providers.sock").path
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("providers-store", isDirectory: true))
+        let manager = AgentRuntimeManager(
+            threadStore: store,
+            isInProcess: false,
+            socketPath: socketPath,
+            providerAvailabilityProbe: { probed }
+        )
+        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let client = SanttyDaemonClient(socketPath: socketPath)
+        defer { Task { await client.disconnect() } }
+
+        let remoteProviders = try await client.listAvailableProviders()
+        XCTAssertEqual(remoteProviders, probed)
+    }
+
+    func testDaemonCLIMaintenanceCommandsStartStatusRestartUpdateStop() async throws {
+        let testBundleDir = Bundle(for: SanttyDaemonRuntimeTests.self).bundleURL.deletingLastPathComponent()
+        let candidateBins = [
+            testBundleDir.appendingPathComponent("santtyd").path,
+            testBundleDir.deletingLastPathComponent().appendingPathComponent("santtyd").path,
+        ]
+        guard let builtSanttyd = candidateBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("santtyd binary not adjacent to test bundle in this invocation")
+        }
+
+        // Work with a private copy of `santtyd` so `update --from` can atomically replace it safely.
+        let binDir = tempDir.appendingPathComponent("managed-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let managedBin = binDir.appendingPathComponent("santtyd").path
+        try FileManager.default.copyItem(atPath: builtSanttyd, toPath: managedBin)
+
+        let socketPath = tempDir.appendingPathComponent("maint.sock").path
+        let dataDir = tempDir.appendingPathComponent("maint-data", isDirectory: true).path
+
+        // Guarantee cleanup even if an assertion fails partway through.
+        defer {
+            Task {
+                _ = await SanttyDaemonCLI.run(arguments: [
+                    managedBin, "stop", "--force", "--socket", socketPath, "--data-dir", dataDir,
+                ])
+            }
+        }
+
+        // 1. Stopped status exits 1.
+        let initialStatus = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "status", "--socket", socketPath,
+        ])
+        XCTAssertEqual(initialStatus, 1)
+
+        // 2. Start detached daemon and inspect PID.
+        let startCode = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "start", "--socket", socketPath, "--data-dir", dataDir,
+        ])
+        XCTAssertEqual(startCode, 0)
+
+        let runningStatus = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "status", "--json", "--socket", socketPath,
+        ])
+        XCTAssertEqual(runningStatus, 0)
+
+        let probe1 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        let info1 = try await probe1.daemonInfo()
+        await probe1.disconnect()
+        XCTAssertGreaterThan(info1.pid, 0)
+
+        // 3. Restart switches to a fresh PID.
+        let restartCode = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "restart", "--socket", socketPath, "--data-dir", dataDir,
+        ])
+        XCTAssertEqual(restartCode, 0)
+
+        let probe2 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        let info2 = try await probe2.daemonInfo()
+        await probe2.disconnect()
+        XCTAssertNotEqual(info2.pid, info1.pid)
+
+        // 4. Reject invalid update binary without disturbing the running daemon.
+        let bogusBinary = tempDir.appendingPathComponent("not-santtyd").path
+        try Data("#!/bin/sh\necho bogus\n".utf8).write(to: URL(fileURLWithPath: bogusBinary))
+        let badUpdateCode = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "update", "--from", bogusBinary, "--socket", socketPath, "--data-dir", dataDir,
+        ])
+        XCTAssertEqual(badUpdateCode, 1)
+
+        let probeAfterBad = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        let infoAfterBad = try await probeAfterBad.daemonInfo()
+        await probeAfterBad.disconnect()
+        XCTAssertEqual(infoAfterBad.pid, info2.pid, "Failed update must not disturb running daemon")
+
+        // 5. Valid `update --from` atomically replaces the binary and restarts the running daemon.
+        let replacementSource = tempDir.appendingPathComponent("santtyd-new").path
+        try FileManager.default.copyItem(atPath: builtSanttyd, toPath: replacementSource)
+        let updateCode = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "update", "--from", replacementSource, "--socket", socketPath, "--data-dir", dataDir,
+        ])
+        XCTAssertEqual(updateCode, 0)
+
+        let probe3 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        let info3 = try await probe3.daemonInfo()
+        await probe3.disconnect()
+        XCTAssertNotEqual(info3.pid, info2.pid, "Successful update should restart running daemon")
+
+        // 6. `stop --drain` drains cleanly and leaves status = 1.
+        let stopCode = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "stop", "--drain", "--socket", socketPath,
+        ])
+        XCTAssertEqual(stopCode, 0)
+
+        let finalStatus = await SanttyDaemonCLI.run(arguments: [
+            managedBin, "status", "--socket", socketPath,
+        ])
+        XCTAssertEqual(finalStatus, 1)
+    }
+
+    func testDaemonRestartAutoReEnsuresSubscribedSessionAndDeliversNextTurn() async throws {
+        let socketPath = tempDir.appendingPathComponent("restart-recover.sock").path
+        let storeDir = tempDir.appendingPathComponent("restart-recover-store", isDirectory: true)
+        let store1 = AgentThreadStore(baseDirectory: storeDir)
+        let adapter1 = MockDaemonAdapter(providerID: .codex)
+        let manager1 = AgentRuntimeManager(
+            threadStore: store1,
+            isInProcess: false,
+            socketPath: socketPath,
+            adapterFactory: { _ in adapter1 }
+        )
+        let server1 = SanttyDaemonServer(socketPath: socketPath, manager: manager1)
+        try await server1.start()
+
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+
+        let threadID = UUID()
+        let spec = try XCTUnwrap(AgentProviderLaunchSpec.builtIn(for: .codex))
+        let ensured1 = try await client.ensureSession(AgentSessionEnsureRequest(
+            threadID: threadID,
+            launchSpec: spec,
+            workingDirectory: tempDir.path,
+            permissionMode: .ask
+        ))
+        let originalSessionID = try XCTUnwrap(ensured1.snapshot.sessionID)
+        let sub = try await client.subscribeSession(threadID: threadID, epoch: nil, afterSeq: nil)
+
+        // Complete turn 1 on server #1.
+        try await client.sendTurn(AgentSessionSendTurnRequest(
+            threadID: threadID,
+            turnID: "turn-1",
+            displayText: "Phase 1.1",
+            wireText: "Phase 1.1"
+        ))
+        for _ in 0..<40 {
+            if await adapter1.promptRequests.count == 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await adapter1.emit(.textDelta(turnID: "turn-1", itemID: "m1", delta: "Done 1.1"))
+        await adapter1.finishTurn("turn-1")
+
+        // Simulate `santtyd restart`: stop server #1 and start fresh server #2 (empty in-memory sessions).
+        await server1.stop()
+
+        let store2 = AgentThreadStore(baseDirectory: storeDir)
+        let adapter2 = MockDaemonAdapter(providerID: .codex)
+        let manager2 = AgentRuntimeManager(
+            threadStore: store2,
+            isInProcess: false,
+            socketPath: socketPath,
+            adapterFactory: { _ in adapter2 }
+        )
+        let server2 = SanttyDaemonServer(socketPath: socketPath, manager: manager2)
+        try await server2.start()
+        defer { Task { await server2.stop() } }
+
+        // Wait for SanttyDaemonClient to automatically reconnect, re-ensure, and emit a resync payload.
+        let resynced = await withTaskGroup(of: AgentSessionSubscribePayload?.self) { group in
+            group.addTask {
+                for await payload in sub.resyncs {
+                    return payload
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        let resyncPayload = try XCTUnwrap(resynced, "Expected automatic resync after santtyd restart")
+        XCTAssertEqual(resyncPayload.threadID, threadID)
+        let resumedStart = await adapter2.startRequests.first
+        XCTAssertEqual(resumedStart?.resumeSessionID, originalSessionID)
+
+        // Turn 2 succeeds directly on the SAME client with zero manual reconnect!
+        try await client.sendTurn(AgentSessionSendTurnRequest(
+            threadID: threadID,
+            turnID: "turn-2",
+            displayText: "可以推进 Phase 1.2 了",
+            wireText: "可以推进 Phase 1.2 了"
+        ))
+        for _ in 0..<40 {
+            if await adapter2.promptRequests.count == 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let prompts2 = await adapter2.promptRequests
+        XCTAssertEqual(prompts2.count, 1)
+        XCTAssertEqual(prompts2.first?.text, "可以推进 Phase 1.2 了")
+        await adapter2.finishTurn("turn-2")
+        await sub.unsubscribe()
+    }
+
+    func testPiRPCEditAndWriteToolDiffExtraction() {
+        // 1. Pi multi-edit `edits: [{ oldText, newText }]`
+        let multiEditArgs: AgentJSONValue = .object([
+            "path": .string("README.md"),
+            "edits": .array([
+                .object([
+                    "oldText": .string("## 三条最关键的约定"),
+                    "newText": .string("## 四条最关键的约定"),
+                ]),
+                .object([
+                    "oldText": .string("当前阶段"),
+                    "newText": .string("当前阶段\n\n下一步"),
+                ]),
+            ]),
+        ])
+        let multiDiffs = PiRPCProtocol.extractToolDiffs(
+            toolName: "edit",
+            args: multiEditArgs,
+            locations: ["README.md"]
+        )
+        XCTAssertEqual(multiDiffs.count, 2)
+        XCTAssertEqual(multiDiffs[0].path, "README.md")
+        XCTAssertEqual(multiDiffs[0].oldText, "## 三条最关键的约定")
+        XCTAssertEqual(multiDiffs[0].newText, "## 四条最关键的约定")
+        XCTAssertEqual(multiDiffs[1].oldText, "当前阶段")
+        XCTAssertEqual(multiDiffs[1].newText, "当前阶段\n\n下一步")
+
+        // 2. Single edit enriched with `result.details.firstChangedLine`
+        let singleEditArgs: AgentJSONValue = .object([
+            "path": .string("src/main.swift"),
+            "oldText": .string("let x = 1"),
+            "newText": .string("let x = 2"),
+        ])
+        let endResult: AgentJSONValue = .object([
+            "details": .object([
+                "firstChangedLine": .int(42),
+            ]),
+        ])
+        let singleDiffs = PiRPCProtocol.extractToolDiffs(
+            toolName: "edit",
+            args: singleEditArgs,
+            locations: ["src/main.swift"],
+            result: endResult
+        )
+        XCTAssertEqual(singleDiffs.count, 1)
+        XCTAssertEqual(singleDiffs[0].startLine, 42)
+        XCTAssertEqual(singleDiffs[0].oldText, "let x = 1")
+        XCTAssertEqual(singleDiffs[0].newText, "let x = 2")
+
+        // 3. `write` tool produces a new-file diff (`oldText == nil`)
+        let writeArgs: AgentJSONValue = .object([
+            "path": .string("notes.md"),
+            "content": .string("# Hello\n"),
+        ])
+        let writeDiffs = PiRPCProtocol.extractToolDiffs(
+            toolName: "write",
+            args: writeArgs,
+            locations: ["notes.md"]
+        )
+        XCTAssertEqual(writeDiffs.count, 1)
+        XCTAssertNil(writeDiffs[0].oldText)
+        XCTAssertEqual(writeDiffs[0].newText, "# Hello\n")
+        XCTAssertEqual(writeDiffs[0].startLine, 1)
+
+        // 4. `read` tool never produces diffs
+        let readDiffs = PiRPCProtocol.extractToolDiffs(
+            toolName: "read",
+            args: .object(["path": .string("README.md")]),
+            locations: ["README.md"]
+        )
+        XCTAssertTrue(readDiffs.isEmpty)
+    }
+
+    func testReadWorkspaceFileAndHostNeovimOpenRPCRoundTrip() async throws {
+        let repoDir = tempDir.appendingPathComponent("read-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir.appendingPathComponent("src"), withIntermediateDirectories: true)
+        let swiftFile = repoDir.appendingPathComponent("src/Main.swift")
+        try Data("line1\nline2\nline3\n".utf8).write(to: swiftFile)
+        let binaryFile = repoDir.appendingPathComponent("blob.bin")
+        try Data([0x89, 0x50, 0x00, 0x47, 0x0D]).write(to: binaryFile)
+        let bigFile = repoDir.appendingPathComponent("big.txt")
+        try Data(repeating: 0x41, count: 4096).write(to: bigFile)
+
+        let socketPath = tempDir.appendingPathComponent("readfile.sock").path
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("readfile-store", isDirectory: true))
+        let manager = AgentRuntimeManager(threadStore: store, isInProcess: false, socketPath: socketPath)
+        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+
+        let loadedOpt = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: "src/Main.swift")
+        let loaded = try XCTUnwrap(loadedOpt)
+        XCTAssertEqual(loaded.resolvedPath, swiftFile.path)
+        XCTAssertEqual(loaded.content, "line1\nline2\nline3\n")
+        XCTAssertFalse(loaded.truncated)
+        XCTAssertFalse(loaded.isBinary)
+
+        let binOpt = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: "blob.bin")
+        let bin = try XCTUnwrap(binOpt)
+        XCTAssertTrue(bin.isBinary)
+        XCTAssertEqual(bin.content, "")
+
+        let truncOpt = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: "big.txt", maxBytes: 1024)
+        let trunc = try XCTUnwrap(truncOpt)
+        XCTAssertTrue(trunc.truncated)
+        XCTAssertEqual(trunc.content.count, 1024)
+        XCTAssertEqual(trunc.byteCount, 4096)
+
+        let missing = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: "does-not-exist.swift")
+        XCTAssertNil(missing)
+
+        // Verify HostNeovimOpener helpers & non-crashing RPC response when no sockets match.
+        XCTAssertEqual(HostNeovimOpener.parsePIDFromSocketPath("/run/user/1000/nvim.4219.0"), 4219)
+        XCTAssertNil(HostNeovimOpener.parsePIDFromSocketPath("/tmp/custom.sock"))
+        XCTAssertGreaterThan(
+            HostNeovimOpener.ancestorMatchDepth(cwd: "/tmp/a/b", targetPath: "/tmp/a/b/src/main.rs"),
+            HostNeovimOpener.ancestorMatchDepth(cwd: "/tmp/a", targetPath: "/tmp/a/b/src/main.rs")
+        )
+        let noNvim = HostNeovimOpener.openFile(
+            resolvedPath: swiftFile.path,
+            line: 2,
+            column: 1,
+            socketCandidatesOverride: []
+        )
+        XCTAssertFalse(noNvim.opened)
+        XCTAssertEqual(noNvim.resolvedPath, swiftFile.path)
+    }
+
+    func testDefaultRemoteConnectCommandDiscoversMacOSBundleAndUserHomeLocations() throws {
+        let cmd = SanttyDaemonClient.defaultRemoteConnectCommand
+        XCTAssertTrue(cmd.contains("$HOME/.santty/bin/santtyd"))
+        XCTAssertTrue(cmd.contains("/Applications/Santty.app/Contents/Helpers/santtyd"))
+        XCTAssertTrue(cmd.contains("$HOME/Applications/Santty.app/Contents/Helpers/santtyd"))
+        XCTAssertTrue(cmd.contains("$HOME/.local/bin/santtyd"))
+        XCTAssertTrue(cmd.contains("/opt/homebrew/bin/santtyd"))
+        XCTAssertTrue(cmd.contains("/usr/local/bin/santtyd"))
+
+        // Verify valid `/bin/sh` syntax and `$HOME/.santty/bin/santtyd` priority over `$HOME/Applications/...`.
+        let fakeHome = tempDir.appendingPathComponent("remote-mac-home", isDirectory: true)
+        let helperDir = fakeHome.appendingPathComponent("Applications/Santty.app/Contents/Helpers", isDirectory: true)
+        try FileManager.default.createDirectory(at: helperDir, withIntermediateDirectories: true)
+        let fakeHelper = helperDir.appendingPathComponent("santtyd")
+        try Data("#!/bin/sh\necho HOME_APP_HELPER \"$1\"\n".utf8).write(to: fakeHelper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeHelper.path)
+
+        // Note: if `/Applications/Santty.app/Contents/Helpers/santtyd` exists on the test host,
+        // substitute `/Applications/Santty.app` with a nonexistent path so we deterministically test `$HOME/Applications`.
+        let isolatedCmd = cmd.replacingOccurrences(
+            of: "\"/Applications/Santty.app",
+            with: "\"\(tempDir.appendingPathComponent("nonexistent.app").path)"
+        )
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", isolatedCmd]
+        proc.environment = ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = Pipe()
+        try proc.run()
+        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0)
+        XCTAssertEqual(out, "HOME_APP_HELPER --connect")
+    }
 }

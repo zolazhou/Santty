@@ -285,6 +285,30 @@ public enum CodexAppServerProtocol {
         }
     }
 
+    /// Parses live context window occupancy from Codex `thread/tokenUsage/updated` notifications.
+    public static func parseContextUsage(_ params: AgentJSONValue?) -> AgentContextUsage? {
+        let tokenUsage = params?["tokenUsage"]
+        let contextWindow = tokenUsage?["modelContextWindow"]?.intValue
+            ?? params?["modelContextWindow"]?.intValue
+        let last = tokenUsage?["last"] ?? params?["usage"]
+        let usedTokens: Int? = {
+            guard let last else { return nil }
+            if let total = last["totalTokens"]?.intValue {
+                return total
+            }
+            let input = last["inputTokens"]?.intValue
+            let output = last["outputTokens"]?.intValue
+            guard input != nil || output != nil else { return nil }
+            return (input ?? 0) + (output ?? 0)
+        }()
+        guard usedTokens != nil || (contextWindow ?? 0) > 0 else { return nil }
+        let usage = AgentContextUsage(
+            usedTokens: usedTokens ?? 0,
+            contextWindow: contextWindow ?? 0
+        )
+        return usage.hasMeaningfulData ? usage : nil
+    }
+
     public static func parseApprovalRequest(
         requestID: String,
         method: String,

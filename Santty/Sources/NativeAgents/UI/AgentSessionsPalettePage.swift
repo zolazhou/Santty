@@ -19,11 +19,12 @@ enum AgentSessionsPalettePage {
         activeThreadID: UUID? = nil,
         threadStore: AgentThreadStore = .shared,
         sessionService: (any AgentSessionService)? = nil,
+        allowLocalFallback: Bool = true,
         beforeLoad: (@MainActor () async -> Void)? = nil,
         onSelectThread: @escaping @MainActor (AgentThreadSummary) -> Void,
         onDeleteThread: (@MainActor (UUID) async -> Void)? = nil
     ) -> CommandPalettePage {
-        let folderName = URL(fileURLWithPath: workingDirectory).lastPathComponent
+        let folderName = (workingDirectory as NSString).lastPathComponent
         let currentLabel: String = {
             if folderName.isEmpty { return "Current Folder" }
             return folderName.count > 18 ? String(folderName.prefix(16)) + "…" : folderName
@@ -56,12 +57,14 @@ enum AgentSessionsPalettePage {
                        query: query
                    ) {
                     summaries = remote
-                } else {
+                } else if allowLocalFallback {
                     summaries = await threadStore.listSummaries(
                         workingDirectory: workingDirectory,
                         includeAllDirectories: includeAll,
                         query: query
                     )
+                } else {
+                    summaries = []
                 }
                 let liveSessionMap: [UUID: AgentRuntimeSessionSummary]
                 if let sessionService,
@@ -84,7 +87,7 @@ enum AgentSessionsPalettePage {
                         }
                     }
                     if includeAll {
-                        let folder = URL(fileURLWithPath: summary.workingDirectory).lastPathComponent
+                        let folder = (summary.workingDirectory as NSString).lastPathComponent
                         if !folder.isEmpty { metaParts.append(folder) }
                     }
                     if !summary.lastPreview.isEmpty {
@@ -328,10 +331,11 @@ enum AgentComposerFilesPalettePage {
     static func makePage(
         workingDirectory: String,
         fileIndex: WorkspaceFileIndex,
+        remoteListFiles: (@Sendable (String, Int) async -> [String])? = nil,
         limit: Int = 50,
         onInsertFileMention: @escaping @MainActor (String) -> Void
     ) -> CommandPalettePage {
-        let folderName = URL(fileURLWithPath: workingDirectory).lastPathComponent
+        let folderName = (workingDirectory as NSString).lastPathComponent
         let title = folderName.isEmpty ? "Workspace Files" : "\(folderName) Files"
 
         return CommandPalettePage(
@@ -345,6 +349,27 @@ enum AgentComposerFilesPalettePage {
                 return trimmed.isEmpty ? "No files found" : "No files matching \"\(trimmed)\""
             },
             loadItems: { query, _ in
+                if let remoteListFiles {
+                    let paths = await remoteListFiles(query, limit)
+                    return paths.map { relativePath in
+                        let displayName = (relativePath as NSString).lastPathComponent
+                        let parent = (relativePath as NSString).deletingLastPathComponent
+                        let insertion = relativePath.contains(where: \.isWhitespace)
+                            ? "@\"\(relativePath)\" "
+                            : "@\(relativePath) "
+                        return AppCommand(
+                            id: "composer.remote.file.\(relativePath)",
+                            title: displayName,
+                            shortcut: nil,
+                            isEnabled: true,
+                            kind: .command,
+                            subtitle: parent.isEmpty ? "./" : parent,
+                            symbol: "doc.text",
+                            badge: .file,
+                            perform: { onInsertFileMention(insertion) }
+                        )
+                    }
+                }
                 let entries = await fileIndex.searchEntries(
                     in: workingDirectory,
                     query: query,

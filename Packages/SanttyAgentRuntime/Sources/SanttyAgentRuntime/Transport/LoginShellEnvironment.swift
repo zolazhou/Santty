@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 /// Resolves PATH and CLI executables for macOS GUI launches where the inherited
@@ -24,9 +25,13 @@ public enum LoginShellEnvironment {
 
     private static let cache = Cache()
 
-    public static let fallbackSearchDirectories: [String] = {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+    public static var fallbackSearchDirectories: [String] {
+        fallbackSearchDirectories(forHome: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
+    public static func fallbackSearchDirectories(forHome home: String) -> [String] {
         var directories = [
+            "\(home)/.santty/bin",
             "\(home)/.local/bin",
             "\(home)/.local/share/mise/shims",
             "\(home)/.bun/bin",
@@ -35,16 +40,29 @@ public enum LoginShellEnvironment {
             "/opt/homebrew/bin",
             "/opt/homebrew/sbin",
             "/usr/local/bin",
+            "/usr/local/sbin",
+            "/snap/bin",
             "/usr/bin",
             "/bin",
         ]
+        // Include latest nvm Node bin directory if present (common on Linux dev hosts).
+        let nvmRoot = URL(fileURLWithPath: "\(home)/.nvm/versions/node", isDirectory: true)
+        if let versions = try? FileManager.default.contentsOfDirectory(
+            at: nvmRoot,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            if let latest = versions.map(\.lastPathComponent).sorted().last {
+                directories.insert("\(home)/.nvm/versions/node/\(latest)/bin", at: 2)
+            }
+        }
         let helpersDir = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: helpersDir, isDirectory: &isDir), isDir.boolValue {
             directories.append(helpersDir)
         }
         return directories
-    }()
+    }
 
     private final class CLIContextBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -112,7 +130,8 @@ public enum LoginShellEnvironment {
     public static func enrichedEnvironment(
         base: [String: String] = ProcessInfo.processInfo.environment,
         extra: [String: String] = [:],
-        allowShellProbe: Bool = true
+        allowShellProbe: Bool = true,
+        includeFallbackDirectories: Bool = true
     ) -> [String: String] {
         var env = base
         for (key, value) in extra {
@@ -134,9 +153,13 @@ public enum LoginShellEnvironment {
         if allowShellProbe {
             appendPathString(cache.loginPath { probeLoginShellPath(base: env) })
         }
-        for directory in fallbackSearchDirectories {
-            if seen.insert(directory).inserted {
-                ordered.append(directory)
+        if includeFallbackDirectories {
+            let home = env["HOME"].flatMap { $0.isEmpty ? nil : $0 }
+                ?? FileManager.default.homeDirectoryForCurrentUser.path
+            for directory in fallbackSearchDirectories(forHome: home) {
+                if seen.insert(directory).inserted {
+                    ordered.append(directory)
+                }
             }
         }
 
@@ -148,9 +171,14 @@ public enum LoginShellEnvironment {
         named command: String,
         overridePath: String? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        allowShellProbe: Bool = true
+        allowShellProbe: Bool = true,
+        includeFallbackDirectories: Bool = true
     ) throws -> (url: URL, environment: [String: String]) {
-        let env = enrichedEnvironment(base: environment, allowShellProbe: allowShellProbe)
+        let env = enrichedEnvironment(
+            base: environment,
+            allowShellProbe: allowShellProbe,
+            includeFallbackDirectories: includeFallbackDirectories
+        )
         if let explicit = try validateExplicitExecutable(overridePath) {
             return (explicit, env)
         }
@@ -175,8 +203,13 @@ public enum LoginShellEnvironment {
     }
 
     private static func probeLoginShellPath(base: [String: String]) -> String? {
-        let shellPath = base["SHELL"].flatMap { !$0.isEmpty && FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
-            ?? "/bin/zsh"
+        let candidates = [
+            base["SHELL"],
+            "/bin/bash",
+            "/bin/zsh",
+            "/bin/sh",
+        ].compactMap { $0 }.filter { !$0.isEmpty && FileManager.default.isExecutableFile(atPath: $0) }
+        guard let shellPath = candidates.first else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shellPath)
         process.arguments = ["-lc", "printf '%s' \"$PATH\""]

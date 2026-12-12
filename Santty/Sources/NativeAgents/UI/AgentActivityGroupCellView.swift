@@ -644,6 +644,7 @@ final class AgentActivityStepCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         stepView.onToggle = { [weak self] _ in
             self?.onToggle?()
         }

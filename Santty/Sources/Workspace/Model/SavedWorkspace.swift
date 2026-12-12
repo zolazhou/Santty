@@ -119,9 +119,6 @@ struct SavedWorkspace: Codable, Sendable, Equatable {
                     throw CLIError("Unexpected native agent session metadata")
                 }
                 if pane.kind == .agentSession {
-                    guard remote == nil else {
-                        throw CLIError("Native agent panes are not supported in remote Herdr workspaces")
-                    }
                     if let agentSession = pane.agentSession {
                         guard !agentSession.providerID.isEmpty, agentSession.providerID.utf8.count <= 64,
                               (agentSession.sessionID?.utf8.count ?? 0) <= 256,

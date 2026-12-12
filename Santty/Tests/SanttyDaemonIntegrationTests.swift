@@ -353,4 +353,380 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(cancelCount, 0)
         XCTAssertGreaterThan(stopCount, 0)
     }
+
+    func testRemoteWorkspaceNativeAgentIsolationAndBackgroundAggregation() async throws {
+        // 1. Remote launchSpec must never include local Mac executable override or local CLI socket.
+        let settings = NativeAgentSettingsStore(defaults: UserDefaults(suiteName: "santty-remote-test-\(UUID().uuidString)")!)
+        settings.setExecutableOverride("/opt/homebrew/bin/codex", for: .codex)
+        let remoteSpec = try XCTUnwrap(settings.launchSpec(for: .codex, isRemote: true))
+        XCTAssertNil(remoteSpec.executableOverridePath)
+        XCTAssertNil(remoteSpec.extraEnvironment["SANTTY_CONTROL_SOCKET"])
+        XCTAssertEqual(remoteSpec.executableName, "codex")
+
+        // 2. Remote workspace restores and routes NativeAgent panes to the remote daemon service,
+        //    and detached background turns aggregate under `.remoteDaemonThread(coreID:threadID:)`.
+        let remote = HerdrRemote(id: "linux-box-1", name: "Linux Dev")
+        let remoteStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("remote-threads", isDirectory: true))
+        let remoteAdapter = ControlledIntegrationAdapter(providerID: .codex)
+        let remoteService = InProcessAgentSessionService(
+            threadStore: remoteStore,
+            adapterFactory: { _ in remoteAdapter }
+        )
+
+        let localStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("local-threads", isDirectory: true))
+        let localService = InProcessAgentSessionService(
+            threadStore: localStore,
+            adapterFactory: { _ in ControlledIntegrationAdapter(providerID: .codex) }
+        )
+
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = HerdrCoreClient()
+        workspace.nativeAgentSessionServiceForTesting = localService
+        workspace.remoteNativeAgentSessionServiceForTesting = { reqRemote in
+            XCTAssertEqual(reqRemote.id, remote.id)
+            return remoteService
+        }
+        workspace.debugLoadForTesting()
+        workspace.view.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+
+        let tabID = UUID()
+        let paneID = UUID()
+        let savedPane = SavedWorkspace.Pane(
+            id: paneID,
+            kind: .agentSession,
+            title: "Codex",
+            cwd: "/home/dev/project",
+            agentSession: .init(providerID: "codex")
+        )
+        let savedTab = SavedWorkspace.Tab(
+            id: tabID,
+            layout: .panel(paneID),
+            panes: [savedPane],
+            focusedPaneID: paneID,
+            customTitle: nil,
+            autoResize: [:],
+            detachedPaneIDs: [],
+            activeDetachedPaneID: nil,
+            floating: nil,
+            floatingSizes: [:]
+        )
+        var saved = SavedWorkspace(selectedTabID: tabID, tabs: [savedTab])
+        saved.workspaceKind = .herdr
+        saved.herdrRemote = remote
+        XCTAssertNoThrow(try saved.validate())
+
+        try workspace.restoreWorkspace(saved)
+        let remotePane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(remotePane.remote, remote)
+        XCTAssertTrue(remotePane.isRemote)
+        XCTAssertEqual(remotePane.workingDirectory, "/home/dev/project")
+
+        remotePane.startIfNeeded()
+        for _ in 0..<40 {
+            if case .ready = remotePane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(remotePane.state.connectionState, .ready(sessionID: "int-session-1"))
+
+        let threadID = remotePane.state.threadID
+        remotePane.sendUserMessage("Run remote linux build")
+        for _ in 0..<40 {
+            if remotePane.hasActiveTurn { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        // Open a second split pane so closing the remote Agent pane doesn't close the window,
+        // and choose "Keep Running in Background" (.detach).
+        workspace.newBrowserPane(nil)
+        workspace.navigateToAgent(.nativePane(remotePane.id))
+        workspace.runningAgentClosePromptHandler = { _ in .detach }
+        workspace.closePane(nil)
+
+        let expectedTarget = AgentSessionTarget.remoteDaemonThread(coreID: remote.id, threadID: threadID)
+        for _ in 0..<60 {
+            if workspace.debugAgentSnapshots.contains(where: { $0.target == expectedTarget && $0.displayState == .running }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(
+            workspace.debugAgentSnapshots.contains { $0.target == expectedTarget && $0.displayState == .running },
+            "Detached remote session must appear in Agents panel isolated by coreID"
+        )
+
+        // Clicking the remote daemon entry reopens a remote pane bound to that same threadID!
+        workspace.navigateToAgent(expectedTarget)
+        let reopened = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(reopened.remote, remote)
+        XCTAssertEqual(reopened.state.threadID, threadID)
+    }
+
+    func testRemotePaneAutoSelectsInstalledProviderOrShowsGuidanceWhenNoneInstalled() async throws {
+        // Case A: Remote Linux host only has `codex` installed; Mac pane starts with `.antigravity`
+        //         and must seamlessly auto-switch to `.codex`.
+        let remoteA = HerdrRemote(id: "linux-codex-only", name: "Codex Box")
+        let codexOnlyAvailability = [
+            AgentProviderAvailability(
+                providerID: .antigravity,
+                displayName: "Antigravity",
+                protocolKind: .acp,
+                executableName: "agy",
+                installed: false
+            ),
+            AgentProviderAvailability(
+                providerID: .codex,
+                displayName: "Codex",
+                protocolKind: .codexAppServer,
+                executableName: "codex",
+                installed: true,
+                resolvedExecutablePath: "/usr/local/bin/codex"
+            ),
+        ]
+        let storeA = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("remote-fallback-a", isDirectory: true))
+        let serviceA = InProcessAgentSessionService(
+            threadStore: storeA,
+            adapterFactory: { spec in ControlledIntegrationAdapter(providerID: spec.providerID) },
+            providerAvailabilityProbe: { codexOnlyAvailability }
+        )
+
+        let paneA = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: "/home/dev/app",
+            remote: remoteA,
+            threadStore: storeA,
+            sessionService: serviceA
+        )
+        paneA.startIfNeeded()
+        for _ in 0..<40 {
+            if case .ready = paneA.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(paneA.state.providerID, .codex)
+        XCTAssertEqual(paneA.state.connectionState, .ready(sessionID: "int-session-1"))
+        try await paneA.closeHandle.finish(.detach)
+
+        // Case B: Remote Linux host has ZERO agents installed -> clear actionable guidance error.
+        let remoteB = HerdrRemote(id: "linux-empty", name: "Empty Box")
+        let noneAvailability = [
+            AgentProviderAvailability(
+                providerID: .antigravity,
+                displayName: "Antigravity",
+                protocolKind: .acp,
+                executableName: "agy",
+                installed: false
+            ),
+            AgentProviderAvailability(
+                providerID: .codex,
+                displayName: "Codex",
+                protocolKind: .codexAppServer,
+                executableName: "codex",
+                installed: false
+            ),
+        ]
+        let storeB = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("remote-fallback-b", isDirectory: true))
+        let serviceB = InProcessAgentSessionService(
+            threadStore: storeB,
+            adapterFactory: { spec in ControlledIntegrationAdapter(providerID: spec.providerID) },
+            providerAvailabilityProbe: { noneAvailability }
+        )
+        let paneB = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: "/home/dev/app",
+            remote: remoteB,
+            threadStore: storeB,
+            sessionService: serviceB
+        )
+        paneB.startIfNeeded()
+        for _ in 0..<40 {
+            if case .failed = paneB.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        if case let .failed(message) = paneB.state.connectionState {
+            XCTAssertTrue(message.contains("Empty Box"), "Unexpected error message: \(message)")
+        } else {
+            XCTFail("Expected .failed state when no agents exist on remote host, got \(paneB.state.connectionState)")
+        }
+        try await paneB.closeHandle.finish(.detach)
+    }
+
+    func testStreamingStatusDeduplicationBrandIconCachingAndZeroLstatRemoteTitle() async throws {
+        // 1. NativeAgentSessionUpdate deduplicates timestamp-only changes during streaming.
+        let paneID = PaneID()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let t1 = Date(timeIntervalSince1970: 1_001)
+        let base = NativeAgentSessionUpdate(
+            paneID: paneID,
+            agent: AgentKind(rawValue: "antigravity", displayName: "Antigravity"),
+            title: "Build",
+            workingDirectory: "/home/zola/project",
+            state: .running,
+            message: nil,
+            updatedAt: t0
+        )
+        let sameContentNewTimestamp = NativeAgentSessionUpdate(
+            paneID: paneID,
+            agent: base.agent,
+            title: base.title,
+            workingDirectory: base.workingDirectory,
+            state: .running,
+            message: nil,
+            updatedAt: t1
+        )
+        let changedToolMessage = NativeAgentSessionUpdate(
+            paneID: paneID,
+            agent: base.agent,
+            title: base.title,
+            workingDirectory: base.workingDirectory,
+            state: .running,
+            message: "Running cargo test",
+            updatedAt: t1
+        )
+        XCTAssertTrue(base.hasSameDisplayState(as: sameContentNewTimestamp))
+        XCTAssertFalse(base.hasSameDisplayState(as: changedToolMessage))
+
+        // 2. Streaming text deltas on a live pane must NOT repeatedly emit `onAgentStatusChange`.
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("stream-dedupe", isDirectory: true))
+        let adapter = ControlledIntegrationAdapter(providerID: .antigravity)
+        let service = InProcessAgentSessionService(
+            threadStore: store,
+            adapterFactory: { _ in adapter }
+        )
+        let pane = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: "/home/zola/.pi/agent",
+            remote: HerdrRemote(id: "core-perf", name: "dellpc"),
+            threadStore: store,
+            sessionService: service
+        )
+        var statusPublishCount = 0
+        pane.onAgentStatusChange = { _, _ in
+            statusPublishCount += 1
+        }
+        // Computing displayTitle on a macOS autofs `/home/...` path must not hit `lstat`.
+        let titleStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<20 {
+            XCTAssertEqual(pane.displayTitle, "Antigravity · agent (dellpc)")
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - titleStart) * 1000
+        XCTAssertLessThan(elapsedMs, 50, "20x displayTitle on /home/... took \(elapsedMs) ms (unexpected filesystem stat)")
+
+        pane.state.beginUserTurn(turnID: "t1", text: "Hi")
+        let countBeforeStreaming = statusPublishCount
+        for i in 0..<25 {
+            pane.state.apply(.textDelta(turnID: "t1", itemID: "msg-1", delta: "chunk-\(i) "))
+        }
+        XCTAssertEqual(
+            statusPublishCount,
+            countBeforeStreaming,
+            "Streaming text deltas must not spam onAgentStatusChange when status fields are unchanged"
+        )
+        try await pane.closeHandle.finish(.detach)
+
+        // 3. BrandIcon caches pre-rasterized bitmap images per (icon, size) instead of copying PDFs.
+        if let first = BrandIcon.antigravity.image(size: 18),
+           let second = BrandIcon.antigravity.image(size: 18) {
+            XCTAssertTrue(first === second, "BrandIcon.image(size:) must return the cached NSImage instance")
+            XCTAssertFalse(
+                first.representations.contains { $0 is NSPDFImageRep },
+                "Cached BrandIcon image must be pre-rasterized instead of retaining NSPDFImageRep"
+            )
+        }
+    }
+
+    func testPaneAutoReconnectsWhenDaemonSessionBecomesInactiveBeforeSendTurn() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("pane-autoreconnect", isDirectory: true))
+        let adapter1 = ControlledIntegrationAdapter(providerID: .codex)
+        let adapter2 = ControlledIntegrationAdapter(providerID: .codex)
+        final class AdapterCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var index = 0
+            func next() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                let value = index
+                index += 1
+                return value
+            }
+        }
+        let counter = AdapterCounter()
+        let service = InProcessAgentSessionService(
+            threadStore: store,
+            adapterFactory: { _ in counter.next() == 0 ? adapter1 : adapter2 }
+        )
+
+        let pane = AgentSessionPaneController(
+            providerID: .codex,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            sessionService: service
+        )
+        pane.startIfNeeded()
+        for _ in 0..<40 {
+            if case .ready = pane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(pane.state.connectionState, .ready(sessionID: "int-session-1"))
+
+        // Simulate daemon restart / idle sweep dropping the active session while pane stays open.
+        try await service.stopSession(threadID: pane.state.threadID)
+
+        // Sending a new prompt should transparently reconnect + re-ensure and deliver to adapter2!
+        pane.sendUserMessage("可以推进 Phase 1.2 了")
+        for _ in 0..<60 {
+            if await adapter2.promptCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let deliveredCount = await adapter2.promptCount
+        XCTAssertEqual(deliveredCount, 1, "Pane must auto-reconnect and deliver prompt after inactive session error")
+        XCTAssertTrue(pane.state.turns.last?.status.isActive == true)
+        let hasInactiveError = pane.state.turns.flatMap(\.items).contains { item in
+            if case let .error(_, message) = item {
+                return message.contains("Session is not active")
+            }
+            return false
+        }
+        XCTAssertFalse(hasInactiveError, "Should not display 'Session is not active' error when auto-reconnect succeeds")
+
+        if let activeTurnID = pane.state.turns.last?.id {
+            await adapter2.finishTurn(activeTurnID)
+        }
+        try await pane.closeHandle.finish(.detach)
+    }
+
+    func testInlineCodeFilePathsRenderAsFileChipsWithoutFalsePositives() throws {
+        // Positive matches (typical Pi / LLM inline-code file citations)
+        XCTAssertEqual(MarkdownFileLink.parseInlineCode("README.md")?.filePath, "README.md")
+        XCTAssertEqual(MarkdownFileLink.parseInlineCode("Cargo.toml")?.filePath, "Cargo.toml")
+        let withLine = try XCTUnwrap(MarkdownFileLink.parseInlineCode("src/chunker.rs:42"))
+        XCTAssertEqual(withLine.filePath, "src/chunker.rs")
+        XCTAssertEqual(withLine.iconKind, .rust)
+        XCTAssertEqual(MarkdownFileLink.parseInlineCode("/home/zola/app/Makefile")?.filePath, "/home/zola/app/Makefile")
+        XCTAssertEqual(MarkdownFileLink.parseInlineCode("./scripts/build.sh")?.filePath, "./scripts/build.sh")
+
+        // Negative cases (must stay plain inline code, never become file chips)
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("state.count"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("true/false"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("--from"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("v1.3.0"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("keys/"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("https://example.com/README.md"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode("git status"))
+        XCTAssertNil(MarkdownFileLink.parseInlineCode(".swift"))
+
+        // Verify prose rendering attaches `.santtyFileLink` to inline-code file path, not plain identifier.
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(
+            "Updated `README.md` while keeping `state.count` unchanged.",
+            baseFontSize: 13,
+            cacheable: false
+        )
+        let ns = rendered.string as NSString
+        let readmeRange = ns.range(of: "README.md")
+        XCTAssertNotEqual(readmeRange.location, NSNotFound)
+        let linkAttr = rendered.attribute(.santtyFileLink, at: readmeRange.location, effectiveRange: nil) as? MarkdownFileLink
+        XCTAssertEqual(linkAttr?.filePath, "README.md")
+
+        let countRange = ns.range(of: "state.count")
+        XCTAssertNotEqual(countRange.location, NSNotFound)
+        XCTAssertNil(rendered.attribute(.santtyFileLink, at: countRange.location, effectiveRange: nil))
+    }
 }

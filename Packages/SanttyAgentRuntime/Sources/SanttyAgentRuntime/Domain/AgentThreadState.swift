@@ -59,7 +59,7 @@ public struct AgentTurn: Codable, Sendable, Equatable, Identifiable {
     public let providerID: NativeAgentProviderID?
     public let modelID: String?
     public let userText: String
-    public let userImages: [String]
+    public var userImages: [String]
     public var status: AgentTurnStatus
     public var items: [AgentTimelineItem]
     public var usage: AgentTokenUsage?
@@ -143,6 +143,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     public var selectedReasoningEffort: String?
     public var permissionMode: NativeAgentPermissionMode = .ask
     public var availableCommands: [AgentSlashCommand] = []
+    public var contextUsage: AgentContextUsage? = nil
     public var turns: [AgentTurn] = []
     public var pendingApprovals: [AgentApprovalRequest] = []
     public var pendingQuestions: [AgentQuestionRequest] = []
@@ -341,6 +342,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         selectedModelID = nil
         selectedReasoningEffort = nil
         availableCommands = []
+        contextUsage = nil
         pendingApprovals = []
         pendingQuestions = []
 
@@ -390,9 +392,11 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         capabilities = NativeAgentCapabilities()
         availableModels = []
         availableCommands = []
+        contextUsage = nil
         pendingApprovals = []
         pendingQuestions = []
         turns = persisted.turns.map { $0.toDomain(defaultProviderID: persisted.summary.activeProviderID) }
+        generatedItemCounter = Self.highestGeneratedItemCounter(in: turns)
 
         var restoredBindings: [NativeAgentProviderID: ProviderSessionBinding] = [:]
         for (_, binding) in persisted.providerBindings {
@@ -471,11 +475,13 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         selectedModelID = nil
         selectedReasoningEffort = nil
         availableCommands = []
+        contextUsage = nil
         turns = []
         pendingApprovals = []
         pendingQuestions = []
         providerBindings = [:]
         pendingHandoff = nil
+        generatedItemCounter = 0
         revision &+= 1
     }
 
@@ -545,6 +551,13 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         case let .permissionModeChanged(mode):
             let changed = updatePermissionMode(mode)
             return (changed, nil)
+
+        case let .contextUsageUpdated(usage):
+            let nextUsage = usage.hasMeaningfulData ? usage : nil
+            guard contextUsage != nextUsage else { return (false, nil) }
+            contextUsage = nextUsage
+            revision &+= 1
+            return (true, nil)
 
         case let .providerSwitched(fromProvider, toProvider, nextPendingHandoff):
             let didSwitch = prepareProviderSwitch(to: toProvider)
@@ -998,6 +1011,32 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         generatedItemCounter &+= 1
         return "\(prefix):\(generatedItemCounter)"
     }
+
+    private static func highestGeneratedItemCounter(in turns: [AgentTurn]) -> UInt64 {
+        var maxCounter: UInt64 = 0
+        func observe(_ rawID: String) {
+            guard let colon = rawID.firstIndex(of: ":") else { return }
+            let prefix = rawID[..<colon]
+            guard prefix == "text"
+                || prefix == "thinking"
+                || prefix == "turn"
+                || prefix == "handoff"
+                || prefix == "notice"
+                || prefix == "error"
+            else { return }
+            let suffix = rawID[rawID.index(after: colon)...]
+            if let value = UInt64(suffix), value > maxCounter {
+                maxCounter = value
+            }
+        }
+        for turn in turns {
+            observe(turn.id)
+            for item in turn.items {
+                observe(item.id)
+            }
+        }
+        return maxCounter
+    }
 }
 
 /// Protocol-agnostic `@MainActor` state machine that consumes normalized `AgentSessionEvent`s
@@ -1024,6 +1063,7 @@ public final class AgentThreadState {
     public var selectedReasoningEffort: String? { core.selectedReasoningEffort }
     public var permissionMode: NativeAgentPermissionMode { core.permissionMode }
     public var availableCommands: [AgentSlashCommand] { core.availableCommands }
+    public var contextUsage: AgentContextUsage? { core.contextUsage }
     public var turns: [AgentTurn] { core.turns }
     public var pendingApprovals: [AgentApprovalRequest] { core.pendingApprovals }
     public var pendingQuestions: [AgentQuestionRequest] { core.pendingQuestions }

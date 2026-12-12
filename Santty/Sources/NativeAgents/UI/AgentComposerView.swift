@@ -359,23 +359,56 @@ private final class AgentComposerPillControl: NSControl {
         showsChevron: Bool = true,
         chromeScale: CGFloat = 1
     ) {
+        let scaleChanged = self.chromeScale != chromeScale
         self.chromeScale = chromeScale
-        layer?.cornerRadius = ceil(11 * chromeScale)
-        if let leadingImage {
-            leadingIconView.image = leadingImage
-            leadingIconView.contentTintColor = nil
-            leadingIconView.isHidden = false
-        } else if let leadingSymbol {
-            leadingIconView.image = NSImage(systemSymbolName: leadingSymbol, accessibilityDescription: nil)
-            leadingIconView.contentTintColor = ListPaneStyle.secondaryTextColor
-            leadingIconView.isHidden = false
-        } else {
-            leadingIconView.image = nil
-            leadingIconView.isHidden = true
+        if scaleChanged {
+            layer?.cornerRadius = ceil(11 * chromeScale)
         }
-        labelField.attributedStringValue = attributedTitle
-        chevronView.isHidden = !showsChevron
-        needsLayout = true
+        var didChange = scaleChanged
+        if let leadingImage {
+            if leadingIconView.image !== leadingImage {
+                leadingIconView.image = leadingImage
+                didChange = true
+            }
+            if leadingIconView.contentTintColor != nil {
+                leadingIconView.contentTintColor = nil
+            }
+            if leadingIconView.isHidden {
+                leadingIconView.isHidden = false
+                didChange = true
+            }
+        } else if let leadingSymbol {
+            let symbolImage = NSImage(systemSymbolName: leadingSymbol, accessibilityDescription: nil)
+            if leadingIconView.image?.name() != symbolImage?.name() || leadingIconView.isHidden {
+                leadingIconView.image = symbolImage
+                didChange = true
+            }
+            leadingIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+            if leadingIconView.isHidden {
+                leadingIconView.isHidden = false
+                didChange = true
+            }
+        } else {
+            if leadingIconView.image != nil {
+                leadingIconView.image = nil
+                didChange = true
+            }
+            if !leadingIconView.isHidden {
+                leadingIconView.isHidden = true
+                didChange = true
+            }
+        }
+        if labelField.attributedStringValue != attributedTitle {
+            labelField.attributedStringValue = attributedTitle
+            didChange = true
+        }
+        if chevronView.isHidden != !showsChevron {
+            chevronView.isHidden = !showsChevron
+            didChange = true
+        }
+        if didChange {
+            needsLayout = true
+        }
     }
 
     func fittingWidth(maxWidth: CGFloat) -> CGFloat {
@@ -455,6 +488,274 @@ private final class AgentComposerPillControl: NSControl {
                 layer?.borderColor = nil
             }
         }
+    }
+}
+
+enum AgentContextUsageFormatter {
+    static func compactTokenCount(_ tokens: Int) -> String {
+        let clamped = max(0, tokens)
+        if clamped >= 1_000_000 {
+            let value = Double(clamped) / 1_000_000.0
+            let formatted = String(format: "%.1f", value)
+            let clean = formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted
+            return "\(clean)M"
+        }
+        if clamped >= 100_000 {
+            let roundedK = Int((Double(clamped) / 1_000.0).rounded())
+            return "\(roundedK)k"
+        }
+        if clamped >= 1_000 {
+            let value = Double(clamped) / 1_000.0
+            let formatted = String(format: "%.1f", value)
+            let clean = formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted
+            return "\(clean)k"
+        }
+        return "\(clamped)"
+    }
+
+    static func badgeText(for usage: AgentContextUsage) -> String {
+        if let percent = usage.percent {
+            return "\(percent)%"
+        }
+        return compactTokenCount(usage.usedTokens)
+    }
+
+    static func toolTipText(for usage: AgentContextUsage) -> String {
+        let exactUsed = groupedInteger(usage.usedTokens)
+        var lines: [String] = []
+        if usage.contextWindow > 0 {
+            let percent = usage.percent ?? 0
+            let compactUsed = compactTokenCount(usage.usedTokens)
+            let compactWindow = compactTokenCount(usage.contextWindow)
+            let exactWindow = groupedInteger(usage.contextWindow)
+            lines.append("Context: \(compactUsed) / \(compactWindow) (\(percent)%)")
+            lines.append("\(exactUsed) / \(exactWindow) tokens")
+        } else {
+            lines.append("Context: \(exactUsed) tokens")
+        }
+        if let costUSD = usage.costUSD, costUSD > 0 {
+            lines.append("Session cost: \(formattedUSD(costUSD))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func groupedInteger(_ value: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
+        formatter.groupingSize = 3
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: NSNumber(value: max(0, value))) ?? "\(max(0, value))"
+    }
+
+    private static func formattedUSD(_ amount: Double) -> String {
+        if amount < 0.01 {
+            return String(format: "$%.4f", amount)
+        }
+        return String(format: "$%.2f", amount)
+    }
+}
+
+/// Circular ring drawn in CoreGraphics for crisp retina rendering of context window fill.
+@MainActor
+private final class AgentContextRingView: NSView {
+    var fraction: Double = 0 {
+        didSet {
+            if abs(oldValue - fraction) > 0.0001 {
+                needsDisplay = true
+            }
+        }
+    }
+    var strokeWidth: CGFloat = 1.6 {
+        didSet {
+            if abs(oldValue - strokeWidth) > 0.01 {
+                needsDisplay = true
+            }
+        }
+    }
+    var progressColor: NSColor = NSColor.white.withAlphaComponent(0.62) {
+        didSet { needsDisplay = true }
+    }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let side = min(bounds.width, bounds.height)
+        guard side > strokeWidth * 2 else { return }
+
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = (side - strokeWidth) / 2
+
+        ctx.saveGState()
+        ctx.setLineWidth(strokeWidth)
+        ctx.setLineCap(.round)
+
+        // Subtle background track
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.16).cgColor)
+        ctx.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+        ctx.strokePath()
+
+        // Active fill arc starting at 12 o'clock clockwise (y-down flipped coordinates: clockwise: false sweeps visually clockwise)
+        let clamped = min(1.0, max(0.0, fraction))
+        if clamped > 0 {
+            let startAngle = -CGFloat.pi / 2
+            let endAngle = startAngle + CGFloat(clamped) * .pi * 2
+            ctx.setStrokeColor(progressColor.cgColor)
+            ctx.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: false)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+}
+
+/// Compact read-only context window indicator placed to the right of the Composer model selector.
+@MainActor
+private final class AgentComposerContextUsageView: NSView {
+    private let ringView = AgentContextRingView()
+    private let labelField = NSTextField(labelWithString: "")
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var chromeScale: CGFloat = 1
+    private var currentUsage: AgentContextUsage?
+
+    var displayedText: String { labelField.stringValue }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+
+        addSubview(ringView)
+
+        labelField.lineBreakMode = .byClipping
+        labelField.maximumNumberOfLines = 1
+        addSubview(labelField)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func configure(usage: AgentContextUsage?, typography: AgentPaneTypography) {
+        let scaleChanged = chromeScale != typography.chromeScale
+        chromeScale = typography.chromeScale
+        if scaleChanged {
+            layer?.cornerRadius = ceil(11 * chromeScale)
+        }
+        currentUsage = usage
+        guard let usage, usage.hasMeaningfulData else {
+            labelField.stringValue = ""
+            toolTip = nil
+            ringView.isHidden = true
+            return
+        }
+
+        let badge = AgentContextUsageFormatter.badgeText(for: usage)
+        let fraction = usage.fraction
+        let (ringColor, textColor) = Self.colors(for: fraction)
+
+        ringView.isHidden = (fraction == nil)
+        ringView.fraction = fraction ?? 0
+        ringView.strokeWidth = max(1.4, 1.65 * chromeScale)
+        ringView.progressColor = ringColor
+
+        let font = typography.monospacedDigitFont(ofSize: typography.composerContextUsageFontSize, weight: .medium)
+        let attributed = NSAttributedString(string: badge, attributes: [
+            .font: font,
+            .foregroundColor: textColor,
+        ])
+        if labelField.attributedStringValue != attributed {
+            labelField.attributedStringValue = attributed
+        }
+        toolTip = AgentContextUsageFormatter.toolTipText(for: usage)
+        needsLayout = true
+    }
+
+    func fittingWidth() -> CGFloat {
+        guard currentUsage?.hasMeaningfulData == true else { return 0 }
+        let ringW: CGFloat = ringView.isHidden ? 0 : ceil(12 * chromeScale) + 5
+        let textW = ceil(labelField.attributedStringValue.size().width)
+        return ceil(7 + ringW + textW + 7)
+    }
+
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 7
+        if !ringView.isHidden {
+            let ringSize = ceil(12 * chromeScale)
+            ringView.frame = NSRect(
+                x: x,
+                y: floor((bounds.height - ringSize) / 2),
+                width: ringSize,
+                height: ringSize
+            )
+            x += ringSize + 5
+        }
+        let labelH = max(15, ceil(labelField.attributedStringValue.size().height) + 2)
+        labelField.frame = NSRect(
+            x: x,
+            y: floor((bounds.height - labelH) / 2),
+            width: max(0, bounds.width - x - 7),
+            height: labelH
+        )
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+        ringView.needsDisplay = true
+    }
+
+    func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovered
+                ? NSColor.white.withAlphaComponent(0.06).cgColor
+                : NSColor.clear.cgColor
+        }
+    }
+
+    private static func colors(for fraction: Double?) -> (ring: NSColor, text: NSColor) {
+        guard let fraction else {
+            return (NSColor.white.withAlphaComponent(0.62), ListPaneStyle.secondaryTextColor)
+        }
+        if fraction >= 0.85 {
+            return (NSColor.systemRed, NSColor.systemRed.withAlphaComponent(0.92))
+        }
+        if fraction >= 0.70 {
+            return (NSColor.systemOrange, NSColor.systemOrange.withAlphaComponent(0.92))
+        }
+        return (NSColor.white.withAlphaComponent(0.62), ListPaneStyle.secondaryTextColor)
     }
 }
 
@@ -758,9 +1059,11 @@ final class AgentComposerView: NSView {
 
     // Footer controls inside inner card
     private let modelPill = AgentComposerPillControl()
+    private let contextUsageView = AgentComposerContextUsageView()
     private let permissionPill = AgentComposerPillControl()
     private let sendButton = NSButton(title: "", target: nil, action: nil)
 
+    private var hasContextUsage = false
     private var isBusy = false
     private var paneDragActive = false
     private var innerCardDragActive = false
@@ -774,6 +1077,13 @@ final class AgentComposerView: NSView {
     var permissionPickerAnchorView: NSView { permissionPill }
     var completionAnchorView: NSView { innerCardView }
     var outerCardAnchorView: NSView { outerCardView }
+
+    var isContextUsageVisible: Bool { !contextUsageView.isHidden && contextUsageView.frame.width > 0 }
+    var contextUsageText: String { contextUsageView.displayedText }
+    var contextUsageToolTip: String? { contextUsageView.toolTip }
+    var contextUsageFrame: NSRect { contextUsageView.frame }
+    var modelPillFrame: NSRect { modelPill.frame }
+    var permissionPillFrame: NSRect { permissionPill.frame }
 
     var onSend: ((String, [AgentPromptAttachment]) -> Void)?
     var onStop: (() -> Void)?
@@ -932,6 +1242,9 @@ final class AgentComposerView: NSView {
         }
         innerCardView.addSubview(modelPill)
 
+        contextUsageView.isHidden = true
+        innerCardView.addSubview(contextUsageView)
+
         permissionPill.toolTip = "Permissions (⇧Tab to cycle, ⌘⇧L for menu)"
         permissionPill.onPress = { [weak self] in
             self?.onFocusRequest?()
@@ -991,6 +1304,40 @@ final class AgentComposerView: NSView {
         updateSendButtonAppearance()
         needsLayout = true
         onHeightChange?()
+    }
+
+    /// Appends text directly into the composer without stealing focus, touching the
+    /// clipboard, or triggering interactive completion popovers.
+    func appendTextFromCLI(_ text: String) {
+        let updated = textView.string + text
+        textView.string = updated
+        let endLocation = (updated as NSString).length
+        textView.setSelectedRange(NSRange(location: endLocation, length: 0))
+        textView.needsDisplay = true
+        handleTextHeightChange()
+    }
+
+    /// Clears the submitted draft after a CLI Enter submission succeeds, preserving
+    /// any newer manual edits if the user changed the composer concurrently.
+    func clearInputAfterCLISubmit(expectedText: String, expectedAttachmentIDs: Set<UUID>) {
+        var didChange = false
+        if textView.string == expectedText {
+            textView.string = ""
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            textView.needsDisplay = true
+            didChange = true
+        }
+        if !expectedAttachmentIDs.isEmpty {
+            let before = attachments.count
+            attachments.removeAll { expectedAttachmentIDs.contains($0.id) }
+            if attachments.count != before {
+                rebuildAttachmentViews()
+                didChange = true
+            }
+        }
+        if didChange {
+            handleTextHeightChange()
+        }
     }
 
     private func rebuildAttachmentViews() {
@@ -1223,6 +1570,16 @@ final class AgentComposerView: NSView {
             modelPill.isHidden = false
         }
 
+        // Context usage indicator (right of Model selector)
+        if let contextUsage = state.contextUsage, contextUsage.hasMeaningfulData {
+            hasContextUsage = true
+            contextUsageView.configure(usage: contextUsage, typography: typography)
+        } else {
+            hasContextUsage = false
+            contextUsageView.configure(usage: nil, typography: typography)
+            contextUsageView.isHidden = true
+        }
+
         // Permission mode pill
         let availablePermissionModes = state.availablePermissionModes
         if availablePermissionModes.isEmpty {
@@ -1339,6 +1696,7 @@ final class AgentComposerView: NSView {
         approvalPanelView.updateAppearance(isFloating: isFloatingPane)
         questionPanelView.updateAppearance(isFloating: isFloatingPane)
         completionPanelView.updateAppearance()
+        contextUsageView.updateAppearance()
         updateSendButtonAppearance()
     }
 
@@ -1464,10 +1822,10 @@ final class AgentComposerView: NSView {
 
         let modelX: CGFloat = 8
         let rightLimit = max(modelX, sendButton.frame.minX - 8)
-        let modelRightLimit: CGFloat
+        let leftZoneRightLimit: CGFloat
         if permissionPill.isHidden {
             permissionPill.frame = .zero
-            modelRightLimit = rightLimit
+            leftZoneRightLimit = rightLimit
         } else {
             let availableForBoth = max(0, rightLimit - modelX - 8)
             let desiredPermW = permissionPill.fittingWidth(maxWidth: ceil(130 * typography.chromeScale))
@@ -1475,12 +1833,34 @@ final class AgentComposerView: NSView {
             let permMaxW = max(44, availableForBoth - minModelW)
             let permW = min(desiredPermW, max(0, min(permMaxW, rightLimit - modelX)))
             permissionPill.frame = NSRect(x: rightLimit - permW, y: buttonCenterY, width: permW, height: pillH)
-            modelRightLimit = permissionPill.frame.minX - 8
+            leftZoneRightLimit = permissionPill.frame.minX - 8
         }
 
-        let modelMaxW = max(0, modelRightLimit - modelX)
-        let modelW = modelMaxW > 0 ? min(modelMaxW, modelPill.fittingWidth(maxWidth: modelMaxW)) : 0
-        modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
+        let totalLeftAvail = max(0, leftZoneRightLimit - modelX)
+        let contextGap: CGFloat = 4
+        let desiredContextW = hasContextUsage ? contextUsageView.fittingWidth() : 0
+        let minModelWidthWithContext = ceil(92 * typography.chromeScale)
+        let showContext = hasContextUsage
+            && desiredContextW > 0
+            && totalLeftAvail >= minModelWidthWithContext + contextGap + desiredContextW
+
+        if showContext {
+            let modelMaxW = max(0, totalLeftAvail - contextGap - desiredContextW)
+            let modelW = min(modelMaxW, modelPill.fittingWidth(maxWidth: modelMaxW))
+            modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
+            contextUsageView.isHidden = false
+            contextUsageView.frame = NSRect(
+                x: modelPill.frame.maxX + contextGap,
+                y: buttonCenterY,
+                width: desiredContextW,
+                height: pillH
+            )
+        } else {
+            let modelW = totalLeftAvail > 0 ? min(totalLeftAvail, modelPill.fittingWidth(maxWidth: totalLeftAvail)) : 0
+            modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
+            contextUsageView.isHidden = true
+            contextUsageView.frame = .zero
+        }
     }
 
     private func updateSendButtonAppearance() {

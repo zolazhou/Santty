@@ -169,12 +169,20 @@ not pasted control characters or system keyboard simulation. Supported names:
 `Shift` modifiers are accepted; names are case-insensitive. Command chords,
 arbitrary Ghostty binding actions and unrestricted key sequences are not exposed.
 
-Only live, ready terminal surfaces accept input. Offline, exited, unstarted,
-Scroll Mode and IME-composing terminals return `input_unavailable`. Input is not
-queued for reconnect. Herdr bytes are bound to the stream at callback time and
-never replayed onto a replacement stream. `status: "accepted"` means handed to
-the terminal input path, **not** remote delivery, command completion or success.
-Inspect output to establish what actually happened.
+Only live, ready terminal surfaces accept arbitrary key input and terminal
+paste. Offline, exited, unstarted, Scroll Mode and IME-composing terminals
+return `input_unavailable`. Input is not queued for reconnect. Herdr bytes are
+bound to the stream at callback time and never replayed onto a replacement
+stream. `pane send-text` and `pane send-key Enter` also work on `agentSession`
+(Native Agent) panes with the same two-step semantics: `pane send-text` inserts
+text into the Composer without submitting (and `Shift+Enter` inserts a newline),
+while `pane send-key Enter` submits the Composer message (returning `threadID`)
+without changing focus or clipboard. Busy panes return `busy`, empty Composer
+submits return `invalid_request`, disconnected or IME-composing panes return
+`input_unavailable`, and other keys return `not_terminal`. `status: "accepted"`
+means handed to the terminal or agent input path, **not** remote delivery,
+command completion or success. Inspect output to establish what actually
+happened.
 
 ## Results, retries and compatibility
 

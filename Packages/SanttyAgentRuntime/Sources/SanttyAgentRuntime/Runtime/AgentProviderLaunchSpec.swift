@@ -53,6 +53,29 @@ public struct AgentProviderLaunchSpec: Codable, Sendable, Equatable {
         )
     }
 
+    public func mergingExtraEnvironment(
+        _ entries: [String: String],
+        overwrite: Bool = true
+    ) -> AgentProviderLaunchSpec {
+        guard !entries.isEmpty else { return self }
+        var merged = extraEnvironment
+        for (key, value) in entries where !value.isEmpty {
+            if overwrite || merged[key]?.isEmpty != false {
+                merged[key] = value
+            }
+        }
+        return AgentProviderLaunchSpec(
+            providerID: providerID,
+            displayName: displayName,
+            protocolKind: protocolKind,
+            executableName: executableName,
+            defaultArguments: defaultArguments,
+            executableOverridePath: executableOverridePath,
+            extraArguments: extraArguments,
+            extraEnvironment: merged
+        )
+    }
+
     public func makeLocalAdapter() -> any AgentProviderAdapter {
         switch protocolKind {
         case .acp:

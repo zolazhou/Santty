@@ -86,6 +86,9 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
     }
 
     func updateSessions(_ sessions: [AgentSessionSnapshot], messages: [AgentSessionSnapshot]) {
+        if self.sessions == sessions, messageSessions == messages, rowViews.count == sessions.count {
+            return
+        }
         let selectedID = self.sessions.indices.contains(selectedIndex) ? self.sessions[selectedIndex].id : nil
         self.sessions = sessions
         messageSessions = messages
@@ -461,7 +464,10 @@ private final class AgentManagerRowView: NSControl {
     }
 
     private func updateContent() {
-        iconView.image = session.agent.brandIcon?.image() ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        let desiredIcon = session.agent.brandIcon?.image() ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        if iconView.image !== desiredIcon {
+            iconView.image = desiredIcon
+        }
         iconView.contentTintColor = iconView.image?.isTemplate == true ? ListPaneStyle.primaryTextColor : nil
         iconView.toolTip = session.agent.displayName
         titleLabel.stringValue = session.paneTitle
@@ -627,7 +633,9 @@ extension AgentSessionSnapshot {
     }
 
     private func lastPathComponent(_ path: String) -> String {
-        let component = URL(fileURLWithPath: path).lastPathComponent
+        // Pure string extraction avoids `URL(fileURLWithPath:)`'s implicit `lstat`,
+        // which blocks the main thread on macOS autofs `/home/...` remote paths.
+        let component = (path as NSString).lastPathComponent
         return component.isEmpty ? path : component
     }
 

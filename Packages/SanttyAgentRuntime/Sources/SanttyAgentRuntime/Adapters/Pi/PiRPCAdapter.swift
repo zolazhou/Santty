@@ -20,6 +20,9 @@ public actor PiRPCAdapter: AgentProviderAdapter {
     private var pendingUIRequests: [String: CheckedContinuation<AgentApprovalDecision, Never>] = [:]
     private var pendingQuestionRequests: [String: CheckedContinuation<AgentQuestionResolution, Never>] = [:]
     private var knownModels: [PiRPCProtocol.ModelEntry] = []
+    private var activeContextWindow: Int?
+    private var contextStatsTask: Task<Void, Never>?
+    private var activeToolCalls: [String: (name: String, args: AgentJSONValue?, locations: [String])] = [:]
     private var activeTurnID: String?
     private var turnWaiter: CheckedContinuation<Void, Error>?
     private var sessionIdentifier: String?
@@ -89,6 +92,7 @@ public actor PiRPCAdapter: AgentProviderAdapter {
             let stateData = try await sendCommand(type: "get_state", extra: [:], timeout: .seconds(15))
             let stateSnapshot = PiRPCProtocol.parseState(stateData)
             self.sessionIdentifier = stateSnapshot.sessionFile ?? stateSnapshot.sessionID
+            self.activeContextWindow = stateSnapshot.contextWindow
 
             if let modelsData = try? await sendCommand(type: "get_available_models", extra: [:], timeout: .seconds(10)) {
                 self.knownModels = PiRPCProtocol.parseAvailableModels(modelsData)
@@ -159,6 +163,7 @@ public actor PiRPCAdapter: AgentProviderAdapter {
             if !availableCommands.isEmpty {
                 continuation.yield(.commandsUpdated(availableCommands))
             }
+            scheduleContextUsageRefresh()
             return result
         } catch {
             await stop()
@@ -245,6 +250,9 @@ public actor PiRPCAdapter: AgentProviderAdapter {
         if let known = knownModels.first(where: { $0.compositeID == modelID || $0.modelID == modelID }) {
             provider = known.provider
             rawModel = known.modelID
+            if let window = known.contextWindow {
+                activeContextWindow = window
+            }
         } else if let slash = modelID.firstIndex(of: "/") {
             provider = String(modelID[..<slash])
             rawModel = String(modelID[modelID.index(after: slash)...])
@@ -262,6 +270,7 @@ public actor PiRPCAdapter: AgentProviderAdapter {
             _ = try? await sendCommand(type: "set_thinking_level", extra: ["level": .string(reasoningEffort)], timeout: .seconds(10))
         }
         continuation.yield(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
+        scheduleContextUsageRefresh()
     }
 
     public func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {
@@ -281,6 +290,9 @@ public actor PiRPCAdapter: AgentProviderAdapter {
         }
         readerTask?.cancel()
         readerTask = nil
+        contextStatsTask?.cancel()
+        contextStatsTask = nil
+        activeToolCalls.removeAll()
         activeTurnID = nil
         continuation.finish()
     }
@@ -399,13 +411,20 @@ public actor PiRPCAdapter: AgentProviderAdapter {
             } else {
                 locations = []
             }
+            let diffs = PiRPCProtocol.extractToolDiffs(
+                toolName: toolName,
+                args: args,
+                locations: locations
+            )
+            activeToolCalls[callID] = (name: toolName, args: args, locations: locations)
             let snapshot = AgentToolCallSnapshot(
                 id: callID,
                 title: PiRPCProtocol.summarizeToolTitle(name: toolName, args: args),
                 kind: kind,
                 status: .inProgress,
                 locations: locations,
-                rawInput: args
+                rawInput: args,
+                diffs: diffs
             )
             continuation.yield(.toolCallStarted(turnID: turnID, call: snapshot))
 
@@ -427,7 +446,19 @@ public actor PiRPCAdapter: AgentProviderAdapter {
         case "tool_execution_end":
             guard let callID = obj["toolCallId"]?.stringValue else { return }
             let isError = obj["isError"]?.boolValue ?? false
-            let output = PiRPCProtocol.extractToolOutput(obj["result"])
+            let resultValue = obj["result"]
+            let output = PiRPCProtocol.extractToolOutput(resultValue)
+            let started = activeToolCalls.removeValue(forKey: callID)
+            let updatedDiffs: [AgentFileDiff]? = {
+                guard !isError, let started else { return nil }
+                let enriched = PiRPCProtocol.extractToolDiffs(
+                    toolName: started.name,
+                    args: started.args,
+                    locations: started.locations,
+                    result: resultValue
+                )
+                return enriched.isEmpty ? nil : enriched
+            }()
             continuation.yield(.toolCallUpdated(
                 turnID: turnID,
                 callID: callID,
@@ -437,15 +468,20 @@ public actor PiRPCAdapter: AgentProviderAdapter {
                 locations: nil,
                 rawInput: nil,
                 outputText: output,
-                diffs: nil
+                diffs: updatedDiffs
             ))
+
+        case "turn_end", "auto_compaction_end":
+            scheduleContextUsageRefresh()
 
         case "agent_end":
             let completedTurnID = activeTurnID
             let usage = PiRPCProtocol.extractUsage(from: obj)
+            activeToolCalls.removeAll()
             activeTurnID = nil
             continuation.yield(.turnCompleted(turnID: completedTurnID, stopReason: .endTurn, usage: usage))
             finishTurnWaiter(with: .success(()))
+            scheduleContextUsageRefresh()
 
         case "extension_ui_request":
             let requestID = obj["id"]?.stringValue ?? UUID().uuidString
@@ -530,9 +566,39 @@ public actor PiRPCAdapter: AgentProviderAdapter {
         }
     }
 
+    private func scheduleContextUsageRefresh() {
+        guard !isStopped, transport != nil else { return }
+        contextStatsTask?.cancel()
+        contextStatsTask = Task { [weak self] in
+            guard let self else { return }
+            await self.refreshContextUsage()
+        }
+    }
+
+    private func refreshContextUsage() async {
+        guard !isStopped, transport != nil else { return }
+        do {
+            let statsData = try await sendCommand(type: "get_session_stats", extra: [:], timeout: .seconds(5))
+            guard !Task.isCancelled, !isStopped else { return }
+            if let contextUsage = PiRPCProtocol.parseSessionStatsContextUsage(
+                statsData,
+                fallbackContextWindow: activeContextWindow
+            ) {
+                if contextUsage.contextWindow > 0 {
+                    activeContextWindow = contextUsage.contextWindow
+                }
+                continuation.yield(.contextUsageUpdated(contextUsage))
+            }
+        } catch {
+            // Best-effort telemetry; ignore if backend does not support `get_session_stats` or session closed.
+        }
+    }
+
     private func handleTransportEOF() async {
         guard !isStopped else { return }
         isStopped = true
+        contextStatsTask?.cancel()
+        contextStatsTask = nil
         let stderr = (await transport?.recentStderr() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let message = stderr.isEmpty ? "pi process exited unexpectedly." : "pi exited: \(stderr.suffix(400))"
         let error = AgentTransportError(message, kind: .closed)

@@ -1,24 +1,49 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-var targets: [Target] = []
+let embedSQLite = Context.environment["SANTTY_EMBED_SQLITE"] == "1"
 
-#if os(Linux)
-targets.append(
-    .systemLibrary(
-        name: "CSQLite",
-        path: "Sources/CSQLite",
-        pkgConfig: "sqlite3",
-        providers: [
-            .apt(["libsqlite3-dev"]),
-            .yum(["sqlite-devel"]),
-        ]
+var targets: [Target] = []
+let runtimeDependencies: [Target.Dependency]
+
+if embedSQLite {
+    targets.append(
+        .target(
+            name: "CSQLite",
+            path: "Sources/CSQLiteAmalgamation",
+            publicHeadersPath: "include",
+            cSettings: [
+                .define("SQLITE_ENABLE_FTS5"),
+                .define("SQLITE_THREADSAFE", to: "1"),
+                .define("SQLITE_DQS", to: "0"),
+                .define("SQLITE_DEFAULT_MEMSTATUS", to: "0"),
+                .define("SQLITE_OMIT_DEPRECATED"),
+                .define("SQLITE_OMIT_LOAD_EXTENSION"),
+                .define("SQLITE_TEMP_STORE", to: "2"),
+            ]
+        )
     )
-)
-let runtimeDependencies: [Target.Dependency] = ["CSQLite"]
-#else
-let runtimeDependencies: [Target.Dependency] = []
-#endif
+    runtimeDependencies = [
+        .target(name: "CSQLite", condition: .when(platforms: [.linux])),
+    ]
+} else {
+    #if os(Linux)
+    targets.append(
+        .systemLibrary(
+            name: "CSQLite",
+            path: "Sources/CSQLite",
+            pkgConfig: "sqlite3",
+            providers: [
+                .apt(["libsqlite3-dev"]),
+                .yum(["sqlite-devel"]),
+            ]
+        )
+    )
+    runtimeDependencies = ["CSQLite"]
+    #else
+    runtimeDependencies = []
+    #endif
+}
 
 targets.append(contentsOf: [
     .target(

@@ -127,6 +127,7 @@ struct AgentPaneTypography: Equatable, Sendable {
     var composerCwdFontSize: CGFloat { chromeScaled(12) }
     var composerAgentBadgeFontSize: CGFloat { chromeScaled(11.5) }
     var composerModelPillFontSize: CGFloat { chromeScaled(12.5) }
+    var composerContextUsageFontSize: CGFloat { chromeScaled(11.5) }
     var composerPermissionPillFontSize: CGFloat { chromeScaled(12) }
 
     var completionFontSize: CGFloat { chromeScaled(13) }
@@ -774,6 +775,7 @@ final class AgentUserMessageCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         bubbleView.wantsLayer = true
         bubbleView.layer?.cornerRadius = 16
         addSubview(bubbleView)
@@ -1428,6 +1430,7 @@ final class AgentMarkdownCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         addSubview(textView)
     }
 
@@ -1623,6 +1626,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         cardView.wantsLayer = true
         cardView.layer?.cornerRadius = 10
         cardView.layer?.masksToBounds = true
@@ -1862,6 +1866,7 @@ final class AgentCodeBlockCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         cardView.wantsLayer = true
         cardView.layer?.cornerRadius = 10
         cardView.layer?.masksToBounds = true
@@ -2092,6 +2097,7 @@ final class AgentThinkingCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         headerButton.isBordered = false
         headerButton.refusesFirstResponder = true
         headerButton.alignment = .left
@@ -2235,6 +2241,7 @@ final class AgentToolCallCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         headerButton.isBordered = false
         headerButton.refusesFirstResponder = true
         headerButton.alignment = .left
@@ -2595,6 +2602,7 @@ final class AgentQuestionFeedbackCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         cardView.wantsLayer = true
         cardView.layer?.cornerRadius = 10
         cardView.layer?.masksToBounds = true
@@ -2849,6 +2857,7 @@ final class AgentPlanCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         cardView.wantsLayer = true
         cardView.layer?.cornerRadius = 10
         addSubview(cardView)
@@ -2946,6 +2955,7 @@ final class AgentNoticeCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        clipsToBounds = true
         label.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
         addSubview(label)
     }

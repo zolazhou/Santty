@@ -154,6 +154,7 @@ struct CLIPane: Codable, Sendable {
     var name: String? = nil
     let kind: String
     let cwd: String?
+    var threadID: UUID? = nil
     var foregroundProcessGroupID: Int?
     var processes: [CLIProcess] = []
     let isFocused: Bool
@@ -161,7 +162,7 @@ struct CLIPane: Codable, Sendable {
     let isDetached: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, name, kind, cwd, foregroundProcessGroupID, processes
+        case id, title, name, kind, cwd, threadID, foregroundProcessGroupID, processes
         case isFocused, isLive, isDetached
     }
 
@@ -173,6 +174,7 @@ struct CLIPane: Codable, Sendable {
         try container.encode(name, forKey: .name)
         try container.encode(kind, forKey: .kind)
         try container.encodeIfPresent(cwd, forKey: .cwd)
+        try container.encodeIfPresent(threadID, forKey: .threadID)
         try container.encodeIfPresent(foregroundProcessGroupID, forKey: .foregroundProcessGroupID)
         try container.encode(processes, forKey: .processes)
         try container.encode(isFocused, forKey: .isFocused)

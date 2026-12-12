@@ -142,6 +142,54 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
         )
     }
 
+    /// Strict detector for bare file paths written inside inline code spans (e.g. Pi writing
+    /// `` `README.md` ``, `` `src/chunker.rs:42` ``, or `` `/home/zola/app/Makefile` ``).
+    /// Avoids false positives on identifiers (`state.count`), slash pairs (`true/false`),
+    /// CLI flags (`--from`), URLs, versions (`v1.3.0`), and directories (`keys/`).
+    static func parseInlineCode(_ rawCode: String) -> MarkdownFileLink? {
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 240 else { return nil }
+        guard !trimmed.hasPrefix("-"), !trimmed.contains("://") else { return nil }
+        if trimmed == "/" || trimmed == "." || trimmed == ".." || trimmed == "~" || trimmed == "~/" {
+            return nil
+        }
+
+        let forbiddenChars = CharacterSet.whitespacesAndNewlines
+            .union(.controlCharacters)
+            .union(CharacterSet(charactersIn: "\"'`()[]{}<>;|&=*?$!,"))
+        guard trimmed.rangeOfCharacter(from: forbiddenChars) == nil else { return nil }
+
+        guard let parsed = parse(destination: trimmed) else { return nil }
+        guard !parsed.filePath.hasSuffix("/"), parsed.iconKind != .folder else { return nil }
+
+        // Require either a curated file type / special filename (`README.md`, `Cargo.toml`, `src/a.rs:10`)
+        // or an explicit path prefix (`/etc/hosts`, `./gradlew`, `~/notes/file`).
+        if parsed.iconKind != .generic {
+            // Avoid matching bare `.md` / `.swift` extension tokens with no filename stem,
+            // except known dotfiles like `.gitignore`, `.env`, `.npmrc`, `.dockerignore`.
+            let lastName = (parsed.filePath as NSString).lastPathComponent
+            if lastName.hasPrefix("."),
+               parsed.iconKind != .env,
+               parsed.iconKind != .git,
+               parsed.iconKind != .docker
+            {
+                return nil
+            }
+            return parsed
+        }
+
+        let hasExplicitPathPrefix = parsed.isAbsolutePath
+            || parsed.filePath.hasPrefix("./")
+            || parsed.filePath.hasPrefix("../")
+        if hasExplicitPathPrefix {
+            let lastName = (parsed.filePath as NSString).lastPathComponent
+            guard !lastName.isEmpty, lastName != ".", lastName != ".." else { return nil }
+            return parsed
+        }
+
+        return nil
+    }
+
     func resolvedFileURL(relativeTo workingDirectory: String?) -> URL? {
         if isAbsolutePath {
             let expanded = (filePath as NSString).expandingTildeInPath
@@ -500,7 +548,11 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     mutating func visitInlineCode(_ inlineCode: InlineCode) -> NSMutableAttributedString {
-        NSMutableAttributedString(string: inlineCode.code, attributes: [
+        if let fileLink = MarkdownFileLink.parseInlineCode(inlineCode.code) {
+            let trimmed = inlineCode.code.trimmingCharacters(in: .whitespacesAndNewlines)
+            return renderFileLinkChip(displayLabel: trimmed, fileLink: fileLink)
+        }
+        return NSMutableAttributedString(string: inlineCode.code, attributes: [
             .font: monoFont,
             .foregroundColor: inlineCodeColor,
         ])
@@ -508,7 +560,11 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
 
     mutating func visitLink(_ link: Link) -> NSMutableAttributedString {
         if let fileLink = MarkdownFileLink.parse(destination: link.destination) {
-            return renderFileLinkChip(link: link, fileLink: fileLink)
+            let extractedLabel = extractPlainText(from: link).trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayLabel = extractedLabel.isEmpty
+                ? (fileLink.filePath as NSString).lastPathComponent
+                : extractedLabel
+            return renderFileLinkChip(displayLabel: displayLabel, fileLink: fileLink)
         }
         let output = defaultVisit(link)
         let full = NSRange(location: 0, length: output.length)
@@ -520,7 +576,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         return output
     }
 
-    private func renderFileLinkChip(link: Link, fileLink: MarkdownFileLink) -> NSMutableAttributedString {
+    private func renderFileLinkChip(displayLabel: String, fileLink: MarkdownFileLink) -> NSMutableAttributedString {
         let chipFont = resolvedBodyFont(size: activeFontSize, weight: .medium)
         let chipAttrs: [NSAttributedString.Key: Any] = [
             .font: chipFont,
@@ -548,12 +604,11 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         let output = NSMutableAttributedString(attachment: attachment)
         output.addAttributes(chipAttrs, range: NSRange(location: 0, length: output.length))
 
-        let extractedLabel = extractPlainText(from: link).trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayLabel = extractedLabel.isEmpty
+        let resolvedLabel = displayLabel.isEmpty
             ? (fileLink.filePath as NSString).lastPathComponent
-            : extractedLabel
+            : displayLabel
 
-        output.append(NSAttributedString(string: "\u{00A0}" + displayLabel, attributes: chipAttrs))
+        output.append(NSAttributedString(string: "\u{00A0}" + resolvedLabel, attributes: chipAttrs))
         if output.length > 0 {
             output.addAttribute(.kern, value: trailingPad, range: NSRange(location: output.length - 1, length: 1))
         }

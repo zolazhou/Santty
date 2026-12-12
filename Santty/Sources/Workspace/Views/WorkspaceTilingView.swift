@@ -273,11 +273,22 @@ final class WorkspaceTilingView: NSView {
         // rip it out of the overlay and make the floating pane invisible.
         for (paneID, view) in paneViews where self.paneViews[paneID] !== view {
             let oldView = self.paneViews[paneID]
+            let preservedFrame: NSRect? = if oldView?.superview === self {
+                oldView?.frame
+            } else {
+                currentLayout?.panePlacements.first(where: { $0.paneID == paneID })?.frame
+            }
             if oldView?.superview === self {
                 oldView?.removeFromSuperview()
             }
             view.translatesAutoresizingMaskIntoConstraints = true
             addSubview(view)
+            if let preservedFrame, !preservedFrame.isEmpty {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                view.frame = preservedFrame
+                CATransaction.commit()
+            }
             self.paneViews[paneID] = view
         }
 

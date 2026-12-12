@@ -487,15 +487,18 @@ public actor ACPAdapter: AgentProviderAdapter {
                 knownSkillNames: knownSkillNames
             ) {
                 if isSuppressingReplay {
-                    // Preserve command discovery during replay suppression, skip historical message/tool replay.
-                    if case .commandsUpdated = event {
+                    // Preserve command discovery and context usage during replay suppression, skip historical message/tool replay.
+                    switch event {
+                    case .commandsUpdated, .contextUsageUpdated:
                         continuation.yield(event)
+                    default:
+                        break
                     }
                     return
                 }
                 if activeTurnID == nil {
                     switch event {
-                    case .commandsUpdated, .modelChanged, .permissionModeChanged, .sessionReady, .turnCompleted, .error, .disconnected:
+                    case .commandsUpdated, .modelChanged, .permissionModeChanged, .contextUsageUpdated, .sessionReady, .turnCompleted, .error, .disconnected:
                         break
                     default:
                         didReceiveReplayUpdate = true
@@ -733,7 +736,9 @@ public actor ACPAdapter: AgentProviderAdapter {
         guard let value, value.objectValue != nil else { return nil }
         let input = value["inputTokens"]?.intValue ?? value["input_tokens"]?.intValue
         let output = value["outputTokens"]?.intValue ?? value["output_tokens"]?.intValue
-        let cached = value["cachedReadTokens"]?.intValue ?? value["cached_tokens"]?.intValue
+        let cached = value["cachedReadTokens"]?.intValue
+            ?? value["cached_read_tokens"]?.intValue
+            ?? value["cached_tokens"]?.intValue
         let cost = value["costUsd"]?.doubleValue ?? value["cost_usd"]?.doubleValue
         guard input != nil || output != nil || cached != nil || cost != nil else { return nil }
         return AgentTokenUsage(inputTokens: input, outputTokens: output, cachedTokens: cached, costUSD: cost)

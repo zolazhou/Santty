@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 public struct AgentDiffStats: Codable, Sendable, Equatable, Hashable {
@@ -548,15 +549,46 @@ public enum AgentTurnGitTracker {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private final class GitExecutableCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resolvedOnce = false
+        private var cachedURL: URL?
+
+        func executableURL() -> URL {
+            let existing: (Bool, URL?) = lock.withLock { (resolvedOnce, cachedURL) }
+            if existing.0, let url = existing.1 {
+                return url
+            }
+            let discovered: URL = {
+                if let fast = try? LoginShellEnvironment.resolveExecutable(named: "git", allowShellProbe: false) {
+                    return fast.url
+                }
+                if let probed = try? LoginShellEnvironment.resolveExecutable(named: "git", allowShellProbe: true) {
+                    return probed.url
+                }
+                return URL(fileURLWithPath: "/usr/bin/git")
+            }()
+            return lock.withLock {
+                if !resolvedOnce {
+                    cachedURL = discovered
+                    resolvedOnce = true
+                }
+                return cachedURL ?? discovered
+            }
+        }
+    }
+
+    private static let gitExecutableCache = GitExecutableCache()
+
     private static func runGitData(
         _ arguments: [String],
         in directory: String,
         extraEnv: [String: String] = [:]
     ) -> Data? {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.executableURL = gitExecutableCache.executableURL()
         process.arguments = ["--no-pager", "-c", "core.fsmonitor=false", "-C", directory] + arguments
-        var env = ProcessInfo.processInfo.environment
+        var env = LoginShellEnvironment.enrichedEnvironment(allowShellProbe: false)
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["LC_ALL"] = "C"
         for (key, value) in extraEnv {

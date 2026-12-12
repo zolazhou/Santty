@@ -15,6 +15,7 @@ enum AgentSessionTarget: Hashable, Sendable {
     case herdr(HerdrTerminalBinding)
     case nativePane(PaneID)
     case daemonThread(UUID)
+    case remoteDaemonThread(coreID: String, threadID: UUID)
 
     var herdrBinding: HerdrTerminalBinding? {
         if case let .herdr(binding) = self { return binding }
@@ -27,13 +28,22 @@ enum AgentSessionTarget: Hashable, Sendable {
     }
 
     var daemonThreadID: UUID? {
-        if case let .daemonThread(threadID) = self { return threadID }
+        switch self {
+        case let .daemonThread(threadID): return threadID
+        case let .remoteDaemonThread(_, threadID): return threadID
+        default: return nil
+        }
+    }
+
+    var remoteDaemonCoreID: String? {
+        if case let .remoteDaemonThread(coreID, _) = self { return coreID }
         return nil
     }
 }
 
 struct DaemonAgentSessionUpdate: Equatable, Sendable {
     let threadID: UUID
+    let remoteCoreID: String?
     let agent: AgentKind
     let title: String
     let workingDirectory: String
@@ -41,6 +51,28 @@ struct DaemonAgentSessionUpdate: Equatable, Sendable {
     let message: String?
     let updatedAt: Date
     let notableEvent: NativeAgentNotableEvent?
+
+    init(
+        threadID: UUID,
+        remoteCoreID: String? = nil,
+        agent: AgentKind,
+        title: String,
+        workingDirectory: String,
+        state: AgentSessionDisplayState,
+        message: String?,
+        updatedAt: Date,
+        notableEvent: NativeAgentNotableEvent?
+    ) {
+        self.threadID = threadID
+        self.remoteCoreID = remoteCoreID
+        self.agent = agent
+        self.title = title
+        self.workingDirectory = workingDirectory
+        self.state = state
+        self.message = message
+        self.updatedAt = updatedAt
+        self.notableEvent = notableEvent
+    }
 }
 
 struct NativeAgentNotableEvent: Equatable, Sendable {
@@ -58,6 +90,17 @@ struct NativeAgentSessionUpdate: Equatable, Sendable {
     let state: AgentSessionDisplayState
     let message: String?
     let updatedAt: Date
+
+    /// Compares user-visible fields while ignoring `updatedAt`, which changes on
+    /// every streaming delta and would otherwise flood `AgentSessionStore`.
+    func hasSameDisplayState(as other: NativeAgentSessionUpdate) -> Bool {
+        paneID == other.paneID
+            && agent == other.agent
+            && title == other.title
+            && workingDirectory == other.workingDirectory
+            && state == other.state
+            && message == other.message
+    }
 }
 
 struct AgentSessionSnapshot: Equatable, Identifiable {
@@ -124,7 +167,12 @@ final class AgentSessionStore {
 
     static func key(_ binding: HerdrTerminalBinding) -> String { binding.coreID + "/" + binding.address }
     static func nativeKey(_ paneID: PaneID) -> String { "native/" + paneID.uuidString }
-    static func daemonKey(_ threadID: UUID) -> String { "daemon/" + threadID.uuidString }
+    static func daemonKey(_ threadID: UUID, remoteCoreID: String? = nil) -> String {
+        if let remoteCoreID {
+            return "remote-daemon/" + remoteCoreID + "/" + threadID.uuidString
+        }
+        return "daemon/" + threadID.uuidString
+    }
     private func key(_ binding: HerdrTerminalBinding, _ record: String) -> String {
         Self.key(binding) + "#" + record
     }
@@ -371,14 +419,41 @@ final class AgentSessionStore {
     /// Reconciles active `santtyd` background sessions that do not currently have an open pane.
     func reconcileDaemonAgents(
         _ updates: [DaemonAgentSessionUpdate],
+        remoteCoreID: String? = nil,
         baseline: Bool = false,
         now: Date = Date(),
         publish: Bool = true
     ) {
+        if updates.isEmpty {
+            let hasMatchingExisting = records.values.contains { record in
+                switch record.target {
+                case .daemonThread where remoteCoreID == nil:
+                    return true
+                case let .remoteDaemonThread(cid, _) where remoteCoreID == cid:
+                    return true
+                default:
+                    return false
+                }
+            }
+            if !hasMatchingExisting { return }
+        }
         let before = publish ? snapshots : [], oldMessages = publish ? messages : []
         let activeIDs = Set(updates.map(\.threadID))
         for id in Array(records.keys) {
-            guard case let .daemonThread(threadID) = records[id]?.target, !activeIDs.contains(threadID) else { continue }
+            let matchesScope: Bool
+            let existingThreadID: UUID?
+            switch records[id]?.target {
+            case let .daemonThread(tid) where remoteCoreID == nil:
+                matchesScope = true
+                existingThreadID = tid
+            case let .remoteDaemonThread(cid, tid) where remoteCoreID == cid:
+                matchesScope = true
+                existingThreadID = tid
+            default:
+                matchesScope = false
+                existingThreadID = nil
+            }
+            guard matchesScope, let threadID = existingThreadID, !activeIDs.contains(threadID) else { continue }
             if records[id]?.state != .sessionEnded {
                 revision += 1
                 records[id]?.revision = revision
@@ -388,8 +463,11 @@ final class AgentSessionStore {
             records[id]?.available = false
         }
         for update in updates {
-            let id = Self.daemonKey(update.threadID)
-            let target = AgentSessionTarget.daemonThread(update.threadID)
+            let effectiveCoreID = update.remoteCoreID ?? remoteCoreID
+            let id = Self.daemonKey(update.threadID, remoteCoreID: effectiveCoreID)
+            let target: AgentSessionTarget = effectiveCoreID.map {
+                .remoteDaemonThread(coreID: $0, threadID: update.threadID)
+            } ?? .daemonThread(update.threadID)
             let old = records[id]
 
             let notableEvent = update.notableEvent

@@ -50,6 +50,12 @@ public enum SanttyDaemonMethod {
     public static let threadDelete = "thread.delete"
     public static let threadTogglePin = "thread.togglePin"
     public static let attachmentArchiveImage = "attachment.archiveImage"
+    public static let attachmentUpload = "attachment.upload"
+    public static let attachmentGet = "attachment.get"
+    public static let workspaceListFiles = "workspace.listFiles"
+    public static let workspaceReadFile = "workspace.readFile"
+    public static let workspaceOpenInNeovim = "workspace.openInNeovim"
+    public static let providersList = "providers.list"
 
     public static let sessionList = "session.list"
     public static let sessionsSubscribe = "sessions.subscribe"
@@ -67,10 +73,17 @@ public enum SanttyDaemonMethod {
     public static let sessionSwitchProvider = "session.switchProvider"
     public static let sessionStop = "session.stop"
 
+    // Git workflow
+    public static let gitStatus = "git.status"
+    public static let gitGenerateCommitMessage = "git.generateCommitMessage"
+    public static let gitRunStackedAction = "git.runStackedAction"
+    public static let gitCancelAction = "git.cancelAction"
+
     // Server -> Client push notifications
     public static let notifySessionEvent = "session.event"
     public static let notifySessionsUpdated = "sessions.updated"
     public static let notifyHeartbeat = "daemon.heartbeat"
+    public static let notifyGitProgress = "git.progress"
 }
 
 // MARK: - Wire Envelopes
@@ -165,6 +178,106 @@ public struct DaemonArchiveImageResult: Codable, Sendable {
     }
 }
 
+public struct DaemonUploadAttachmentParams: Codable, Sendable {
+    public let filename: String
+    public let base64Data: String
+
+    public init(filename: String, base64Data: String) {
+        self.filename = filename
+        self.base64Data = base64Data
+    }
+}
+
+public struct DaemonUploadAttachmentResult: Codable, Sendable {
+    public let attachment: AgentUploadedAttachment?
+
+    public init(attachment: AgentUploadedAttachment?) {
+        self.attachment = attachment
+    }
+}
+
+public struct DaemonGetAttachmentParams: Codable, Sendable {
+    public let pathOrID: String
+
+    public init(pathOrID: String) {
+        self.pathOrID = pathOrID
+    }
+}
+
+public struct DaemonGetAttachmentResult: Codable, Sendable {
+    public let attachmentID: String?
+    public let mimeType: String?
+    public let base64Data: String?
+
+    public init(attachmentID: String?, mimeType: String?, base64Data: String?) {
+        self.attachmentID = attachmentID
+        self.mimeType = mimeType
+        self.base64Data = base64Data
+    }
+}
+
+public struct DaemonListWorkspaceFilesParams: Codable, Sendable {
+    public let workingDirectory: String
+    public let query: String
+    public let limit: Int
+
+    public init(workingDirectory: String, query: String, limit: Int) {
+        self.workingDirectory = workingDirectory
+        self.query = query
+        self.limit = limit
+    }
+}
+
+public struct DaemonListWorkspaceFilesResult: Codable, Sendable {
+    public let files: [String]
+
+    public init(files: [String]) {
+        self.files = files
+    }
+}
+
+public struct DaemonReadWorkspaceFileParams: Codable, Sendable {
+    public let workingDirectory: String
+    public let path: String
+    public let maxBytes: Int
+
+    public init(workingDirectory: String, path: String, maxBytes: Int) {
+        self.workingDirectory = workingDirectory
+        self.path = path
+        self.maxBytes = maxBytes
+    }
+}
+
+public struct DaemonReadWorkspaceFileResult: Codable, Sendable {
+    public let file: AgentWorkspaceFileContent?
+
+    public init(file: AgentWorkspaceFileContent?) {
+        self.file = file
+    }
+}
+
+public struct DaemonOpenInNeovimParams: Codable, Sendable {
+    public let workingDirectory: String
+    public let path: String
+    public let line: Int?
+    public let column: Int?
+    public let preferredPIDs: [Int32]
+
+    public init(
+        workingDirectory: String,
+        path: String,
+        line: Int?,
+        column: Int?,
+        preferredPIDs: [Int32] = []
+    ) {
+        self.workingDirectory = workingDirectory
+        self.path = path
+        self.line = line
+        self.column = column
+        self.preferredPIDs = preferredPIDs
+    }
+}
+
 public struct DaemonSubscribeSessionParams: Codable, Sendable {
     public let threadID: UUID
     public let epoch: UInt64?
@@ -244,6 +357,24 @@ public struct DaemonEmptyResult: Codable, Sendable {
 
     public init(ok: Bool = true) {
         self.ok = ok
+    }
+}
+
+public struct DaemonGitStatusParams: Codable, Sendable {
+    public let workingDirectory: String
+    public let includeRemotePRLookup: Bool
+
+    public init(workingDirectory: String, includeRemotePRLookup: Bool = false) {
+        self.workingDirectory = workingDirectory
+        self.includeRemotePRLookup = includeRemotePRLookup
+    }
+}
+
+public struct DaemonGitCancelParams: Codable, Sendable {
+    public let actionID: String
+
+    public init(actionID: String) {
+        self.actionID = actionID
     }
 }
 

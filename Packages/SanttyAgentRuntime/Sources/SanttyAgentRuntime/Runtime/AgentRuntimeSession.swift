@@ -195,13 +195,14 @@ public actor AgentRuntimeSession {
                     _ = core.prepareProviderSwitch(to: request.launchSpec.providerID)
                 }
             } else {
-                core.workingDirectory = request.workingDirectory
+                core.workingDirectory = AgentRuntimeManager.resolveDaemonWorkingDirectory(request.workingDirectory)
                 core.providerID = request.launchSpec.providerID
                 _ = core.updatePermissionMode(request.permissionMode)
             }
         } else if core.providerID != request.launchSpec.providerID {
             _ = core.prepareProviderSwitch(to: request.launchSpec.providerID)
         }
+        core.workingDirectory = AgentRuntimeManager.resolveDaemonWorkingDirectory(core.workingDirectory)
 
         // Bump epoch if we previously had an adapter or events in an earlier epoch.
         if adapter != nil || seq > 0 {
@@ -217,7 +218,10 @@ public actor AgentRuntimeSession {
         let effectivePermission = request.permissionMode
         _ = core.updatePermissionMode(effectivePermission)
 
-        let nextAdapter = adapterFactory(request.launchSpec)
+        let resolvedSpec = AgentRuntimeManager
+            .resolvingHostManagedAdapter(for: request.launchSpec)
+            .mergingExtraEnvironment(["SANTTY_THREAD_ID": threadID.uuidString], overwrite: false)
+        let nextAdapter = adapterFactory(resolvedSpec)
         self.adapter = nextAdapter
         core.markConnecting()
         await notifySummaryChanged()

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import Santty
@@ -531,5 +532,386 @@ final class NativeAgentsPhase3Tests: XCTestCase {
 
         await adapter.stop()
         _ = await collector.value
+    }
+
+    // MARK: - Context Usage Reporting (ACP, Codex, Pi, State & Composer UI)
+
+    func testACPUsageUpdateParsingAndReplaySuppressionPreservation() async throws {
+        // Direct parser check including cost object
+        let parsed = ACPProtocol.parseSessionUpdate(
+            .object([
+                "sessionId": .string("sess_1"),
+                "update": .object([
+                    "sessionUpdate": .string("usage_update"),
+                    "used": .int(53_000),
+                    "size": .int(200_000),
+                    "cost": .object([
+                        "amount": .double(0.12),
+                        "currency": .string("USD"),
+                    ]),
+                ]),
+            ]),
+            activeTurnID: nil
+        )
+        XCTAssertEqual(
+            parsed,
+            .contextUsageUpdated(AgentContextUsage(usedTokens: 53_000, contextWindow: 200_000, costUSD: 0.12))
+        )
+
+        // End-to-end ACPAdapter: usage_update emitted during session/load with suppressHistoryReplay=true
+        // must pass through without emitting a spurious replay turnCompleted.
+        let transport = Phase3MockLineTransport()
+        let adapter = ACPAdapter(providerID: .antigravity) { _ in transport }
+        let usageReceived = expectation(description: "usage_update preserved during load")
+        let collector = Task { () -> [AgentSessionEvent] in
+            var captured: [AgentSessionEvent] = []
+            for await event in adapter.events {
+                captured.append(event)
+                if case let .contextUsageUpdated(usage) = event,
+                   usage.usedTokens == 42_000,
+                   usage.contextWindow == 200_000
+                {
+                    usageReceived.fulfill()
+                }
+            }
+            return captured
+        }
+
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let method = obj["method"] as? String,
+                  let id = obj["id"] as? Int
+            else { return }
+            switch method {
+            case "initialize":
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": [
+                        "protocolVersion": 1,
+                        "agentCapabilities": ["loadSession": true],
+                    ],
+                ])
+            case "session/load":
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": [
+                        "sessionId": "sess_resumed",
+                        "update": [
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": ["type": "text", "text": "Old replayed message"],
+                        ],
+                    ],
+                ])
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": [
+                        "sessionId": "sess_resumed",
+                        "update": [
+                            "sessionUpdate": "usage_update",
+                            "used": 42_000,
+                            "size": 200_000,
+                        ],
+                    ],
+                ])
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": ["sessionId": "sess_resumed"],
+                ])
+            default:
+                break
+            }
+        }
+
+        _ = try await adapter.startSession(.init(
+            workingDirectory: "/tmp/repo",
+            resumeSessionID: "sess_resumed",
+            suppressHistoryReplay: true
+        ))
+        await fulfillment(of: [usageReceived], timeout: 3.0)
+        await adapter.stop()
+        let events = await collector.value
+
+        XCTAssertFalse(events.contains {
+            if case .textDelta = $0 { return true }
+            return false
+        }, "Historical text replay should still be suppressed")
+        XCTAssertFalse(events.contains {
+            if case .turnCompleted = $0 { return true }
+            return false
+        }, "usage_update must not trigger a synthetic replay turnCompleted")
+    }
+
+    func testCodexTokenUsageNotificationEmitsContextUsage() async throws {
+        let parsed = CodexAppServerProtocol.parseContextUsage(.object([
+            "threadId": .string("thr_1"),
+            "turnId": .string("turn_1"),
+            "tokenUsage": .object([
+                "modelContextWindow": .int(475_000),
+                "last": .object([
+                    "inputTokens": .int(12_500),
+                    "cachedInputTokens": .int(8_000),
+                    "outputTokens": .int(570),
+                    "reasoningOutputTokens": .int(120),
+                    "totalTokens": .int(13_070),
+                ]),
+            ]),
+        ]))
+        XCTAssertEqual(parsed, AgentContextUsage(usedTokens: 13_070, contextWindow: 475_000))
+
+        let transport = Phase3MockLineTransport()
+        let adapter = CodexAppServerAdapter { _ in transport }
+        let contextUpdated = expectation(description: "codex emits contextUsageUpdated")
+        let turnFinished = expectation(description: "codex turn finished")
+
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let method = obj["method"] as? String,
+                  let id = obj["id"] as? Int
+            else { return }
+            switch method {
+            case "initialize":
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["userAgent": "codex-cli/0.174.0"]])
+            case "model/list":
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
+            case "thread/start":
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["thread": ["id": "thr_ctx"]]])
+            case "skills/list":
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
+            case "turn/start":
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["turn": ["id": "srv_ctx"]]])
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "method": "thread/tokenUsage/updated",
+                    "params": [
+                        "threadId": "thr_ctx",
+                        "turnId": "srv_ctx",
+                        "tokenUsage": [
+                            "modelContextWindow": 475_000,
+                            "last": [
+                                "inputTokens": 95_000,
+                                "cachedInputTokens": 40_000,
+                                "outputTokens": 2_000,
+                                "reasoningOutputTokens": 500,
+                                "totalTokens": 97_000,
+                            ],
+                        ],
+                    ],
+                ])
+                try? transport?.pushIncoming([
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": ["turn": ["id": "srv_ctx", "status": "completed"]],
+                ])
+            default:
+                break
+            }
+        }
+
+        let collector = Task {
+            for await event in adapter.events {
+                if case let .contextUsageUpdated(usage) = event,
+                   usage.usedTokens == 97_000,
+                   usage.contextWindow == 475_000
+                {
+                    contextUpdated.fulfill()
+                }
+                if case .turnCompleted = event {
+                    turnFinished.fulfill()
+                }
+            }
+        }
+
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo"))
+        try await adapter.sendPrompt(.init(turnID: "t-ctx", text: "Hello"))
+        await fulfillment(of: [contextUpdated, turnFinished], timeout: 3.0)
+        await adapter.stop()
+        _ = await collector.value
+    }
+
+    func testPiRPCAdapterFetchesSessionStatsContextUsage() async throws {
+        // Direct parser check including null-tokens safety after compaction
+        XCTAssertNil(PiRPCProtocol.parseSessionStatsContextUsage(.object([
+            "contextUsage": .object([
+                "tokens": .null,
+                "contextWindow": .int(500_000),
+                "percent": .null,
+            ]),
+        ])))
+        XCTAssertEqual(
+            PiRPCProtocol.parseSessionStatsContextUsage(.object([
+                "cost": .double(0.08),
+                "contextUsage": .object([
+                    "tokens": .int(125_000),
+                    "contextWindow": .int(500_000),
+                    "percent": .double(25.0),
+                ]),
+            ])),
+            AgentContextUsage(usedTokens: 125_000, contextWindow: 500_000, costUSD: 0.08)
+        )
+
+        let transport = Phase3MockLineTransport()
+        let adapter = PiRPCAdapter { _ in transport }
+        let initialContext = expectation(description: "pi initial context usage")
+        let updatedContext = expectation(description: "pi post-turn context usage")
+        let turnFinished = expectation(description: "pi turn finished")
+
+        let statsCallCountLock = NSLock()
+        nonisolated(unsafe) var statsCallCount = 0
+
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let type = obj["type"] as? String
+            else { return }
+            let id = obj["id"] as? String ?? ""
+
+            switch type {
+            case "get_state":
+                try? transport?.pushIncoming([
+                    "type": "response",
+                    "id": id,
+                    "command": "get_state",
+                    "success": true,
+                    "data": [
+                        "sessionId": "pi-ctx",
+                        "model": ["provider": "openai-codex", "id": "gpt-6.2-sol", "contextWindow": 500_000],
+                    ],
+                ])
+            case "get_available_models":
+                try? transport?.pushIncoming([
+                    "type": "response",
+                    "id": id,
+                    "command": "get_available_models",
+                    "success": true,
+                    "data": ["models": []],
+                ])
+            case "get_commands":
+                try? transport?.pushIncoming([
+                    "type": "response",
+                    "id": id,
+                    "command": "get_commands",
+                    "success": true,
+                    "data": ["commands": []],
+                ])
+            case "get_session_stats":
+                let callNumber = statsCallCountLock.withLock { () -> Int in
+                    statsCallCount += 1
+                    return statsCallCount
+                }
+                let tokens = callNumber == 1 ? 0 : 85_000
+                try? transport?.pushIncoming([
+                    "type": "response",
+                    "id": id,
+                    "command": "get_session_stats",
+                    "success": true,
+                    "data": [
+                        "cost": callNumber == 1 ? 0.0 : 0.14,
+                        "contextUsage": [
+                            "tokens": tokens,
+                            "contextWindow": 500_000,
+                            "percent": Double(tokens) / 5000.0,
+                        ],
+                    ],
+                ])
+            case "prompt":
+                try? transport?.pushIncoming([
+                    "type": "response",
+                    "id": id,
+                    "command": "prompt",
+                    "success": true,
+                    "data": [:],
+                ])
+                try? transport?.pushIncoming([
+                    "type": "agent_end",
+                    "messages": [],
+                ])
+            default:
+                break
+            }
+        }
+
+        let collector = Task {
+            for await event in adapter.events {
+                if case let .contextUsageUpdated(usage) = event {
+                    if usage.usedTokens == 0, usage.contextWindow == 500_000 {
+                        initialContext.fulfill()
+                    } else if usage.usedTokens == 85_000, usage.contextWindow == 500_000 {
+                        updatedContext.fulfill()
+                    }
+                }
+                if case .turnCompleted = event {
+                    turnFinished.fulfill()
+                }
+            }
+        }
+
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo"))
+        await fulfillment(of: [initialContext], timeout: 3.0)
+
+        try await adapter.sendPrompt(.init(turnID: "t-pi-ctx", text: "Analyze"))
+        await fulfillment(of: [turnFinished, updatedContext], timeout: 3.0)
+        await adapter.stop()
+        _ = await collector.value
+    }
+
+    @MainActor
+    func testComposerDisplaysContextUsageRightOfModelSelector() {
+        XCTAssertEqual(AgentContextUsageFormatter.compactTokenCount(0), "0")
+        XCTAssertEqual(AgentContextUsageFormatter.compactTokenCount(950), "950")
+        XCTAssertEqual(AgentContextUsageFormatter.compactTokenCount(1_250), "1.2k")
+        XCTAssertEqual(AgentContextUsageFormatter.compactTokenCount(53_000), "53k")
+        XCTAssertEqual(AgentContextUsageFormatter.compactTokenCount(200_000), "200k")
+        XCTAssertEqual(AgentContextUsageFormatter.compactTokenCount(1_000_000), "1M")
+
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp/repo")
+        state.apply(.sessionReady(
+            sessionID: "thr-1",
+            serverName: "Codex App Server",
+            serverVersion: "0.174.0",
+            capabilities: NativeAgentCapabilities(
+                supportsModelSelection: true,
+                supportsPermissionModes: true,
+                supportedPermissionModes: NativeAgentPermissionMode.allCases
+            ),
+            models: [NativeAgentModelInfo(id: "gpt-5", displayName: "GPT-5")],
+            selectedModelID: "gpt-5",
+            selectedReasoningEffort: "high"
+        ))
+
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 720, height: 120))
+        composer.update(state: state)
+        composer.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isContextUsageVisible, "Indicator stays hidden until backend reports context usage")
+
+        state.apply(.contextUsageUpdated(AgentContextUsage(usedTokens: 53_000, contextWindow: 200_000, costUSD: 0.12)))
+        composer.update(state: state)
+        composer.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(composer.isContextUsageVisible)
+        XCTAssertEqual(composer.contextUsageText, "27%")
+        XCTAssertEqual(
+            composer.contextUsageToolTip,
+            "Context: 53k / 200k (27%)\n53,000 / 200,000 tokens\nSession cost: $0.12"
+        )
+        XCTAssertGreaterThanOrEqual(
+            composer.contextUsageFrame.minX,
+            composer.modelPillFrame.maxX,
+            "Context indicator must appear to the right of the model selector"
+        )
+        XCTAssertLessThanOrEqual(
+            composer.contextUsageFrame.maxX,
+            composer.permissionPillFrame.minX,
+            "Context indicator must not overlap the permission selector"
+        )
+
+        // Switching provider clears stale context usage
+        state.prepareProviderSwitch(to: .pi)
+        XCTAssertNil(state.contextUsage)
+        composer.update(state: state)
+        composer.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isContextUsageVisible)
     }
 }

@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 #if canImport(Darwin)
@@ -252,6 +253,62 @@ private actor ClientSession {
             let archived = await manager.archiveImage(at: URL(fileURLWithPath: p.path))
             return try SanttyDaemonWireCodec.encodeValue(DaemonArchiveImageResult(path: archived?.path))
 
+        case SanttyDaemonMethod.attachmentUpload:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonUploadAttachmentParams.self, from: params)
+            guard let rawData = Data(base64Encoded: p.base64Data) else {
+                throw AgentTransportError("Invalid base64 image data", kind: .protocolError)
+            }
+            let uploaded = await manager.uploadImageAttachment(data: rawData, filename: p.filename)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonUploadAttachmentResult(attachment: uploaded))
+
+        case SanttyDaemonMethod.attachmentGet:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonGetAttachmentParams.self, from: params)
+            if let fetched = await manager.fetchImageAttachment(pathOrID: p.pathOrID) {
+                return try SanttyDaemonWireCodec.encodeValue(DaemonGetAttachmentResult(
+                    attachmentID: fetched.attachmentID,
+                    mimeType: fetched.mimeType,
+                    base64Data: fetched.data.base64EncodedString()
+                ))
+            }
+            return try SanttyDaemonWireCodec.encodeValue(DaemonGetAttachmentResult(
+                attachmentID: nil,
+                mimeType: nil,
+                base64Data: nil
+            ))
+
+        case SanttyDaemonMethod.workspaceListFiles:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonListWorkspaceFilesParams.self, from: params)
+            let files = await manager.listWorkspaceFiles(
+                workingDirectory: p.workingDirectory,
+                query: p.query,
+                limit: p.limit
+            )
+            return try SanttyDaemonWireCodec.encodeValue(DaemonListWorkspaceFilesResult(files: files))
+
+        case SanttyDaemonMethod.workspaceReadFile:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonReadWorkspaceFileParams.self, from: params)
+            let file = await manager.readWorkspaceFile(
+                workingDirectory: p.workingDirectory,
+                path: p.path,
+                maxBytes: p.maxBytes
+            )
+            return try SanttyDaemonWireCodec.encodeValue(DaemonReadWorkspaceFileResult(file: file))
+
+        case SanttyDaemonMethod.workspaceOpenInNeovim:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonOpenInNeovimParams.self, from: params)
+            let result = await manager.openFileInHostNeovim(
+                workingDirectory: p.workingDirectory,
+                path: p.path,
+                line: p.line,
+                column: p.column,
+                preferredPIDs: p.preferredPIDs
+            )
+            return try SanttyDaemonWireCodec.encodeValue(result)
+
+        case SanttyDaemonMethod.providersList:
+            let providers = await manager.listAvailableProviders()
+            return try SanttyDaemonWireCodec.encodeValue(providers)
+
         case SanttyDaemonMethod.sessionList:
             let list = await manager.listRuntimeSessions()
             return try SanttyDaemonWireCodec.encodeValue(list)
@@ -327,6 +384,41 @@ private actor ClientSession {
         case SanttyDaemonMethod.sessionStop:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             await manager.stopSession(threadID: p.threadID)
+            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.gitStatus:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonGitStatusParams.self, from: params)
+            let status = try await manager.gitWorkflowManager.status(
+                workingDirectory: p.workingDirectory,
+                includeRemotePRLookup: p.includeRemotePRLookup
+            )
+            return try SanttyDaemonWireCodec.encodeValue(status)
+
+        case SanttyDaemonMethod.gitGenerateCommitMessage:
+            let req = try SanttyDaemonWireCodec.decodeValue(GitGenerateCommitRequest.self, from: params)
+            let suggestion = try await manager.gitWorkflowManager.generateCommitSuggestion(req)
+            return try SanttyDaemonWireCodec.encodeValue(suggestion)
+
+        case SanttyDaemonMethod.gitRunStackedAction:
+            let req = try SanttyDaemonWireCodec.decodeValue(GitRunStackedActionRequest.self, from: params)
+            let result = try await manager.gitWorkflowManager.runStackedAction(req) { [weak self] event in
+                guard let self else { return }
+                Task {
+                    if let encoded = try? SanttyDaemonWireCodec.encodeValue(event) {
+                        await self.sendNotification(
+                            SanttyDaemonRPCNotification(
+                                method: SanttyDaemonMethod.notifyGitProgress,
+                                params: encoded
+                            )
+                        )
+                    }
+                }
+            }
+            return try SanttyDaemonWireCodec.encodeValue(result)
+
+        case SanttyDaemonMethod.gitCancelAction:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonGitCancelParams.self, from: params)
+            await manager.gitWorkflowManager.cancelAction(actionID: p.actionID)
             return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
 
         default:

@@ -372,11 +372,11 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         )
         XCTAssertThrowsError(try HerdrWorkspaceProjection.export(exportable, coreID: "core-1"))
 
-        // Remote Herdr workspace (herdrRemote != nil) -> MUST be rejected
+        // Remote Herdr workspace (herdrRemote != nil) -> MUST now succeed for remote Linux santtyd panes
         var remoteHerdr = SavedWorkspace(selectedTabID: tabID, tabs: [tab])
         remoteHerdr.workspaceKind = .herdr
         remoteHerdr.herdrRemote = HerdrRemote(id: "remote-1", name: "Box")
-        XCTAssertThrowsError(try remoteHerdr.validate())
+        XCTAssertNoThrow(try remoteHerdr.validate())
 
         // Non-agentSession pane carrying agentSession metadata -> MUST be rejected
         let badPane = SavedWorkspace.Pane(

@@ -1903,4 +1903,213 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertTrue(footerCell.isShowingCopiedFeedbackForTesting)
         XCTAssertEqual(footerCell.footerAlphaValue, 1, accuracy: 0.001)
     }
+
+    @MainActor
+    func testStreamingPartialUpdatesCollapseAndScrollNeverLeaveOverlappingOrAnimatedRowViews() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 920, height: 640))
+        hostWindow.contentView = host
+        hostWindow.orderBack(nil)
+
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp/layout-overlap-regression")
+        // Seed prior turns including legacy duplicate item IDs ("text:1") across turns.
+        for turnIndex in 0..<4 {
+            let turnID = "turn-prior-\(turnIndex)"
+            state.beginUserTurn(turnID: turnID, text: "Prior question \(turnIndex)")
+            state.apply(.textDelta(
+                turnID: turnID,
+                itemID: "1",
+                delta: """
+                ### \(turnIndex + 1). Section Heading \(turnIndex)
+
+                - First detailed point explaining layout invariants and row height synchronization across multiple wrapped lines.
+                  - Nested detail line explaining scrolling, row reuse, and CoreAnimation suppression.
+
+                ```swift
+                let step\(turnIndex) = \(turnIndex)
+                print("line 2")
+                print("line 3")
+                ```
+
+                Trailing summary paragraph for turn \(turnIndex).
+                """
+            ))
+            state.apply(.turnCompleted(turnID: turnID, stopReason: .endTurn, usage: nil))
+        }
+
+        host.timelineView.update(state: state, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView)
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+
+        func assertNoRowOverlapOrAnimations(file: StaticString = #filePath, line: UInt = #line) {
+            let visibleRowViews = tableView.subviews
+                .compactMap { $0 as? NSTableRowView }
+                .filter { !$0.isHidden }
+            for i in 0..<visibleRowViews.count {
+                let rv = visibleRowViews[i]
+                let rowIdx = tableView.row(for: rv)
+                XCTAssertGreaterThanOrEqual(rowIdx, 0, "Visible NSTableRowView must map to a valid row index", file: file, line: line)
+                if rowIdx >= 0 && rowIdx < tableView.numberOfRows {
+                    let expected = tableView.rect(ofRow: rowIdx)
+                    XCTAssertEqual(rv.frame.minY, expected.minY, accuracy: 1.0, "Row \(rowIdx) Y must match rect(ofRow:)", file: file, line: line)
+                    XCTAssertEqual(rv.frame.height, expected.height, accuracy: 1.0, "Row \(rowIdx) height must match rect(ofRow:)", file: file, line: line)
+                }
+                let animKeys = rv.layer?.animationKeys() ?? []
+                XCTAssertTrue(animKeys.isEmpty, "Row \(rowIdx) must not carry residual animations: \(animKeys)", file: file, line: line)
+                for j in (i + 1)..<visibleRowViews.count {
+                    XCTAssertFalse(
+                        rv.frame.intersects(visibleRowViews[j].frame),
+                        "Rows \(tableView.row(for: rv)) (\(rv.frame)) and \(tableView.row(for: visibleRowViews[j])) (\(visibleRowViews[j].frame)) must never overlap",
+                        file: file,
+                        line: line
+                    )
+                }
+            }
+        }
+
+        assertNoRowOverlapOrAnimations()
+
+        // Start a live turn with tool calls + rapidly growing streaming markdown prose (triggers partial reload + noteHeightOfRows).
+        let liveTurnID = "turn-live"
+        state.beginUserTurn(turnID: liveTurnID, text: "Stream a multi-section response")
+        for toolIndex in 0..<5 {
+            let callID = "tc-\(toolIndex)"
+            state.apply(.toolCallStarted(turnID: liveTurnID, call: AgentToolCallSnapshot(
+                id: callID,
+                title: "Read File\(toolIndex).swift",
+                kind: .read,
+                status: .completed
+            )))
+        }
+        host.timelineView.update(state: state, immediate: true)
+        assertNoRowOverlapOrAnimations()
+
+        for chunk in 0..<10 {
+            let line = "- Bullet line \(chunk) with enough text to wrap across multiple lines inside the reading column.\n"
+            state.apply(.textDelta(turnID: liveTurnID, itemID: "1", delta: line))
+            host.timelineView.update(state: state, immediate: true)
+            assertNoRowOverlapOrAnimations()
+        }
+
+        // Complete turn (collapses work phase rows into single "Worked" header) and sweep-scroll top to bottom.
+        state.apply(.turnCompleted(turnID: liveTurnID, stopReason: .endTurn, usage: nil))
+        host.timelineView.update(state: state, immediate: true)
+        assertNoRowOverlapOrAnimations()
+
+        let maxScroll = max(0, tableView.bounds.height - scrollView.contentView.bounds.height)
+        for y in stride(from: maxScroll, through: 0, by: -220) {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            tableView.layoutSubtreeIfNeeded()
+            assertNoRowOverlapOrAnimations()
+        }
+    }
+
+    @MainActor
+    func testExpandAndCollapseActivityStepToolCallKeepsCellViewVisible() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 920, height: 640))
+        hostWindow.contentView = host
+        hostWindow.orderBack(nil)
+
+        let state = AgentThreadState(providerID: .antigravity, workingDirectory: "/tmp/collapse-bug")
+        let turnID = "turn-collapse"
+        state.beginUserTurn(turnID: turnID, text: "Edit two files")
+        state.apply(.thinkingDelta(turnID: turnID, itemID: "th-1", delta: "Planning edits"))
+        state.apply(.toolCallStarted(turnID: turnID, call: AgentToolCallSnapshot(
+            id: "edit-1",
+            title: "Edit PiRPCModels.swift",
+            kind: .edit,
+            status: .completed,
+            locations: ["PiRPCModels.swift"],
+            diffs: [AgentFileDiff(path: "PiRPCModels.swift", oldText: "let a = 1\n", newText: "let a = 2\nlet b = 3\n")]
+        )))
+        state.apply(.toolCallStarted(turnID: turnID, call: AgentToolCallSnapshot(
+            id: "edit-2",
+            title: "Edit PiRPCAdapter.swift",
+            kind: .edit,
+            status: .completed,
+            locations: ["PiRPCAdapter.swift"],
+            diffs: [AgentFileDiff(path: "PiRPCAdapter.swift", oldText: "diffs: nil\n", newText: "diffs: diffs\n")]
+        )))
+        state.apply(.thinkingDelta(turnID: turnID, itemID: "th-2", delta: "Verifying edits"))
+        state.apply(.textDelta(turnID: turnID, itemID: "msg-final", delta: "Done editing both files."))
+        state.apply(.turnCompleted(turnID: turnID, stopReason: .endTurn, usage: nil))
+
+        host.timelineView.update(state: state, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let scrollView = try XCTUnwrap(host.timelineView.subviews.first { $0 is NSScrollView } as? NSScrollView)
+        let tableView = try XCTUnwrap(scrollView.documentView as? NSTableView)
+
+        // Expand the "Worked" group header so individual activity steps become visible.
+        let groupRow = try XCTUnwrap((0..<tableView.numberOfRows).first { rowIdx in
+            tableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) is AgentActivityGroupHeaderCellView
+        })
+        let groupHeaderCell = try XCTUnwrap(
+            tableView.view(atColumn: 0, row: groupRow, makeIfNecessary: false) as? AgentActivityGroupHeaderCellView
+        )
+        groupHeaderCell.onToggle?()
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        // Find the first Edited AgentActivityStepCellView.
+        let stepRows = (0..<tableView.numberOfRows).filter { rowIdx in
+            tableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) is AgentActivityStepCellView
+        }
+        XCTAssertGreaterThanOrEqual(stepRows.count, 4, "Expected thinking + 2 edits + thinking step rows")
+        let editRow = stepRows[1]
+
+        // Expand then collapse the Edited step row (reproduces user action).
+        let editCellBefore = try XCTUnwrap(
+            tableView.view(atColumn: 0, row: editRow, makeIfNecessary: false) as? AgentActivityStepCellView
+        )
+        let collapsedHeightBefore = tableView.rect(ofRow: editRow).height
+        editCellBefore.onToggle?()
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let expandedHeight = tableView.rect(ofRow: editRow).height
+        XCTAssertGreaterThan(expandedHeight, collapsedHeightBefore + 20, "Row should expand to show diff card")
+
+        let editCellExpanded = try XCTUnwrap(
+            tableView.view(atColumn: 0, row: editRow, makeIfNecessary: false) as? AgentActivityStepCellView,
+            "Expanded row must still have a live AgentActivityStepCellView"
+        )
+        XCTAssertTrue(editCellExpanded.isDiffViewerVisible)
+
+        // Collapse it back!
+        editCellExpanded.onToggle?()
+        host.layoutSubtreeIfNeeded()
+        hostWindow.layoutIfNeeded()
+
+        let rowViewAfter = try XCTUnwrap(
+            tableView.rowView(atRow: editRow, makeIfNecessary: false),
+            "Collapsed row must still have a visible NSTableRowView"
+        )
+        let editCellAfter = try XCTUnwrap(
+            rowViewAfter.view(atColumn: 0) as? AgentActivityStepCellView,
+            "Collapsed row must NOT lose its AgentActivityStepCellView after expand -> collapse!"
+        )
+        XCTAssertFalse(rowViewAfter.isHidden, "Row view must remain visible")
+        XCTAssertFalse(editCellAfter.isHidden, "Cell view must remain visible")
+        XCTAssertEqual(editCellAfter.alphaValue, 1.0, accuracy: 0.01, "Cell view alpha must be 1.0")
+        XCTAssertGreaterThanOrEqual(editCellAfter.frame.height, 18, "Cell view must have visible height: \(editCellAfter.frame)")
+        XCTAssertEqual(editCellAfter.superview, rowViewAfter, "Cell view must remain attached to its NSTableRowView")
+        XCTAssertFalse(editCellAfter.isDiffViewerVisible)
+    }
 }

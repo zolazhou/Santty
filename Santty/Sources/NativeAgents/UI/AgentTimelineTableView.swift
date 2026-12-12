@@ -62,7 +62,13 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     static let bottomFadeSettleAlpha: CGFloat = 0.15
     static let bottomFadeFloorAlpha: CGFloat = 0.0
 
+    private struct HeightCacheKey: Hashable {
+        let turnID: String?
+        let rowID: String
+    }
+
     private var rows: [AgentTimelineRow] = []
+    private var rowTurnIDs: [String?] = []
     private var rowAssistantTurnIDs: [String?] = []
     private var turnFooterRowIndexByTurnID: [String: Int] = [:]
     private var hoveredAssistantTurnID: String?
@@ -72,12 +78,13 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private var isTurnPreviewShown = false
     private var expandedRowIDs = Set<String>()
     private var rawModeRowIDs = Set<String>()
-    private var cachedHeights: [String: (width: Int, typography: AgentPaneTypography, isRaw: Bool, row: AgentTimelineRow, height: CGFloat)] = [:]
+    private var cachedHeights: [HeightCacheKey: (width: Int, typography: AgentPaneTypography, isRaw: Bool, row: AgentTimelineRow, height: CGFloat)] = [:]
     private var lastRenderedTurns: [AgentTurn] = []
     private var workingDirectory: String?
     private var isPinnedToBottom = true
     private var lastLayoutContentWidth: CGFloat = 0
     private var lastLayoutBoundsSize: NSSize = .zero
+    private var scrollInsetsDirty = false
     private var isUpdatingLayout = false
     private var coalesceTask: Task<Void, Never>?
     private(set) var topDockInset: CGFloat = 0
@@ -193,13 +200,13 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
     @objc private func markdownColorSchemeDidChange() {
         cachedHeights.removeAll(keepingCapacity: true)
-        tableView.reloadData()
-        if !rows.isEmpty {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0
-                ctx.allowsImplicitAnimation = false
+        performWithoutAnimation {
+            tableView.reloadData()
+            if !rows.isEmpty, tableView.numberOfRows == rows.count {
                 tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
             }
+        }
+        if !rows.isEmpty {
             relayoutVisibleRowViews()
         }
         updateBottomBlurOverlay()
@@ -410,20 +417,23 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     }
 
     private func rebuildAssistantTurnHoverMaps(anchors: [AgentTimelineTurnAnchor]) {
-        var rowTurnIDs = Array<String?>(repeating: nil, count: rows.count)
+        var allRowTurnIDs = Array<String?>(repeating: nil, count: rows.count)
+        var assistantRowTurnIDs = Array<String?>(repeating: nil, count: rows.count)
         var footerIndexes: [String: Int] = [:]
         for anchor in anchors {
             for rowIdx in anchor.rowRange where rows.indices.contains(rowIdx) {
+                allRowTurnIDs[rowIdx] = anchor.turnID
                 if case .userMessage = rows[rowIdx] {
                     continue
                 }
-                rowTurnIDs[rowIdx] = anchor.turnID
+                assistantRowTurnIDs[rowIdx] = anchor.turnID
                 if case let .turnFooter(_, turnID, _, _) = rows[rowIdx] {
                     footerIndexes[turnID] = rowIdx
                 }
             }
         }
-        rowAssistantTurnIDs = rowTurnIDs
+        rowTurnIDs = allRowTurnIDs
+        rowAssistantTurnIDs = assistantRowTurnIDs
         turnFooterRowIndexByTurnID = footerIndexes
         if let current = hoveredAssistantTurnID, footerIndexes[current] == nil {
             hoveredAssistantTurnID = nil
@@ -490,13 +500,13 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         jumpToBottomButton.font = typography.bodyFont(ofSize: typography.jumpButtonFontSize, weight: .medium)
         applyScrollInsets()
         cachedHeights.removeAll(keepingCapacity: true)
-        tableView.reloadData()
-        if !rows.isEmpty {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0
-                ctx.allowsImplicitAnimation = false
+        performWithoutAnimation {
+            tableView.reloadData()
+            if !rows.isEmpty, tableView.numberOfRows == rows.count {
                 tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
             }
+        }
+        if !rows.isEmpty {
             relayoutVisibleRowViews()
         }
         if isPinnedToBottom {
@@ -513,18 +523,59 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         needsLayout = true
     }
 
+    private func performWithoutAnimation(_ body: () -> Void) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            ctx.allowsImplicitAnimation = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            body()
+            CATransaction.commit()
+        }
+    }
+
+    private func heightCacheKey(forRow row: Int, rowID: String) -> HeightCacheKey {
+        let turnID = rowTurnIDs.indices.contains(row) ? rowTurnIDs[row] : nil
+        return HeightCacheKey(turnID: turnID, rowID: rowID)
+    }
+
+    private func removeCachedHeights(forRowID rowID: String) {
+        cachedHeights = cachedHeights.filter { $0.key.rowID != rowID }
+    }
+
     private func relayoutVisibleRowViews() {
-        tableView.needsLayout = true
-        tableView.layoutSubtreeIfNeeded()
-        tableView.enumerateAvailableRowViews { rowView, _ in
-            rowView.needsLayout = true
-            for col in 0..<rowView.numberOfColumns {
-                if let cell = rowView.view(atColumn: col) as? NSView {
-                    cell.needsLayout = true
+        performWithoutAnimation {
+            tableView.needsLayout = true
+            tableView.layoutSubtreeIfNeeded()
+            tableView.enumerateAvailableRowViews { rowView, rowIndex in
+                rowView.layer?.removeAllAnimations()
+                if rows.indices.contains(rowIndex), tableView.numberOfRows == rows.count {
+                    let expectedRect = tableView.rect(ofRow: rowIndex)
+                    if abs(rowView.frame.origin.y - expectedRect.origin.y) > 0.5
+                        || abs(rowView.frame.height - expectedRect.height) > 0.5
+                        || abs(rowView.frame.width - expectedRect.width) > 0.5 {
+                        rowView.frame = expectedRect
+                    }
+                }
+                rowView.needsLayout = true
+                for col in 0..<rowView.numberOfColumns {
+                    if let cell = rowView.view(atColumn: col) as? NSView {
+                        cell.layer?.removeAllAnimations()
+                        if rowView.numberOfColumns == 1,
+                           rowView.bounds.height > 0,
+                           (abs(cell.frame.width - rowView.bounds.width) > 0.5
+                            || abs(cell.frame.height - rowView.bounds.height) > 0.5
+                            || abs(cell.frame.origin.x) > 0.5
+                            || abs(cell.frame.origin.y) > 0.5)
+                        {
+                            cell.frame = rowView.bounds
+                        }
+                        cell.needsLayout = true
+                    }
                 }
             }
+            tableView.layoutSubtreeIfNeeded()
         }
-        tableView.layoutSubtreeIfNeeded()
     }
 
     func update(state: AgentThreadState, immediate: Bool = false) {
@@ -549,26 +600,26 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     }
 
     func setTopContentInset(_ inset: CGFloat) {
-        let clamped = max(0, ceil(inset))
-        guard abs(topDockInset - clamped) > 0.5 else { return }
-        let wasPinned = isPinnedToBottom
-        topDockInset = clamped
-        applyScrollInsets()
-        needsLayout = true
-        if wasPinned, !rows.isEmpty {
-            scrollToBottom(animated: false)
-        } else {
-            scrollBoundsChanged()
-        }
+        setContentInsets(top: inset, bottom: bottomDockInset, deferScrollToLayout: false)
     }
 
     func setBottomContentInset(_ inset: CGFloat) {
-        let clamped = max(0, ceil(inset))
-        guard abs(bottomDockInset - clamped) > 0.5 else { return }
+        setContentInsets(top: topDockInset, bottom: inset, deferScrollToLayout: false)
+    }
+
+    func setContentInsets(top: CGFloat, bottom: CGFloat, deferScrollToLayout: Bool) {
+        let clampedTop = max(0, ceil(top))
+        let clampedBottom = max(0, ceil(bottom))
+        guard abs(topDockInset - clampedTop) > 0.5 || abs(bottomDockInset - clampedBottom) > 0.5 else {
+            return
+        }
         let wasPinned = isPinnedToBottom
-        bottomDockInset = clamped
+        topDockInset = clampedTop
+        bottomDockInset = clampedBottom
         applyScrollInsets()
+        scrollInsetsDirty = true
         needsLayout = true
+        guard !deferScrollToLayout else { return }
         if wasPinned, !rows.isEmpty {
             scrollToBottom(animated: false)
         } else {
@@ -695,6 +746,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
     private func applyFlattenedRows() {
         let oldRows = rows
+        let oldRowTurnIDs = rowTurnIDs
         let flattened = AgentTimelineRow.flattenWithTurnAnchors(
             turns: lastRenderedTurns,
             expandedRowIDs: expandedRowIDs
@@ -705,7 +757,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         rebuildTurnOutlineItems(turns: lastRenderedTurns, anchors: flattened.turnAnchors)
         emptyContainer.isHidden = !newRows.isEmpty
 
-        if oldRows.count == newRows.count, !oldRows.isEmpty {
+        if oldRows.count == newRows.count, !oldRows.isEmpty, tableView.numberOfRows == oldRows.count {
             var changedIndexes = IndexSet()
             for idx in oldRows.indices where oldRows[idx] != newRows[idx] {
                 changedIndexes.insert(idx)
@@ -719,15 +771,30 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             }
             if changedIndexes.count <= 3 {
                 for idx in changedIndexes {
-                    cachedHeights.removeValue(forKey: newRows[idx].id)
+                    let oldTurnID = oldRowTurnIDs.indices.contains(idx) ? oldRowTurnIDs[idx] : nil
+                    cachedHeights.removeValue(forKey: HeightCacheKey(turnID: oldTurnID, rowID: oldRows[idx].id))
+                    cachedHeights.removeValue(forKey: heightCacheKey(forRow: idx, rowID: newRows[idx].id))
                 }
-                tableView.reloadData(forRowIndexes: changedIndexes, columnIndexes: IndexSet(integer: 0))
-                tableView.noteHeightOfRows(withIndexesChanged: changedIndexes)
+                performWithoutAnimation {
+                    tableView.reloadData(forRowIndexes: changedIndexes, columnIndexes: IndexSet(integer: 0))
+                    tableView.noteHeightOfRows(withIndexesChanged: changedIndexes)
+                }
+                relayoutVisibleRowViews()
             } else {
-                tableView.reloadData()
+                pruneStaleCachedHeights()
+                performWithoutAnimation {
+                    tableView.reloadData()
+                }
+                relayoutVisibleRowViews()
             }
         } else {
-            tableView.reloadData()
+            pruneStaleCachedHeights()
+            performWithoutAnimation {
+                tableView.reloadData()
+            }
+            if !newRows.isEmpty {
+                relayoutVisibleRowViews()
+            }
         }
 
         if isPinnedToBottom {
@@ -740,6 +807,18 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         updateTurnMinimap()
         if let window, window.isKeyWindow, window.firstResponder === window {
             onReturnFocusToComposer?()
+        }
+    }
+
+    private func pruneStaleCachedHeights() {
+        guard !cachedHeights.isEmpty else { return }
+        var activeKeys = Set<HeightCacheKey>()
+        activeKeys.reserveCapacity(rows.count)
+        for idx in rows.indices {
+            activeKeys.insert(heightCacheKey(forRow: idx, rowID: rows[idx].id))
+        }
+        if cachedHeights.count > activeKeys.count {
+            cachedHeights = cachedHeights.filter { activeKeys.contains($0.key) }
         }
     }
 
@@ -927,7 +1006,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         } else {
             expandedRowIDs.remove(rowID)
         }
-        cachedHeights.removeValue(forKey: rowID)
+        removeCachedHeights(forRowID: rowID)
         applyFlattenedRows()
     }
 
@@ -937,7 +1016,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         } else {
             expandedRowIDs.insert(rowID)
         }
-        cachedHeights.removeValue(forKey: rowID)
+        removeCachedHeights(forRowID: rowID)
         applyFlattenedRows()
     }
 
@@ -947,7 +1026,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         } else {
             expandedRowIDs.insert(toggleKey)
         }
-        cachedHeights.removeValue(forKey: rowID)
+        removeCachedHeights(forRowID: rowID)
         applyFlattenedRows()
     }
 
@@ -957,16 +1036,20 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         } else {
             rawModeRowIDs.remove(rowID)
         }
-        cachedHeights.removeValue(forKey: rowID)
-        if let idx = rows.firstIndex(where: { $0.id == rowID }) {
-            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: idx))
+        removeCachedHeights(forRowID: rowID)
+        if let idx = rows.firstIndex(where: { $0.id == rowID }),
+           tableView.numberOfRows == rows.count {
+            performWithoutAnimation {
+                tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: idx))
+            }
+            relayoutVisibleRowViews()
         }
     }
 
     private func collapseStickyActivityGroup(groupID: String) {
         let headerRowIndex = rows.firstIndex { $0.id == groupID }
         expandedRowIDs.remove(groupID)
-        cachedHeights.removeValue(forKey: groupID)
+        removeCachedHeights(forRowID: groupID)
         applyFlattenedRows()
         if let headerRowIndex, headerRowIndex < rows.count {
             tableView.layoutSubtreeIfNeeded()
@@ -1213,11 +1296,18 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let wasPinned = isPinnedToBottom
         let boundsSizeChanged = abs(lastLayoutBoundsSize.width - bounds.width) > 0.5
             || abs(lastLayoutBoundsSize.height - bounds.height) > 0.5
+        let insetsChanged = scrollInsetsDirty
         lastLayoutBoundsSize = bounds.size
 
         isUpdatingLayout = true
-        scrollView.frame = bounds
-        scrollView.tile()
+        let scrollFrameChanged = scrollView.frame != bounds
+        if scrollFrameChanged {
+            scrollView.frame = bounds
+        }
+        if scrollFrameChanged || insetsChanged {
+            scrollView.tile()
+            scrollInsetsDirty = false
+        }
         let contentWidth = max(120, scrollView.contentSize.width)
         let widthChanged = abs(lastLayoutContentWidth - contentWidth) > 0.5
         if let col = tableView.tableColumns.first, abs(col.width - contentWidth) > 0.5 {
@@ -1227,10 +1317,12 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             lastLayoutContentWidth = contentWidth
             cachedHeights.removeAll(keepingCapacity: true)
             if !rows.isEmpty {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0
-                    ctx.allowsImplicitAnimation = false
-                    tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
+                performWithoutAnimation {
+                    if tableView.numberOfRows == rows.count {
+                        tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
+                    } else {
+                        tableView.reloadData()
+                    }
                 }
                 relayoutVisibleRowViews()
             }
@@ -1262,7 +1354,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         emptySubtitleLabel.frame = NSRect(x: 0, y: emptyTitleLabel.frame.maxY + 4, width: emptyWidth, height: subtitleH)
         retryButton.frame = NSRect(x: floor((emptyWidth - 96) / 2), y: emptySubtitleLabel.frame.maxY + 6, width: 96, height: retryH)
 
-        if widthChanged || boundsSizeChanged {
+        if widthChanged || boundsSizeChanged || insetsChanged {
             if wasPinned, !rows.isEmpty {
                 scrollToBottom(animated: false)
             } else {
@@ -1343,7 +1435,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let width = max(160, scrollView.contentSize.width)
         let widthBucket = Int(width.rounded())
         let isShowingRaw = rawModeRowIDs.contains(item.id)
-        if let cached = cachedHeights[item.id],
+        let cacheKey = heightCacheKey(forRow: row, rowID: item.id)
+        if let cached = cachedHeights[cacheKey],
            cached.width == widthBucket,
            cached.typography == typography,
            cached.isRaw == isShowingRaw,
@@ -1442,7 +1535,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         case let .turnChangesSummary(_, _, summary):
             height = AgentTurnChangesSummaryCellView.requiredHeight(summary: summary, typography: typography)
         }
-        cachedHeights[item.id] = (widthBucket, typography, isShowingRaw, item, height)
+        cachedHeights[cacheKey] = (widthBucket, typography, isShowingRaw, item, height)
         return height
     }
 

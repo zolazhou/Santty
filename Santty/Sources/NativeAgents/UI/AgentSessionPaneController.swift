@@ -15,7 +15,14 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     var questionPanelView: AgentQuestionPanelView { composerView.questionPanelView }
     var completionPanelView: AgentComposerCompletionPanelView { composerView.completionPanelView }
 
+    private struct ChromeHeights: Equatable {
+        let header: CGFloat
+        let dockedComposer: CGFloat
+        let composer: CGFloat
+    }
+
     private(set) var typography: AgentPaneTypography = .default
+    private var lastChromeHeights: ChromeHeights?
     var onFocus: (() -> Void)?
     var onFocusComposerFallback: (() -> Void)?
     var onTypographyChange: ((AgentPaneTypography) -> Void)?
@@ -192,20 +199,8 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         updateAppearance()
     }
 
-    override func layout() {
-        super.layout()
-        vibrancyView.frame = bounds
-        let contentBounds = bounds.insetBy(dx: 2, dy: 2)
-
-        // Full-width pinned top header bar (Directory -> Conversation Title + Agent badge)
+    private func computedChromeHeights(in contentBounds: NSRect) -> ChromeHeights {
         let headerH = headerView.preferredHeight
-        headerView.frame = NSRect(
-            x: contentBounds.minX,
-            y: contentBounds.minY,
-            width: contentBounds.width,
-            height: headerH
-        )
-
         let minComposerH = min(84, ceil(84 * typography.chromeScale))
         let restingComposerH = min(
             max(minComposerH, composerView.restingPreferredHeight(forWidth: contentBounds.width)),
@@ -233,6 +228,31 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         } else {
             composerH = dockedComposerH
         }
+        return ChromeHeights(header: headerH, dockedComposer: dockedComposerH, composer: composerH)
+    }
+
+    func setNeedsLayoutIfChromeChanged() {
+        let contentBounds = bounds.insetBy(dx: 2, dy: 2)
+        let next = computedChromeHeights(in: contentBounds)
+        if lastChromeHeights != next {
+            needsLayout = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        vibrancyView.frame = bounds
+        let contentBounds = bounds.insetBy(dx: 2, dy: 2)
+        let chrome = computedChromeHeights(in: contentBounds)
+        lastChromeHeights = chrome
+
+        // Full-width pinned top header bar (Directory -> Conversation Title + Agent badge)
+        headerView.frame = NSRect(
+            x: contentBounds.minX,
+            y: contentBounds.minY,
+            width: contentBounds.width,
+            height: chrome.header
+        )
 
         // Extend the timeline across the full pane height so scrolled content passes behind
         // both the frosted top header bar and bottom Composer overlay (including any embedded
@@ -241,12 +261,11 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         timelineView.frame = contentBounds
         composerView.frame = NSRect(
             x: contentBounds.minX,
-            y: contentBounds.maxY - composerH,
+            y: contentBounds.maxY - chrome.composer,
             width: contentBounds.width,
-            height: composerH
+            height: chrome.composer
         )
-        timelineView.setTopContentInset(headerH)
-        timelineView.setBottomContentInset(dockedComposerH)
+        timelineView.setContentInsets(top: chrome.header, bottom: chrome.dockedComposer, deferScrollToLayout: true)
         nameBadge.layout(in: self)
     }
 
@@ -285,6 +304,8 @@ final class AgentSessionPaneController: PaneControlling {
     typealias AdapterFactory = @MainActor (NativeAgentProviderID) -> (any AgentProviderAdapter)?
 
     let id: PaneID
+    let remote: HerdrRemote?
+    var isRemote: Bool { remote != nil }
     let state: AgentThreadState
     let threadStore: AgentThreadStore
     let sessionService: any AgentSessionService
@@ -294,6 +315,9 @@ final class AgentSessionPaneController: PaneControlling {
     private let fontSettingsDefaults: UserDefaults
     private var paneZoomScale: CGFloat = 1
     nonisolated(unsafe) private var fontSettingsObserver: NSObjectProtocol?
+    private var fetchedRemoteAttachmentPaths: [String: String] = [:]
+    private var pendingRemoteAttachmentFetches: Set<String> = []
+    private var remoteProviderAvailability: [AgentProviderAvailability]?
 
     private var subscription: AgentSessionSubscription?
     private var subscribedThreadID: UUID?
@@ -310,6 +334,11 @@ final class AgentSessionPaneController: PaneControlling {
     private var modelProbeTasks: [NativeAgentProviderID: Task<Void, Never>] = [:]
     private var permissionPickerPopover: AgentPermissionPickerPopoverController?
     private var diffReviewController: AgentTurnDiffReviewController?
+    private var gitCommitPopover: GitCommitPopoverController?
+    private var cachedGitStatus: GitWorkingTreeStatus?
+    private var gitStatusRefreshTask: Task<Void, Never>?
+    private var remoteFilePreviewController: AgentRemoteFilePreviewController?
+    private var remoteFileOpenTask: Task<Void, Never>?
     private let fileIndex = WorkspaceFileIndex()
     private var activeCompletionTrigger: AgentComposerTrigger?
     private var completionSearchTask: Task<Void, Never>?
@@ -319,6 +348,7 @@ final class AgentSessionPaneController: PaneControlling {
     private var needsInitialThreadLoad: Bool
     private var startedOnce = false
     private var isClosed = false
+    private var isSubmittingCLIPrompt = false
     private var isFocusingComposer = false
     private var lastPublishedAgentStatus: NativeAgentSessionUpdate?
 
@@ -336,6 +366,7 @@ final class AgentSessionPaneController: PaneControlling {
                 return self.subscription != nil
                     || self.connectTask != nil
                     || self.promptTask != nil
+                    || self.isSubmittingCLIPrompt
                     || !self.state.turns.isEmpty
                     || self.state.isBusy
             },
@@ -393,8 +424,12 @@ final class AgentSessionPaneController: PaneControlling {
     }
     var displayTitle: String {
         let name = settingsStore.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
-        let folder = URL(fileURLWithPath: state.workingDirectory).lastPathComponent
-        return folder.isEmpty ? name : "\(name) · \(folder)"
+        let folder = (state.workingDirectory as NSString).lastPathComponent
+        let base = folder.isEmpty || folder == "~" ? name : "\(name) · \(folder)"
+        if let remote {
+            return "\(base) (\(remote.name))"
+        }
+        return base
     }
     var name: String? {
         didSet {
@@ -446,12 +481,15 @@ final class AgentSessionPaneController: PaneControlling {
     var onAgentStatusChange: ((PaneID, NativeAgentSessionUpdate) -> Void)?
     var onNotableTransition: ((PaneID, AgentNotableTransition) -> Void)?
     var onOpenFileLink: ((PaneID, WorkspaceFileLink) -> Void)?
+    var onResolveRemoteNeovimHints: ((PaneID, String) -> [(paneID: PaneID, pid: Int32)])?
+    var onFocusRemotePane: ((PaneID) -> Void)?
     var makeSessionsPalettePage: ((PaneID) -> CommandPalettePage)?
 
     var hasPresentedFloatingPicker: Bool {
         modelPickerPopover?.isShown == true
             || permissionPickerPopover?.isShown == true
             || diffReviewController?.isShown == true
+            || gitCommitPopover?.isShown == true
             || container.composerView.isCommandPaletteVisible
     }
 
@@ -482,6 +520,7 @@ final class AgentSessionPaneController: PaneControlling {
         id: PaneID = UUID(),
         providerID: NativeAgentProviderID,
         workingDirectory: String,
+        remote: HerdrRemote? = nil,
         threadID: UUID? = nil,
         resumeSessionID: String? = nil,
         modelID: String? = nil,
@@ -495,6 +534,7 @@ final class AgentSessionPaneController: PaneControlling {
         adapterFactory: AdapterFactory? = nil
     ) {
         self.id = id
+        self.remote = remote
         self.threadStore = threadStore
         self.settingsStore = settingsStore
         self.fontSettingsDefaults = fontSettingsDefaults
@@ -511,6 +551,8 @@ final class AgentSessionPaneController: PaneControlling {
                     MainActorAdapterProxy(providerID: spec.providerID, factory: adapterFactory)
                 }
             )
+        } else if remote != nil {
+            self.sessionService = SanttyAgentServiceRegistry.shared.service(for: remote)
         } else if threadStore !== AgentThreadStore.shared {
             self.sessionService = InProcessAgentSessionService(threadStore: threadStore)
         } else {
@@ -560,9 +602,13 @@ final class AgentSessionPaneController: PaneControlling {
                 self?.applyGlobalFontSettings()
             }
         }
+        if let remote {
+            self.remoteProviderAvailability = SanttyAgentServiceRegistry.shared.cachedRemoteProviders(for: remote.id)
+        }
         wireCallbacks()
         syncViews(immediate: true)
         updateAppearance()
+        refreshGitStatus()
     }
 
     deinit {
@@ -667,7 +713,7 @@ final class AgentSessionPaneController: PaneControlling {
             trimmedText: trimmed,
             attachments: attachments,
             workingDirectory: state.workingDirectory,
-            imageStore: threadStore.imageAttachmentStore
+            imageStore: isRemote ? nil : threadStore.imageAttachmentStore
         )
         let turnID = UUID().uuidString
         let targetThreadID = state.threadID
@@ -696,15 +742,45 @@ final class AgentSessionPaneController: PaneControlling {
             }
 
             do {
-                try await self.sessionService.sendTurn(AgentSessionSendTurnRequest(
+                var finalImagePaths = submission.imagePaths
+                var finalAttachments = submission.resolvedAttachments
+                var finalWireText = submission.wireText
+
+                if self.isRemote, !submission.imagePaths.isEmpty {
+                    let uploaded = try await self.uploadRemoteImageAttachments(
+                        localImagePaths: submission.imagePaths,
+                        attachments: submission.resolvedAttachments,
+                        wireText: submission.wireText
+                    )
+                    finalImagePaths = uploaded.remoteImagePaths
+                    finalAttachments = uploaded.remoteAttachments
+                    finalWireText = uploaded.remoteWireText
+                }
+
+                let sendRequest = AgentSessionSendTurnRequest(
                     threadID: targetThreadID,
                     turnID: turnID,
                     displayText: submission.displayText,
-                    wireText: submission.wireText,
-                    imagePaths: submission.imagePaths,
-                    attachments: submission.resolvedAttachments,
+                    wireText: finalWireText,
+                    imagePaths: finalImagePaths,
+                    attachments: finalAttachments,
                     delivery: .standard
-                ))
+                )
+                do {
+                    try await self.sessionService.sendTurn(sendRequest)
+                } catch where self.isPreDeliveryInactiveSessionError(error) {
+                    // Daemon restarted or swept an idle session before receiving this turn:
+                    // transparently re-ensure + resubscribe and deliver the turn once.
+                    await self.reconnectSession()
+                    guard !Task.isCancelled else {
+                        if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
+                        return
+                    }
+                    guard self.subscription != nil, case .ready = self.state.connectionState else {
+                        throw error
+                    }
+                    try await self.sessionService.sendTurn(sendRequest)
+                }
                 if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
             } catch is CancellationError {
                 if self.pendingOptimisticTurn?.id == turnID { self.pendingOptimisticTurn = nil }
@@ -715,6 +791,178 @@ final class AgentSessionPaneController: PaneControlling {
                 }
             }
         }
+    }
+
+    func sendForCLI(
+        _ request: CLIRequest,
+        isCurrent: @escaping @MainActor () -> Bool = { true }
+    ) async throws {
+        guard !isClosed, !closeHandle.hasBegun, isCurrent(),
+              !container.composerView.textView.hasMarkedText() else {
+            throw CLIError("Agent pane is not ready for input. Input was not queued.", code: "input_unavailable")
+        }
+
+        switch request.command {
+        case "pane.send-text":
+            guard !hasActiveTurn, !isSubmittingCLIPrompt else {
+                throw CLIError("Agent pane is busy with an active turn.", code: "busy")
+            }
+            let text = request.text ?? ""
+            guard !text.isEmpty else {
+                throw CLIError("Text must not be empty.", code: "invalid_request")
+            }
+            container.composerView.appendTextFromCLI(text)
+            return
+
+        case "pane.send-key":
+            let key = try CLIKey(request.key ?? "")
+            if key.base == "enter", !key.control, key.shift {
+                guard !hasActiveTurn, !isSubmittingCLIPrompt else {
+                    throw CLIError("Agent pane is busy with an active turn.", code: "busy")
+                }
+                container.composerView.appendTextFromCLI("\n")
+                return
+            }
+            guard key.base == "enter", !key.control, !key.shift else {
+                throw CLIError("Only terminal panes accept this key. Native agent panes support Enter.", code: "not_terminal")
+            }
+            try await submitComposerForCLI(isCurrent: isCurrent)
+
+        default:
+            throw CLIError("Unsupported pane command.", code: "unsupported_command")
+        }
+    }
+
+    private func submitComposerForCLI(
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async throws {
+        guard !hasActiveTurn, !isSubmittingCLIPrompt else {
+            throw CLIError("Agent pane is busy with an active turn.", code: "busy")
+        }
+
+        let rawText = container.composerView.textView.string
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachments = container.composerView.attachments
+        guard !trimmed.isEmpty || !attachments.isEmpty else {
+            throw CLIError("Composer input is empty.", code: "invalid_request")
+        }
+        let attachmentIDs = Set(attachments.map(\.id))
+
+        isSubmittingCLIPrompt = true
+        defer { isSubmittingCLIPrompt = false }
+
+        startedOnce = true
+        await ensureConnected()
+        try Task.checkCancellation()
+
+        guard !isClosed, !closeHandle.hasBegun, isCurrent() else {
+            throw CLIError("Pane changed while sending input.", code: "pane_changed")
+        }
+        guard !hasActiveTurn else {
+            throw CLIError("Agent pane is busy with an active turn.", code: "busy")
+        }
+        guard subscription != nil, case .ready = state.connectionState else {
+            let detail: String
+            if case let .failed(reason) = state.connectionState {
+                detail = reason
+            } else {
+                detail = "Agent is not connected."
+            }
+            throw CLIError(detail, code: "input_unavailable")
+        }
+
+        let submission = Self.prepareUserSubmission(
+            trimmedText: trimmed,
+            attachments: attachments,
+            workingDirectory: state.workingDirectory,
+            imageStore: isRemote ? nil : threadStore.imageAttachmentStore
+        )
+        let turnID = UUID().uuidString
+        let targetThreadID = state.threadID
+
+        var finalImagePaths = submission.imagePaths
+        var finalAttachments = submission.resolvedAttachments
+        var finalWireText = submission.wireText
+
+        if isRemote, !submission.imagePaths.isEmpty {
+            do {
+                let uploaded = try await uploadRemoteImageAttachments(
+                    localImagePaths: submission.imagePaths,
+                    attachments: submission.resolvedAttachments,
+                    wireText: submission.wireText
+                )
+                finalImagePaths = uploaded.remoteImagePaths
+                finalAttachments = uploaded.remoteAttachments
+                finalWireText = uploaded.remoteWireText
+            } catch {
+                throw CLIError(error.localizedDescription, code: "input_unavailable")
+            }
+            guard !isClosed, !closeHandle.hasBegun, isCurrent(), state.threadID == targetThreadID else {
+                throw CLIError("Pane changed while sending input.", code: "pane_changed")
+            }
+            guard !hasActiveTurn else {
+                throw CLIError("Agent pane is busy with an active turn.", code: "busy")
+            }
+        }
+
+        let sendRequest = AgentSessionSendTurnRequest(
+            threadID: targetThreadID,
+            turnID: turnID,
+            displayText: submission.displayText,
+            wireText: finalWireText,
+            imagePaths: finalImagePaths,
+            attachments: finalAttachments,
+            delivery: .standard
+        )
+
+        do {
+            try await sessionService.sendTurn(sendRequest)
+        } catch where isPreDeliveryInactiveSessionError(error) {
+            await reconnectSession()
+            try Task.checkCancellation()
+            guard !isClosed, !closeHandle.hasBegun, isCurrent(), state.threadID == targetThreadID else {
+                throw CLIError("Pane changed while sending input.", code: "pane_changed")
+            }
+            guard !hasActiveTurn else {
+                throw CLIError("Agent pane is busy with an active turn.", code: "busy")
+            }
+            guard subscription != nil, case .ready = state.connectionState else {
+                let detail: String
+                if case let .failed(reason) = state.connectionState {
+                    detail = reason
+                } else {
+                    detail = error.localizedDescription
+                }
+                throw CLIError(detail, code: "input_unavailable")
+            }
+            do {
+                try await sessionService.sendTurn(sendRequest)
+            } catch {
+                throw Self.cliError(forSendTurnFailure: error)
+            }
+        } catch {
+            throw Self.cliError(forSendTurnFailure: error)
+        }
+
+        if !isClosed, state.threadID == targetThreadID {
+            container.composerView.clearInputAfterCLISubmit(
+                expectedText: rawText,
+                expectedAttachmentIDs: attachmentIDs
+            )
+            onProviderUsed?(state.providerID)
+            state.beginUserTurn(turnID: turnID, text: submission.displayText, imagePaths: submission.imagePaths)
+            container.timelineView.scrollToBottom(animated: false)
+        }
+    }
+
+    private static func cliError(forSendTurnFailure error: any Error) -> CLIError {
+        if let cliError = error as? CLIError { return cliError }
+        if let transportError = error as? AgentTransportError,
+           transportError.kind == .protocolError,
+           transportError.message.lowercased().contains("already running") {
+            return CLIError(transportError.message, code: "busy")
+        }
+        return CLIError(error.localizedDescription, code: "input_unavailable")
     }
 
     static func composeUserPromptText(
@@ -934,7 +1182,16 @@ final class AgentSessionPaneController: PaneControlling {
             existing.close()
             return
         }
-        let providers = settingsStore.allAvailableDescriptors()
+        let providers: [NativeAgentProviderDescriptor]
+        let unavailableReasons: [NativeAgentProviderID: String]
+        if let remote {
+            let built = buildRemotePickerProviders(for: remote)
+            providers = built.providers
+            unavailableReasons = built.unavailableReasons
+        } else {
+            providers = settingsStore.allAvailableDescriptors()
+            unavailableReasons = [:]
+        }
         guard !providers.isEmpty || !state.availableModels.isEmpty else {
             NSSound.beep()
             return
@@ -944,9 +1201,11 @@ final class AgentSessionPaneController: PaneControlling {
         var modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]] = [:]
         var rememberedByProvider: [NativeAgentProviderID: NativeAgentModelSelection] = [:]
         for provider in providers {
-            let cached = settingsStore.cachedModels(for: provider.id)
-            if !cached.isEmpty {
-                modelsByProvider[provider.id] = cached
+            if unavailableReasons[provider.id] == nil {
+                let cached = settingsStore.cachedModels(for: provider.id)
+                if !cached.isEmpty {
+                    modelsByProvider[provider.id] = cached
+                }
             }
             if let remembered = settingsStore.lastUsedModelSelection(for: provider.id) {
                 rememberedByProvider[provider.id] = remembered
@@ -964,6 +1223,7 @@ final class AgentSessionPaneController: PaneControlling {
             activeReasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort,
             modelsByProvider: modelsByProvider,
             rememberedSelectionByProvider: rememberedByProvider,
+            unavailableReasonByProvider: unavailableReasons,
             isBusy: state.isBusy,
             previousFirstResponder: container.composerView.textView,
             onRequestProbeProvider: { [weak self] providerID in
@@ -988,6 +1248,52 @@ final class AgentSessionPaneController: PaneControlling {
         modelPickerPopover = popover
         container.composerView.setModelPopoverOpen(true)
         popover.show(relativeTo: container.composerView.modelPickerAnchorView)
+
+        if let remote, remoteProviderAvailability == nil {
+            refreshRemoteProviderAvailabilityInBackground(for: remote)
+        }
+    }
+
+    private func buildRemotePickerProviders(
+        for remote: HerdrRemote
+    ) -> (providers: [NativeAgentProviderDescriptor], unavailableReasons: [NativeAgentProviderID: String]) {
+        var descriptors: [NativeAgentProviderDescriptor] = NativeAgentProviderDescriptor.builtInDefaults
+        var seen = Set(descriptors.map(\.id))
+        var reasons: [NativeAgentProviderID: String] = [:]
+
+        if let availability = remoteProviderAvailability {
+            for entry in availability {
+                if !seen.contains(entry.providerID) {
+                    seen.insert(entry.providerID)
+                    descriptors.append(NativeAgentProviderDescriptor(
+                        id: entry.providerID,
+                        displayName: entry.displayName,
+                        brandIcon: nil,
+                        executableName: entry.executableName,
+                        defaultArguments: entry.defaultArguments,
+                        protocolKind: entry.protocolKind
+                    ))
+                }
+                if !entry.installed {
+                    reasons[entry.providerID] = "\(entry.displayName) ('\(entry.executableName)') is not installed on \(remote.name)."
+                }
+            }
+        }
+        return (descriptors, reasons)
+    }
+
+    private func refreshRemoteProviderAvailabilityInBackground(for remote: HerdrRemote) {
+        let service = sessionService
+        Task { @MainActor [weak self] in
+            guard let self, !self.isClosed else { return }
+            guard let availability = try? await service.listAvailableProviders(), !availability.isEmpty else { return }
+            self.remoteProviderAvailability = availability
+            SanttyAgentServiceRegistry.shared.recordRemoteProviders(availability, for: remote.id)
+            if let popover = self.modelPickerPopover, popover.isShown {
+                let built = self.buildRemotePickerProviders(for: remote)
+                popover.updateUnavailableReasons(built.unavailableReasons)
+            }
+        }
     }
 
     private func probeModelsForPicker(_ providerID: NativeAgentProviderID) {
@@ -1002,6 +1308,32 @@ final class AgentSessionPaneController: PaneControlling {
                 modelPickerPopover?.setProviderLoading(providerID, isLoading: true)
                 return
             }
+        }
+
+        if let remote {
+            // Re-check remote availability on Retry without spawning any local macOS adapter.
+            refreshRemoteProviderAvailabilityInBackground(for: remote)
+            if let entry = remoteProviderAvailability?.first(where: { $0.providerID == providerID }),
+               !entry.installed
+            {
+                modelPickerPopover?.updateModels(
+                    [],
+                    for: providerID,
+                    errorMessage: "\(entry.displayName) ('\(entry.executableName)') is not installed on \(remote.name)."
+                )
+                return
+            }
+            let cached = settingsStore.cachedModels(for: providerID)
+            if !cached.isEmpty {
+                modelPickerPopover?.updateModels(cached, for: providerID)
+            } else {
+                modelPickerPopover?.updateModels(
+                    [],
+                    for: providerID,
+                    errorMessage: "Select this agent to load models from \(remote.name)."
+                )
+            }
+            return
         }
 
         let probeFactory: AdapterFactory = customAdapterFactory ?? { [settingsStore] pid in
@@ -1133,9 +1465,15 @@ final class AgentSessionPaneController: PaneControlling {
 
     func makeFilesPalettePage(insertionLocation: Int? = nil) -> CommandPalettePage {
         let resolvedInsertionLocation = insertionLocation ?? container.composerView.textView.selectedRange().location
+        let service = sessionService
+        let cwd = state.workingDirectory
+        let remoteProvider: (@Sendable (String, Int) async -> [String])? = isRemote ? { @Sendable query, limit in
+            (try? await service.listWorkspaceFiles(workingDirectory: cwd, query: query, limit: limit)) ?? []
+        } : nil
         return AgentComposerFilesPalettePage.makePage(
             workingDirectory: state.workingDirectory,
             fileIndex: fileIndex,
+            remoteListFiles: remoteProvider,
             onInsertFileMention: { [weak self] mentionText in
                 self?.insertFileMentionFromPalette(mentionText, at: resolvedInsertionLocation)
             }
@@ -1151,6 +1489,7 @@ final class AgentSessionPaneController: PaneControlling {
             activeThreadID: state.threadID,
             threadStore: threadStore,
             sessionService: sessionService,
+            allowLocalFallback: !isRemote,
             beforeLoad: { [weak self] in
                 await self?.persistCurrentThreadNow()
             },
@@ -1319,8 +1658,10 @@ final class AgentSessionPaneController: PaneControlling {
         let persisted: PersistedAgentThread?
         if let loaded = try? await sessionService.loadThread(id: threadID) {
             persisted = loaded
-        } else {
+        } else if !isRemote {
             persisted = await threadStore.loadThread(id: threadID)
+        } else {
+            persisted = nil
         }
         guard liveRuntime != nil || persisted != nil else { return }
 
@@ -1346,6 +1687,7 @@ final class AgentSessionPaneController: PaneControlling {
         }
         if state.workingDirectory != previousCWD {
             await fileIndex.invalidate()
+            refreshGitStatus()
         }
         pendingResumeSessionID = state.resumableNativeSessionID(for: state.providerID)
         pendingModelID = state.selectedModelID
@@ -1419,6 +1761,15 @@ final class AgentSessionPaneController: PaneControlling {
             previousFirstResponder: container.composerView.textView,
             onOpenFile: { [weak self] fileChange in
                 guard let self else { return }
+                if self.isRemote {
+                    self.openRemoteFileLink(
+                        workingDirectory: baseRoot,
+                        path: fileChange.path,
+                        line: nil,
+                        column: nil
+                    )
+                    return
+                }
                 let fileURL = URL(fileURLWithPath: baseRoot)
                     .appendingPathComponent(fileChange.path)
                     .standardizedFileURL
@@ -1429,6 +1780,13 @@ final class AgentSessionPaneController: PaneControlling {
                     NSWorkspace.shared.open(fileURL)
                 }
             },
+            onCommit: { [weak self] anchorView in
+                self?.openGitCommitPopover(
+                    anchorView: anchorView,
+                    workingDirectoryOverride: baseRoot,
+                    turnFilePaths: summary.files.map(\.path)
+                )
+            },
             onClose: { [weak self] in
                 self?.diffReviewController = nil
             }
@@ -1437,8 +1795,147 @@ final class AgentSessionPaneController: PaneControlling {
         controller.show(in: container.window)
     }
 
+    private func openRemoteFileLink(
+        workingDirectory: String,
+        path: String,
+        line: Int?,
+        column: Int?
+    ) {
+        guard !isClosed, let remote else { return }
+        remoteFileOpenTask?.cancel()
+        let service = sessionService
+        let hints = onResolveRemoteNeovimHints?(id, remote.id) ?? []
+        let preferredPIDs = hints.map(\.pid)
+        let remoteName = remote.name
+
+        remoteFileOpenTask = Task { @MainActor [weak self] in
+            guard let self, !self.isClosed else { return }
+            // 1. First try opening directly in a running Neovim instance on the remote Linux host.
+            if let nvimResult = try? await service.openFileInHostNeovim(
+                workingDirectory: workingDirectory,
+                path: path,
+                line: line,
+                column: column,
+                preferredPIDs: preferredPIDs
+            ), nvimResult.opened {
+                guard !Task.isCancelled, !self.isClosed else { return }
+                let matchedPID = nvimResult.matchedPreferredPID ?? nvimResult.pid
+                if let matchedPID,
+                   let targetPane = hints.first(where: { $0.pid == matchedPID })?.paneID
+                {
+                    self.onFocusRemotePane?(targetPane)
+                }
+                return
+            }
+
+            guard !Task.isCancelled, !self.isClosed else { return }
+
+            // 2. Fall back to a read-only preview panel fetched via `workspace.readFile`.
+            self.remoteFilePreviewController?.close()
+            let preview = AgentRemoteFilePreviewController(
+                remoteName: remoteName,
+                path: path,
+                targetLine: line,
+                typography: self.container.typography,
+                previousFirstResponder: self.container.composerView.textView,
+                onClose: { [weak self] in
+                    self?.remoteFilePreviewController = nil
+                }
+            )
+            self.remoteFilePreviewController = preview
+            preview.show(in: self.container.window)
+
+            do {
+                if let content = try await service.readWorkspaceFile(
+                    workingDirectory: workingDirectory,
+                    path: path,
+                    maxBytes: 256 * 1024
+                ) {
+                    guard !Task.isCancelled, !self.isClosed, self.remoteFilePreviewController === preview else { return }
+                    preview.display(file: content)
+                } else {
+                    guard !Task.isCancelled, !self.isClosed, self.remoteFilePreviewController === preview else { return }
+                    preview.displayError("File not found on \(remoteName): \(path)")
+                }
+            } catch {
+                guard !Task.isCancelled, !self.isClosed, self.remoteFilePreviewController === preview else { return }
+                preview.displayError("Failed reading file from \(remoteName): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshGitStatus() {
+        guard !isClosed else { return }
+        let cwd = state.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cwd.isEmpty else {
+            cachedGitStatus = nil
+            container.headerView.updateGitStatus(nil)
+            return
+        }
+        gitStatusRefreshTask?.cancel()
+        let service = sessionService
+        gitStatusRefreshTask = Task { [weak self] in
+            let next = try? await service.gitStatus(workingDirectory: cwd, includeRemotePRLookup: false)
+            guard !Task.isCancelled, let self, !self.isClosed else { return }
+            guard self.state.workingDirectory == cwd else { return }
+            self.cachedGitStatus = next
+            self.container.headerView.updateGitStatus(next)
+        }
+    }
+
+    func openGitCommitPopover(
+        anchorView: NSView,
+        workingDirectoryOverride: String? = nil,
+        turnFilePaths: [String] = []
+    ) {
+        guard !isClosed else { return }
+        if let existing = gitCommitPopover, existing.isShown {
+            existing.close()
+            gitCommitPopover = nil
+            return
+        }
+        modelPickerPopover?.close()
+        permissionPickerPopover?.close()
+        dismissEmbeddedCommandPalette(restoreFocus: false)
+        dismissCompletion()
+
+        let cwd = workingDirectoryOverride ?? state.workingDirectory
+        let initial = cachedGitStatus ?? GitWorkingTreeStatus(isGitRepository: true, repoRoot: cwd)
+        let popoverController = GitCommitPopoverController(
+            sessionService: sessionService,
+            workingDirectory: cwd,
+            initialStatus: initial,
+            threadID: state.threadID,
+            preferredProviderID: state.providerID,
+            isRemote: isRemote,
+            turnFilePaths: turnFilePaths,
+            onStatusUpdated: { [weak self] updated in
+                guard let self, !self.isClosed else { return }
+                self.cachedGitStatus = updated
+                self.container.headerView.updateGitStatus(updated)
+            },
+            onActionCompleted: { [weak self] _ in
+                self?.refreshGitStatus()
+            },
+            onClose: { [weak self] in
+                self?.gitCommitPopover = nil
+                self?.refreshGitStatus()
+            }
+        )
+        gitCommitPopover = popoverController
+        popoverController.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .maxY)
+    }
+
     private func closeAllPopovers() {
         cancelAllModelProbeTasks()
+        gitStatusRefreshTask?.cancel()
+        gitStatusRefreshTask = nil
+        gitCommitPopover?.close()
+        gitCommitPopover = nil
+        remoteFileOpenTask?.cancel()
+        remoteFileOpenTask = nil
+        remoteFilePreviewController?.close()
+        remoteFilePreviewController = nil
         modelPickerPopover?.close()
         permissionPickerPopover?.close()
         diffReviewController?.close(restoreFocus: false)
@@ -1473,6 +1970,24 @@ final class AgentSessionPaneController: PaneControlling {
         }
     }
 
+    private func isPreDeliveryInactiveSessionError(_ error: Error) -> Bool {
+        guard let transportError = error as? AgentTransportError,
+              transportError.kind == .closed
+        else { return false }
+        let message = transportError.message.lowercased()
+        if message.contains("session is not active") || message.contains("no active session") {
+            return true
+        }
+        return !isRemote && message.contains("not running")
+    }
+
+    private func reconnectSession() async {
+        connect(forceReconnect: true)
+        if let activeTask = connectTask {
+            await activeTask.value
+        }
+    }
+
     private func ensureConnected() async {
         if let activeTask = connectTask {
             await activeTask.value
@@ -1489,13 +2004,13 @@ final class AgentSessionPaneController: PaneControlling {
         }
     }
 
-    private func connect() {
+    private func connect(forceReconnect: Bool = false) {
         guard !isClosed else { return }
         connectTask?.cancel()
         let taskID = UUID()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performConnect()
+            await self.performConnect(forceReconnect: forceReconnect)
             if self.connectTaskID == taskID {
                 self.connectTask = nil
             }
@@ -1504,9 +2019,26 @@ final class AgentSessionPaneController: PaneControlling {
         connectTask = task
     }
 
-    private func resolvedLaunchSpec(for providerID: NativeAgentProviderID) -> AgentProviderLaunchSpec? {
-        if let spec = settingsStore.launchSpec(for: providerID) {
-            return spec
+    func resolvedLaunchSpec(for providerID: NativeAgentProviderID) -> AgentProviderLaunchSpec? {
+        let identityEnv: [String: String] = [
+            "SANTTY_PANE_ID": id.uuidString,
+            "SANTTY_THREAD_ID": state.threadID.uuidString,
+        ]
+        if isRemote,
+           let remoteEntry = remoteProviderAvailability?.first(where: { $0.providerID == providerID })
+        {
+            return AgentProviderLaunchSpec(
+                providerID: remoteEntry.providerID,
+                displayName: remoteEntry.displayName,
+                protocolKind: remoteEntry.protocolKind,
+                executableName: remoteEntry.executableName,
+                defaultArguments: remoteEntry.defaultArguments,
+                executableOverridePath: remoteEntry.isManagedAdapter ? remoteEntry.resolvedExecutablePath : nil,
+                extraEnvironment: identityEnv
+            )
+        }
+        if let spec = settingsStore.launchSpec(for: providerID, isRemote: isRemote) {
+            return spec.mergingExtraEnvironment(identityEnv)
         }
         if customAdapterFactory != nil {
             return AgentProviderLaunchSpec(
@@ -1514,21 +2046,24 @@ final class AgentSessionPaneController: PaneControlling {
                 displayName: settingsStore.descriptor(for: providerID)?.displayName ?? providerID.rawValue,
                 protocolKind: .acp,
                 executableName: providerID.rawValue,
-                defaultArguments: []
+                defaultArguments: [],
+                extraEnvironment: identityEnv
             )
         }
         return nil
     }
 
-    private func performConnect() async {
+    private func performConnect(forceReconnect: Bool = false) async {
         guard !isClosed, !Task.isCancelled else { return }
         if needsInitialThreadLoad {
             needsInitialThreadLoad = false
             let persisted: PersistedAgentThread?
             if let remote = try? await sessionService.loadThread(id: state.threadID) {
                 persisted = remote
-            } else {
+            } else if !isRemote {
                 persisted = await threadStore.loadThread(id: state.threadID)
+            } else {
+                persisted = nil
             }
             if let persisted {
                 state.restore(from: persisted)
@@ -1544,12 +2079,53 @@ final class AgentSessionPaneController: PaneControlling {
             pendingReasoningEffort = pendingReasoningEffort ?? remembered.reasoningEffort
         }
         guard !isClosed, !Task.isCancelled else { return }
-        if subscription != nil, subscribedThreadID == state.threadID, case .ready = state.connectionState {
+        if !forceReconnect, subscription != nil, subscribedThreadID == state.threadID, case .ready = state.connectionState {
             return
         }
 
         await unsubscribeFromService()
         guard !isClosed, !Task.isCancelled else { return }
+
+        if let remote {
+            // Probe which coding agents are installed on the remote Linux host so we can
+            // automatically fall back from a missing Mac-default agent (e.g. `agy`) to an
+            // installed remote agent (e.g. `codex`/`pi`), or surface a clear install guide.
+            if let availability = try? await sessionService.listAvailableProviders(), !availability.isEmpty {
+                guard !isClosed, !Task.isCancelled else { return }
+                remoteProviderAvailability = availability
+                SanttyAgentServiceRegistry.shared.recordRemoteProviders(availability, for: remote.id)
+                let currentInstalled = availability.first(where: { $0.providerID == state.providerID })?.installed ?? true
+                if !currentInstalled {
+                    if state.turns.isEmpty, pendingResumeSessionID == nil {
+                        if let firstInstalled = availability.first(where: \.installed) {
+                            state.prepareProviderSwitch(to: firstInstalled.providerID)
+                            pendingModelID = nil
+                            pendingReasoningEffort = nil
+                            syncViews(immediate: true)
+                            onTitleChange?(id)
+                            onStatePersistChange?(id)
+                        } else {
+                            let names = availability.map(\.executableName).joined(separator: ", ")
+                            state.apply(.error(
+                                message: "No supported coding agents found on \(remote.name). Install one on \(remote.name) (e.g. \(names)) and click Retry.",
+                                recoverable: false
+                            ))
+                            return
+                        }
+                    } else if let missingEntry = availability.first(where: { $0.providerID == state.providerID }) {
+                        let installedNames = availability.filter(\.installed).map(\.displayName).joined(separator: ", ")
+                        let hint = installedNames.isEmpty
+                            ? "Install '\(missingEntry.executableName)' on \(remote.name) and click Retry."
+                            : "Press ⌘/ to switch to an installed agent on \(remote.name) (\(installedNames)), or install '\(missingEntry.executableName)'."
+                        state.apply(.error(
+                            message: "\(missingEntry.displayName) is not installed on \(remote.name). \(hint)",
+                            recoverable: false
+                        ))
+                        return
+                    }
+                }
+            }
+        }
 
         guard let launchSpec = resolvedLaunchSpec(for: state.providerID) else {
             let name = settingsStore.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
@@ -1642,8 +2218,18 @@ final class AgentSessionPaneController: PaneControlling {
             onStatePersistChange?(id)
         } catch {
             if !Task.isCancelled, !isClosed {
-                state.apply(.error(message: error.localizedDescription, recoverable: false))
-                modelPickerPopover?.updateModels([], for: state.providerID, errorMessage: error.localizedDescription)
+                let message: String
+                if let remote,
+                   let transportError = error as? AgentTransportError,
+                   transportError.kind == .notInstalled
+                {
+                    let name = settingsStore.descriptor(for: state.providerID)?.displayName ?? state.providerID.rawValue
+                    message = "\(name) is not installed on \(remote.name). Install it on \(remote.name) or press ⌘/ to switch to an installed agent."
+                } else {
+                    message = error.localizedDescription
+                }
+                state.apply(.error(message: message, recoverable: false))
+                modelPickerPopover?.updateModels([], for: state.providerID, errorMessage: message)
             }
             await unsubscribeFromService()
         }
@@ -1660,6 +2246,9 @@ final class AgentSessionPaneController: PaneControlling {
         if let optimistic = pendingOptimisticTurn,
            !effective.turns.contains(where: { $0.id == optimistic.id }) {
             effective.turns.append(optimistic)
+        }
+        if isRemote {
+            effective = remappingRemoteImagesToLocalCache(in: effective)
         }
         state.applyRuntimeSnapshot(effective)
         if let sid = snapshot.sessionID {
@@ -1684,7 +2273,18 @@ final class AgentSessionPaneController: PaneControlling {
         currentEpoch = env.epoch
         lastSeenSeq = env.seq
         let oldSessionID = state.sessionID
-        state.apply(env.event)
+        var eventToApply = env.event
+        if isRemote, case let .userTurnSubmitted(turnID, text, imagePaths, providerID, modelID) = eventToApply, !imagePaths.isEmpty {
+            let mapped = imagePaths.map { mapOrFetchRemoteImagePath($0) }
+            eventToApply = .userTurnSubmitted(
+                turnID: turnID,
+                text: text,
+                imagePaths: mapped,
+                providerID: providerID,
+                modelID: modelID
+            )
+        }
+        state.apply(eventToApply)
         if case let .sessionReady(_, _, _, _, models, _, _) = env.event, !models.isEmpty {
             settingsStore.cacheModels(models, for: state.providerID)
             modelPickerPopover?.updateModels(models, for: state.providerID)
@@ -1693,6 +2293,115 @@ final class AgentSessionPaneController: PaneControlling {
             pendingResumeSessionID = state.sessionID
             onStatePersistChange?(id)
         }
+    }
+
+    // MARK: - Remote Attachment Upload & Local Thumbnail Cache
+
+    private func uploadRemoteImageAttachments(
+        localImagePaths: [String],
+        attachments: [AgentPromptAttachment],
+        wireText: String
+    ) async throws -> (remoteImagePaths: [String], remoteAttachments: [AgentPromptAttachment], remoteWireText: String) {
+        var uploadedByLocalPath: [String: AgentUploadedAttachment] = [:]
+        for localPath in localImagePaths {
+            let localURL = URL(fileURLWithPath: localPath).standardizedFileURL
+            guard let data = try? Data(contentsOf: localURL, options: .mappedIfSafe),
+                  !data.isEmpty,
+                  data.count <= AgentImageAttachmentStore.maxArchiveBytes
+            else { continue }
+            if let uploaded = try await sessionService.uploadImageAttachment(
+                data: data,
+                filename: localURL.lastPathComponent
+            ) {
+                uploadedByLocalPath[localPath] = uploaded
+                cacheRemoteAttachmentLocally(data: data, attachmentID: uploaded.attachmentID, remotePath: uploaded.path)
+            }
+        }
+
+        let remoteImagePaths = localImagePaths.map { uploadedByLocalPath[$0]?.path ?? $0 }
+        let remoteAttachments = attachments.map { att -> AgentPromptAttachment in
+            guard att.isImage, let uploaded = uploadedByLocalPath[att.url.standardizedFileURL.path] else {
+                return att
+            }
+            return AgentPromptAttachment(
+                id: att.id,
+                url: URL(fileURLWithPath: uploaded.path, isDirectory: false),
+                displayName: att.displayName,
+                isImage: true,
+                mimeType: att.mimeType
+            )
+        }
+        var updatedWireText = wireText
+        for (localPath, uploaded) in uploadedByLocalPath {
+            updatedWireText = updatedWireText.replacingOccurrences(of: localPath, with: uploaded.path)
+        }
+        return (remoteImagePaths, remoteAttachments, updatedWireText)
+    }
+
+    private func cacheRemoteAttachmentLocally(data: Data, attachmentID: String, remotePath: String) {
+        guard let coreID = remote?.id else { return }
+        let cacheDir = SanttyAgentServiceRegistry.remoteAttachmentCacheDirectory(for: coreID)
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let fileURL = cacheDir.appendingPathComponent(attachmentID)
+            if !fm.fileExists(atPath: fileURL.path) {
+                try data.write(to: fileURL, options: .atomic)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            }
+            fetchedRemoteAttachmentPaths[remotePath] = fileURL.path
+        } catch {}
+    }
+
+    private func remappingRemoteImagesToLocalCache(in snapshot: AgentThreadCoreState) -> AgentThreadCoreState {
+        guard isRemote else { return snapshot }
+        var copy = snapshot
+        for idx in copy.turns.indices where !copy.turns[idx].userImages.isEmpty {
+            copy.turns[idx].userImages = copy.turns[idx].userImages.map { mapOrFetchRemoteImagePath($0) }
+        }
+        return copy
+    }
+
+    private func mapOrFetchRemoteImagePath(_ path: String) -> String {
+        if let cached = fetchedRemoteAttachmentPaths[path], FileManager.default.fileExists(atPath: cached) {
+            return cached
+        }
+        if FileManager.default.fileExists(atPath: path) {
+            return path
+        }
+        guard let coreID = remote?.id else { return path }
+        let fileName = (path as NSString).lastPathComponent
+        if !fileName.isEmpty {
+            let localCacheURL = SanttyAgentServiceRegistry.remoteAttachmentCacheDirectory(for: coreID)
+                .appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: localCacheURL.path) {
+                fetchedRemoteAttachmentPaths[path] = localCacheURL.path
+                return localCacheURL.path
+            }
+        }
+        if pendingRemoteAttachmentFetches.insert(path).inserted {
+            let service = sessionService
+            Task { @MainActor [weak self] in
+                guard let self, !self.isClosed else { return }
+                defer { self.pendingRemoteAttachmentFetches.remove(path) }
+                guard let fetched = try? await service.fetchImageAttachment(pathOrID: path) else { return }
+                self.cacheRemoteAttachmentLocally(data: fetched.data, attachmentID: fetched.attachmentID, remotePath: path)
+                if let cachedPath = self.fetchedRemoteAttachmentPaths[path] {
+                    var updated = self.state.core
+                    var mutated = false
+                    for idx in updated.turns.indices {
+                        if updated.turns[idx].userImages.contains(path) {
+                            updated.turns[idx].userImages = updated.turns[idx].userImages.map { $0 == path ? cachedPath : $0 }
+                            mutated = true
+                        }
+                    }
+                    if mutated {
+                        self.state.applyRuntimeSnapshot(updated)
+                    }
+                }
+            }
+        }
+        return path
     }
 
     private func unsubscribeFromService() async {
@@ -1750,7 +2459,18 @@ final class AgentSessionPaneController: PaneControlling {
             self?.connect()
         }
         container.timelineView.onOpenFileLink = { [weak self] link in
-            guard let self, let resolved = link.resolvedFileLink(relativeTo: self.state.workingDirectory) else { return }
+            guard let self else { return }
+            if self.isRemote {
+                let location = WorkspaceFileLink.parseLocation(fromDestination: link.destination, fragment: link.fragment)
+                self.openRemoteFileLink(
+                    workingDirectory: self.state.workingDirectory,
+                    path: link.filePath,
+                    line: location.line,
+                    column: location.column
+                )
+                return
+            }
+            guard let resolved = link.resolvedFileLink(relativeTo: self.state.workingDirectory) else { return }
             if let onOpenFileLink = self.onOpenFileLink {
                 onOpenFileLink(self.id, resolved)
             } else {
@@ -1789,6 +2509,9 @@ final class AgentSessionPaneController: PaneControlling {
         }
         container.headerView.onReturnFocusToComposer = { [weak self] in
             self?.focusComposerInput()
+        }
+        container.headerView.onGitActionTapped = { [weak self] anchorView in
+            self?.openGitCommitPopover(anchorView: anchorView)
         }
 
         container.composerView.onFocusRequest = { [weak self] in
@@ -1913,6 +2636,7 @@ final class AgentSessionPaneController: PaneControlling {
             switch transition {
             case .turnCompleted, .turnFailed:
                 self.onStatePersistChange?(self.id)
+                self.refreshGitStatus()
             case .waitingApproval, .waitingQuestion:
                 break
             }
@@ -2022,14 +2746,20 @@ final class AgentSessionPaneController: PaneControlling {
         container.questionPanelView.update(pendingQuestions: state.pendingQuestions)
         container.composerView.update(state: state)
         container.timelineView.update(state: state, immediate: immediate)
-        container.needsLayout = true
+        if immediate {
+            container.needsLayout = true
+        } else {
+            container.setNeedsLayoutIfChromeChanged()
+        }
         publishAgentStatusIfNeeded()
     }
 
     private func publishAgentStatusIfNeeded() {
         guard !isClosed else { return }
         let update = agentStatusUpdate
-        guard update != lastPublishedAgentStatus else { return }
+        if let last = lastPublishedAgentStatus, update.hasSameDisplayState(as: last) {
+            return
+        }
         lastPublishedAgentStatus = update
         onAgentStatusChange?(id, update)
     }

@@ -10,18 +10,24 @@ final class AgentSessionHeaderView: NSView {
     private let bottomDividerView = NSView()
     private let folderIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
+    private let gitActionButton = NSButton(title: "", target: nil, action: nil)
 
     private var isFloatingPane = false
     private(set) var typography: AgentPaneTypography = .default
     private(set) var isShowingConversationTitle = false
+    private(set) var gitStatus: GitWorkingTreeStatus?
     private weak var lastState: AgentThreadState?
 
     var displayedLeadingText: String { titleLabel.stringValue }
     var isFolderIconVisible: Bool { !folderIconView.isHidden }
+    var isGitActionButtonVisible: Bool { !gitActionButton.isHidden }
+    var displayedGitButtonTitle: String { gitActionButton.title }
+    var gitActionAnchorView: NSView { gitActionButton }
     var preferredHeight: CGFloat { ceil(34 * typography.chromeScale) }
 
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
+    var onGitActionTapped: ((NSView) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -58,6 +64,59 @@ final class AgentSessionHeaderView: NSView {
         titleLabel.lineBreakMode = .byTruncatingHead
         titleLabel.maximumNumberOfLines = 1
         addSubview(titleLabel)
+
+        gitActionButton.isBordered = false
+        gitActionButton.refusesFirstResponder = true
+        gitActionButton.wantsLayer = true
+        gitActionButton.layer?.cornerRadius = 6
+        gitActionButton.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Git actions")?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        gitActionButton.imagePosition = .imageLeading
+        gitActionButton.imageHugsTitle = true
+        gitActionButton.contentTintColor = ListPaneStyle.primaryTextColor
+        gitActionButton.target = self
+        gitActionButton.action = #selector(gitActionButtonClicked)
+        gitActionButton.isHidden = true
+        addSubview(gitActionButton)
+    }
+
+    @objc private func gitActionButtonClicked() {
+        onFocusRequest?()
+        onGitActionTapped?(gitActionButton)
+    }
+
+    func updateGitStatus(_ status: GitWorkingTreeStatus?) {
+        gitStatus = status
+        guard let status, status.isGitRepository else {
+            gitActionButton.isHidden = true
+            needsLayout = true
+            return
+        }
+
+        let branchText = status.branch ?? (status.isDetachedHead ? "detached" : "git")
+        let truncatedBranch = branchText.count > 22 ? String(branchText.prefix(21)) + "…" : branchText
+        var suffixParts: [String] = []
+        if !status.files.isEmpty {
+            suffixParts.append("· \(status.files.count)")
+        }
+        if status.aheadCount > 0 {
+            suffixParts.append("↑\(status.aheadCount)")
+        }
+        let title = suffixParts.isEmpty ? truncatedBranch : "\(truncatedBranch) \(suffixParts.joined(separator: " "))"
+        let font = typography.bodyFont(ofSize: max(10.5, typography.composerCwdFontSize - 0.5), weight: .medium)
+        let color = status.hasMergeConflicts ? NSColor.systemOrange : ListPaneStyle.primaryTextColor
+        gitActionButton.title = title
+        gitActionButton.attributedTitle = NSAttributedString(
+            string: " \(title)",
+            attributes: [.font: font, .foregroundColor: color]
+        )
+        gitActionButton.contentTintColor = color
+        gitActionButton.toolTip = status.hasMergeConflicts
+            ? "Git (\(branchText)) — Unresolved merge conflicts"
+            : "Git Commit, Push & PR (\(branchText))"
+        gitActionButton.isHidden = false
+        updateAppearance()
+        needsLayout = true
     }
 
     func applyTypography(_ typography: AgentPaneTypography) {
@@ -108,6 +167,10 @@ final class AgentSessionHeaderView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             tintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
             bottomDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            let hasDirty = (gitStatus?.files.isEmpty == false)
+            gitActionButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(hasDirty ? 0.11 : 0.06).cgColor
+            gitActionButton.layer?.borderWidth = 0.5
+            gitActionButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
         }
     }
 
@@ -139,7 +202,25 @@ final class AgentSessionHeaderView: NSView {
             leadingX = folderIconView.frame.maxX + 6
         }
 
-        let titleMaxW = max(0, bounds.width - leadingX - 14)
+        let trailingRightPad: CGFloat = 12
+        var trailingLimitX = bounds.width - trailingRightPad
+        if !gitActionButton.isHidden {
+            let btnH = min(max(20, ceil(22 * typography.chromeScale)), max(20, h - 8))
+            let textW = ceil(gitActionButton.attributedTitle.size().width)
+            let btnW = min(210, max(54, textW + 28))
+            let btnX = max(leadingX + 12, bounds.width - trailingRightPad - btnW)
+            gitActionButton.frame = NSRect(
+                x: btnX,
+                y: floor((h - btnH) / 2),
+                width: min(btnW, max(0, bounds.width - trailingRightPad - btnX)),
+                height: btnH
+            )
+            trailingLimitX = gitActionButton.frame.minX - 10
+        } else {
+            gitActionButton.frame = .zero
+        }
+
+        let titleMaxW = max(0, trailingLimitX - leadingX)
         let titleH = max(16, ceil(titleLabel.attributedStringValue.size().height) + 2)
         titleLabel.isHidden = titleMaxW < 12
         titleLabel.frame = NSRect(

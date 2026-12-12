@@ -11,18 +11,24 @@ public final class InProcessAgentSessionService: AgentSessionService, Sendable {
 
     public convenience init(
         threadStore: AgentThreadStore = .shared,
-        adapterFactory: @escaping AgentRuntimeSession.AdapterFactory = { $0.makeLocalAdapter() }
+        adapterFactory: @escaping AgentRuntimeSession.AdapterFactory = { $0.makeLocalAdapter() },
+        providerAvailabilityProbe: (@Sendable () async -> [AgentProviderAvailability])? = nil
     ) {
         self.init(manager: AgentRuntimeManager(
             threadStore: threadStore,
             isInProcess: true,
             socketPath: nil,
-            adapterFactory: adapterFactory
+            adapterFactory: adapterFactory,
+            providerAvailabilityProbe: providerAvailabilityProbe
         ))
     }
 
     public func daemonInfo() async throws -> AgentDaemonInfo {
         await manager.daemonInfo()
+    }
+
+    public func listAvailableProviders() async throws -> [AgentProviderAvailability] {
+        await manager.listAvailableProviders()
     }
 
     public func listThreads(
@@ -55,6 +61,38 @@ public final class InProcessAgentSessionService: AgentSessionService, Sendable {
 
     public func archiveImage(at url: URL) async throws -> URL? {
         await manager.archiveImage(at: url)
+    }
+
+    public func uploadImageAttachment(data: Data, filename: String) async throws -> AgentUploadedAttachment? {
+        await manager.uploadImageAttachment(data: data, filename: filename)
+    }
+
+    public func fetchImageAttachment(pathOrID: String) async throws -> AgentFetchedAttachment? {
+        await manager.fetchImageAttachment(pathOrID: pathOrID)
+    }
+
+    public func listWorkspaceFiles(workingDirectory: String, query: String, limit: Int) async throws -> [String] {
+        await manager.listWorkspaceFiles(workingDirectory: workingDirectory, query: query, limit: limit)
+    }
+
+    public func readWorkspaceFile(workingDirectory: String, path: String, maxBytes: Int) async throws -> AgentWorkspaceFileContent? {
+        await manager.readWorkspaceFile(workingDirectory: workingDirectory, path: path, maxBytes: maxBytes)
+    }
+
+    public func openFileInHostNeovim(
+        workingDirectory: String,
+        path: String,
+        line: Int?,
+        column: Int?,
+        preferredPIDs: [Int32]
+    ) async throws -> AgentNeovimOpenResult {
+        await manager.openFileInHostNeovim(
+            workingDirectory: workingDirectory,
+            path: path,
+            line: line,
+            column: column,
+            preferredPIDs: preferredPIDs
+        )
     }
 
     public func listRuntimeSessions() async throws -> [AgentRuntimeSessionSummary] {
@@ -115,5 +153,32 @@ public final class InProcessAgentSessionService: AgentSessionService, Sendable {
 
     public func stopSession(threadID: UUID) async throws {
         await manager.stopSession(threadID: threadID)
+    }
+
+    public func gitStatus(
+        workingDirectory: String,
+        includeRemotePRLookup: Bool
+    ) async throws -> GitWorkingTreeStatus {
+        try await manager.gitWorkflowManager.status(
+            workingDirectory: workingDirectory,
+            includeRemotePRLookup: includeRemotePRLookup
+        )
+    }
+
+    public func gitGenerateCommitMessage(
+        _ request: GitGenerateCommitRequest
+    ) async throws -> GitCommitSuggestion {
+        try await manager.gitWorkflowManager.generateCommitSuggestion(request)
+    }
+
+    public func gitRunStackedAction(
+        _ request: GitRunStackedActionRequest,
+        onProgress: (@Sendable (GitActionProgressEvent) -> Void)?
+    ) async throws -> GitStackedActionResult {
+        try await manager.gitWorkflowManager.runStackedAction(request, onProgress: onProgress)
+    }
+
+    public func gitCancelAction(actionID: String) async throws {
+        await manager.gitWorkflowManager.cancelAction(actionID: actionID)
     }
 }

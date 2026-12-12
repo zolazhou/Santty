@@ -281,10 +281,112 @@ public struct AgentRuntimeSessionSummary: Codable, Sendable, Equatable, Identifi
     }
 }
 
+public struct AgentUploadedAttachment: Codable, Sendable, Equatable {
+    public let attachmentID: String
+    public let path: String
+
+    public init(attachmentID: String, path: String) {
+        self.attachmentID = attachmentID
+        self.path = path
+    }
+}
+
+public struct AgentFetchedAttachment: Codable, Sendable, Equatable {
+    public let attachmentID: String
+    public let mimeType: String
+    public let data: Data
+
+    public init(attachmentID: String, mimeType: String, data: Data) {
+        self.attachmentID = attachmentID
+        self.mimeType = mimeType
+        self.data = data
+    }
+}
+
+public struct AgentProviderAvailability: Codable, Sendable, Equatable, Identifiable {
+    public var id: NativeAgentProviderID { providerID }
+    public let providerID: NativeAgentProviderID
+    public let displayName: String
+    public let protocolKind: NativeAgentProtocolKind
+    public let executableName: String
+    public let defaultArguments: [String]
+    public let installed: Bool
+    public let resolvedExecutablePath: String?
+    public let isManagedAdapter: Bool
+
+    public init(
+        providerID: NativeAgentProviderID,
+        displayName: String,
+        protocolKind: NativeAgentProtocolKind,
+        executableName: String,
+        defaultArguments: [String] = [],
+        installed: Bool,
+        resolvedExecutablePath: String? = nil,
+        isManagedAdapter: Bool = false
+    ) {
+        self.providerID = providerID
+        self.displayName = displayName
+        self.protocolKind = protocolKind
+        self.executableName = executableName
+        self.defaultArguments = defaultArguments
+        self.installed = installed
+        self.resolvedExecutablePath = resolvedExecutablePath
+        self.isManagedAdapter = isManagedAdapter
+    }
+}
+
+public struct AgentWorkspaceFileContent: Codable, Sendable, Equatable {
+    public let resolvedPath: String
+    public let content: String
+    public let truncated: Bool
+    public let byteCount: Int
+    public let isBinary: Bool
+
+    public init(
+        resolvedPath: String,
+        content: String,
+        truncated: Bool,
+        byteCount: Int,
+        isBinary: Bool = false
+    ) {
+        self.resolvedPath = resolvedPath
+        self.content = content
+        self.truncated = truncated
+        self.byteCount = byteCount
+        self.isBinary = isBinary
+    }
+}
+
+public struct AgentNeovimOpenResult: Codable, Sendable, Equatable {
+    public let opened: Bool
+    public let resolvedPath: String
+    public let socketPath: String?
+    public let pid: Int32?
+    public let matchedPreferredPID: Int32?
+    public let workingDirectory: String?
+
+    public init(
+        opened: Bool,
+        resolvedPath: String,
+        socketPath: String? = nil,
+        pid: Int32? = nil,
+        matchedPreferredPID: Int32? = nil,
+        workingDirectory: String? = nil
+    ) {
+        self.opened = opened
+        self.resolvedPath = resolvedPath
+        self.socketPath = socketPath
+        self.pid = pid
+        self.matchedPreferredPID = matchedPreferredPID
+        self.workingDirectory = workingDirectory
+    }
+}
+
 /// Abstract service boundary between UI panes (`AgentSessionPaneController`) and the
 /// session host (either `SanttyDaemonClient` talking to `santtyd`, or `InProcessAgentSessionService`).
 public protocol AgentSessionService: AnyObject, Sendable {
     func daemonInfo() async throws -> AgentDaemonInfo
+    func listAvailableProviders() async throws -> [AgentProviderAvailability]
 
     func listThreads(
         workingDirectory: String?,
@@ -296,6 +398,17 @@ public protocol AgentSessionService: AnyObject, Sendable {
     func deleteThread(id: UUID) async throws
     func togglePinThread(id: UUID) async throws
     func archiveImage(at url: URL) async throws -> URL?
+    func uploadImageAttachment(data: Data, filename: String) async throws -> AgentUploadedAttachment?
+    func fetchImageAttachment(pathOrID: String) async throws -> AgentFetchedAttachment?
+    func listWorkspaceFiles(workingDirectory: String, query: String, limit: Int) async throws -> [String]
+    func readWorkspaceFile(workingDirectory: String, path: String, maxBytes: Int) async throws -> AgentWorkspaceFileContent?
+    func openFileInHostNeovim(
+        workingDirectory: String,
+        path: String,
+        line: Int?,
+        column: Int?,
+        preferredPIDs: [Int32]
+    ) async throws -> AgentNeovimOpenResult
 
     func listRuntimeSessions() async throws -> [AgentRuntimeSessionSummary]
     func subscribeRuntimeSessions() async -> AsyncStream<[AgentRuntimeSessionSummary]>
@@ -330,4 +443,31 @@ public protocol AgentSessionService: AnyObject, Sendable {
     ) async throws
     func switchProvider(_ request: AgentSessionSwitchProviderRequest) async throws -> AgentSessionEnsureResponse
     func stopSession(threadID: UUID) async throws
+
+    // MARK: - Git Workflow
+
+    func gitStatus(
+        workingDirectory: String,
+        includeRemotePRLookup: Bool
+    ) async throws -> GitWorkingTreeStatus
+    func gitGenerateCommitMessage(
+        _ request: GitGenerateCommitRequest
+    ) async throws -> GitCommitSuggestion
+    func gitRunStackedAction(
+        _ request: GitRunStackedActionRequest,
+        onProgress: (@Sendable (GitActionProgressEvent) -> Void)?
+    ) async throws -> GitStackedActionResult
+    func gitCancelAction(actionID: String) async throws
+}
+
+public extension AgentSessionService {
+    func gitStatus(workingDirectory: String) async throws -> GitWorkingTreeStatus {
+        try await gitStatus(workingDirectory: workingDirectory, includeRemotePRLookup: false)
+    }
+
+    func gitRunStackedAction(
+        _ request: GitRunStackedActionRequest
+    ) async throws -> GitStackedActionResult {
+        try await gitRunStackedAction(request, onProgress: nil)
+    }
 }

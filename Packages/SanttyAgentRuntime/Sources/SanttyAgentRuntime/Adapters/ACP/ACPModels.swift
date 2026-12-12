@@ -577,9 +577,40 @@ public enum ACPProtocol {
             }
             return .commandsUpdated(commands)
 
+        case "usage_update":
+            guard let usage = parseUsageUpdate(update) else { return nil }
+            return .contextUsageUpdated(usage)
+
         default:
             return nil
         }
+    }
+
+    public static func parseUsageUpdate(_ update: AgentJSONValue) -> AgentContextUsage? {
+        let used = update["used"]?.intValue
+            ?? update["usedTokens"]?.intValue
+            ?? update["used_tokens"]?.intValue
+        let size = update["size"]?.intValue
+            ?? update["contextWindow"]?.intValue
+            ?? update["context_window"]?.intValue
+            ?? update["limit"]?.intValue
+        guard used != nil || size != nil else { return nil }
+        let costUSD: Double? = {
+            if let costObj = update["cost"], costObj.objectValue != nil {
+                let currency = costObj["currency"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if currency == nil || currency?.uppercased() == "USD" {
+                    return costObj["amount"]?.doubleValue
+                }
+                return nil
+            }
+            return update["costUsd"]?.doubleValue ?? update["cost_usd"]?.doubleValue
+        }()
+        let usage = AgentContextUsage(
+            usedTokens: used ?? 0,
+            contextWindow: size ?? 0,
+            costUSD: costUSD
+        )
+        return usage.hasMeaningfulData ? usage : nil
     }
 
     public static func classifySlashCommandKind(

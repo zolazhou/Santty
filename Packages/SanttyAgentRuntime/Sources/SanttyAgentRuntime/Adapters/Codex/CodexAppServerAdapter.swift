@@ -439,6 +439,9 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
                     costUSD: nil
                 )
             }
+            if let contextUsage = CodexAppServerProtocol.parseContextUsage(params) {
+                continuation.yield(.contextUsageUpdated(contextUsage))
+            }
 
         case "turn/completed":
             let turnObj = params?["turn"]

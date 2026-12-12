@@ -433,6 +433,40 @@ public struct AgentTokenUsage: Codable, Sendable, Equatable {
     }
 }
 
+/// Active context window occupancy reported by an agent backend (ACP `usage_update`,
+/// Codex `thread/tokenUsage/updated`, or Pi `get_session_stats`).
+public struct AgentContextUsage: Codable, Sendable, Equatable {
+    public let usedTokens: Int
+    public let contextWindow: Int
+    public let costUSD: Double?
+
+    public init(
+        usedTokens: Int,
+        contextWindow: Int,
+        costUSD: Double? = nil
+    ) {
+        self.usedTokens = max(0, usedTokens)
+        self.contextWindow = max(0, contextWindow)
+        self.costUSD = costUSD
+    }
+
+    /// Context occupancy fraction clamped to `0.0...1.0`, or `nil` when `contextWindow` is unknown (`0`).
+    public var fraction: Double? {
+        guard contextWindow > 0 else { return nil }
+        return min(1.0, max(0.0, Double(usedTokens) / Double(contextWindow)))
+    }
+
+    /// Rounded occupancy percentage (`0...100`), or `nil` when `contextWindow` is unknown (`0`).
+    public var percent: Int? {
+        guard let fraction else { return nil }
+        return Int((fraction * 100).rounded())
+    }
+
+    public var hasMeaningfulData: Bool {
+        contextWindow > 0 || usedTokens > 0
+    }
+}
+
 /// Unified event stream emitted by every provider adapter (ACP, Codex app-server, Pi RPC)
 /// and synchronized across multi-client daemon subscribers.
 public enum AgentSessionEvent: Codable, Sendable, Equatable {
@@ -448,6 +482,7 @@ public enum AgentSessionEvent: Codable, Sendable, Equatable {
     case commandsUpdated([AgentSlashCommand])
     case modelChanged(modelID: String, reasoningEffort: String?)
     case permissionModeChanged(NativeAgentPermissionMode)
+    case contextUsageUpdated(AgentContextUsage)
     case providerSwitched(
         fromProvider: NativeAgentProviderID,
         toProvider: NativeAgentProviderID,

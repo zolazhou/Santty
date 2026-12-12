@@ -52,6 +52,12 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         case let .daemonThread(threadID):
             content.userInfo = ["daemonThreadID": threadID.uuidString]
             return UNNotificationRequest(identifier: "daemon.agent." + message.id, content: content, trigger: nil)
+        case let .remoteDaemonThread(coreID, threadID):
+            content.userInfo = [
+                "daemonThreadID": threadID.uuidString,
+                "remoteDaemonCoreID": coreID,
+            ]
+            return UNNotificationRequest(identifier: "daemon.agent." + message.id, content: content, trigger: nil)
         }
     }
 
@@ -78,6 +84,9 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             return .nativePane(paneID)
         }
         if let threadID = daemonThreadID(from: userInfo) {
+            if let coreID = userInfo["remoteDaemonCoreID"] as? String, !coreID.isEmpty {
+                return .remoteDaemonThread(coreID: coreID, threadID: threadID)
+            }
             return .daemonThread(threadID)
         }
         return nil
@@ -104,6 +113,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             let encoded = info["herdrTarget"] as? String
             let nativePaneIDString = info["nativeAgentPaneID"] as? String
             let daemonThreadIDString = info["daemonThreadID"] as? String
+            let remoteDaemonCoreID = info["remoteDaemonCoreID"] as? String
             Task { @MainActor [weak self] in
                 if let encoded, let binding = Self.target(from: ["herdrTarget": encoded]) {
                     if let messageID { self?.onReadMessage?(messageID) }
@@ -113,7 +123,11 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
                     self?.onActivate?(.nativePane(paneID))
                 } else if let daemonThreadIDString, let threadID = UUID(uuidString: daemonThreadIDString) {
                     if let messageID { self?.onReadMessage?(messageID) }
-                    self?.onActivate?(.daemonThread(threadID))
+                    if let remoteDaemonCoreID, !remoteDaemonCoreID.isEmpty {
+                        self?.onActivate?(.remoteDaemonThread(coreID: remoteDaemonCoreID, threadID: threadID))
+                    } else {
+                        self?.onActivate?(.daemonThread(threadID))
+                    }
                 }
             }
         }

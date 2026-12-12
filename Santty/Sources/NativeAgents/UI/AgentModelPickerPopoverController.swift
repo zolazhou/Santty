@@ -21,6 +21,7 @@ final class AgentModelPickerPopoverController: NSObject {
         activeReasoningEffort: String?,
         modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]],
         rememberedSelectionByProvider: [NativeAgentProviderID: NativeAgentModelSelection] = [:],
+        unavailableReasonByProvider: [NativeAgentProviderID: String] = [:],
         isBusy: Bool = false,
         previousFirstResponder: NSResponder?,
         onRequestProbeProvider: ((NativeAgentProviderID) -> Void)? = nil,
@@ -34,6 +35,7 @@ final class AgentModelPickerPopoverController: NSObject {
             activeReasoningEffort: activeReasoningEffort,
             modelsByProvider: modelsByProvider,
             rememberedSelectionByProvider: rememberedSelectionByProvider,
+            unavailableReasonByProvider: unavailableReasonByProvider,
             isBusy: isBusy
         )
         super.init()
@@ -82,6 +84,10 @@ final class AgentModelPickerPopoverController: NSObject {
         pickerView.updateModels(models, for: providerID, errorMessage: errorMessage)
     }
 
+    func updateUnavailableReasons(_ reasons: [NativeAgentProviderID: String]) {
+        pickerView.updateUnavailableReasons(reasons)
+    }
+
     func close() {
         panelController?.close(restoreFocus: true)
     }
@@ -113,6 +119,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
 
     private(set) var selectedProviderID: NativeAgentProviderID
     private var modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]]
+    private var unavailableReasonByProvider: [NativeAgentProviderID: String]
     private var loadingProviders: Set<NativeAgentProviderID> = []
     private var errorByProvider: [NativeAgentProviderID: String] = [:]
     private var probedProviders: Set<NativeAgentProviderID> = []
@@ -174,6 +181,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         activeReasoningEffort: String?,
         modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]],
         rememberedSelectionByProvider: [NativeAgentProviderID: NativeAgentModelSelection] = [:],
+        unavailableReasonByProvider: [NativeAgentProviderID: String] = [:],
         isBusy: Bool = false
     ) {
         var resolvedProviders = providers
@@ -197,6 +205,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         self.activeReasoningEffort = activeReasoningEffort
         self.modelsByProvider = modelsByProvider
         self.rememberedSelectionByProvider = rememberedSelectionByProvider
+        self.unavailableReasonByProvider = unavailableReasonByProvider
         self.isBusy = isBusy
         self.selectedProviderID = activeProviderID
 
@@ -258,15 +267,20 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
 
         for provider in providers {
             let button = AgentProviderRailButton(descriptor: provider)
-            let disabled = isBusy && provider.id != activeProviderID
-            button.isDisabled = disabled
+            let busyDisabled = isBusy && provider.id != activeProviderID
+            let unavailableReason = unavailableReasonByProvider[provider.id]
+            button.isDisabled = busyDisabled || unavailableReason != nil
             button.isSelectedProvider = (provider.id == selectedProviderID)
-            button.toolTip = disabled
-                ? "\(provider.displayName) — Wait for current turn to finish to switch agent"
-                : provider.displayName
+            if busyDisabled {
+                button.toolTip = "\(provider.displayName) — Wait for current turn to finish to switch agent"
+            } else if let unavailableReason {
+                button.toolTip = "\(provider.displayName) — \(unavailableReason)"
+            } else {
+                button.toolTip = provider.displayName
+            }
             button.onClick = { [weak self] in
                 guard let self else { return }
-                if disabled {
+                if busyDisabled {
                     NSSound.beep()
                     return
                 }
@@ -488,7 +502,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
             let normalizedQuery = trimmed.lowercased()
             let eligibleProviders = isBusy
                 ? providers.filter { $0.id == activeProviderID }
-                : providers
+                : providers.filter { unavailableReasonByProvider[$0.id] == nil }
 
             var scored: [(rank: Int, activeBonus: Int, order: Int, entry: Entry)] = []
             var orderIndex = 0
@@ -573,6 +587,23 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         }
     }
 
+    func updateUnavailableReasons(_ reasons: [NativeAgentProviderID: String]) {
+        unavailableReasonByProvider = reasons
+        for button in railButtons {
+            let busyDisabled = isBusy && button.descriptor.id != activeProviderID
+            let reason = reasons[button.descriptor.id]
+            button.isDisabled = busyDisabled || reason != nil
+            if busyDisabled {
+                button.toolTip = "\(button.descriptor.displayName) — Wait for current turn to finish to switch agent"
+            } else if let reason {
+                button.toolTip = "\(button.descriptor.displayName) — \(reason)"
+            } else {
+                button.toolTip = button.descriptor.displayName
+            }
+        }
+        rebuildDisplayedEntries(preserveHighlight: true)
+    }
+
     private func refreshStatusOverlay() {
         let isEmpty = displayedEntries.isEmpty
         statusContainer.isHidden = !isEmpty
@@ -590,10 +621,17 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
             switchFallbackButton.isHidden = true
         } else {
             let providerName = providersByID[selectedProviderID]?.displayName ?? selectedProviderID.rawValue
-            let canFallbackSwitch = !isBusy && selectedProviderID != activeProviderID
+            let unavailableReason = unavailableReasonByProvider[selectedProviderID]
+            let canFallbackSwitch = !isBusy && selectedProviderID != activeProviderID && unavailableReason == nil
             switchFallbackButton.titleText = "Switch to \(providerName)"
 
-            if loadingProviders.contains(selectedProviderID) {
+            if let unavailableReason {
+                loadingIndicator.stopAnimation(nil)
+                loadingIndicator.isHidden = true
+                statusLabel.stringValue = unavailableReason
+                retryButton.isHidden = (onRequestProbeProvider == nil)
+                switchFallbackButton.isHidden = true
+            } else if loadingProviders.contains(selectedProviderID) {
                 loadingIndicator.isHidden = false
                 loadingIndicator.startAnimation(nil)
                 statusLabel.stringValue = "Loading \(providerName) models…"

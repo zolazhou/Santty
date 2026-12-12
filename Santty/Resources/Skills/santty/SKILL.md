@@ -1,6 +1,6 @@
 ---
 name: santty
-description: Read and search Santty terminal panes, inspect service logs, open browser previews, or manage panes and terminal input when authorized. Use when relevant output is in Santty or the user asks to preview generated web content or manage Santty panes.
+description: Read and search Santty terminal panes, inspect service logs, open browser previews, coordinate cross-pane agent reviews (santty-review), or manage panes and terminal input when authorized. Use when relevant output is in Santty or the user asks to preview generated web content, run santty-review, or manage Santty panes.
 ---
 
 # Santty terminal information and control
@@ -22,10 +22,13 @@ capabilities: use them only when the user's task authorizes the specific action.
   `region` (`main` or `sidebar`); inactive workspaces and hidden sidebar panes are
   included. `isFocused` is per-tab remembered focus, not proof of visibility.
   The response contains `tabs[].panes[]`, with
-  `id`, `title`, `kind`, optional `cwd` and `foregroundProcessGroupID`, and
+  `id`, `title`, `kind`, optional `cwd`, `threadID` (for `agentSession` panes),
+  and `foregroundProcessGroupID`, and
   `processes[]` (`pid`, `command`). Match the task's project, service and process;
   titles alone can be ambiguous. Only terminal panes are readable.
-- `SANTTY_PANE_ID` identifies your own pane. Avoid mistaking your own agent
+- `SANTTY_PANE_ID` identifies your pane (and `SANTTY_THREAD_ID` identifies a
+  Native Agent pane's permanent thread, which matches `threadID` in `santty
+  list --json` even if reopened in a new pane). Avoid mistaking your own agent
   transcript for the server's logs. Read only relevant panes, including inactive
   tabs; do not dump every pane. Refresh discovery if a target disappears.
 
@@ -110,12 +113,16 @@ santty pane send-key <pane-id> Enter --json
 - Close is destructive for local and ordinary Herdr terminals; `--force` is
   required for live sessions. Verify the exact target and user intent. External
   viewer-only panes only detach. Closing the final main pane closes the window.
-- Text uses paste semantics and does not append Enter. Embedded newlines can
-  execute commands without bracketed-paste protection. Input goes to the current
-  program, not necessarily a shell. It does not grant execution permission beyond
-  the user's task. Use `--stdin` for UTF-8 payloads up to 64 KiB; never put secrets
-  in command arguments. Keys include Enter, Tab, Escape, arrows and Ctrl+A…Z,
-  with Ctrl/Shift modifiers. Command chords are not supported.
+- `pane send-text` never appends Enter. For terminal panes, it uses paste
+  semantics; embedded newlines can execute commands without bracketed-paste
+  protection, and input goes to the current program, not necessarily a shell.
+  For `agentSession` (Native Agent) panes, `pane send-text` inserts text into
+  the Composer without submitting, and `pane send-key <pane-id> Enter` submits
+  the Composer message (returning `threadID`; `Shift+Enter` inserts a newline,
+  and busy/disconnected/empty-composer submits are rejected). Use `--stdin` for
+  UTF-8 payloads up to 64 KiB; never put secrets in command arguments. Terminal
+  keys include Enter, Tab, Escape, arrows and Ctrl+A…Z, with Ctrl/Shift
+  modifiers. Command chords are not supported.
 - Input never changes focus or clipboard. Offline, unstarted, Scroll Mode and
   IME-composing terminals reject input; do not queue or replay it on reconnect.
   `accepted` is not proof of delivery, command completion or success. Read output
@@ -146,6 +153,15 @@ without `--focus` preserves keyboard focus. `created` confirms the pane exists.
 The browser reports page loading errors. The browser runs on the Mac, so
 forward remote preview ports to the Mac first. Use a Local workspace if the
 Herdr workspace layout is shared.
+
+## Cross-pane agent review (`santty-review`)
+
+When the user asks to run `santty-review` or have an agent in another Santty
+pane review your changes and loop until approved, read and follow
+[santty-review.md](santty-review.md) in this skill directory. Always ask the
+user to choose/confirm the reviewer pane if they did not explicitly name one,
+and yield your turn immediately after sending a review request so the reviewer
+can wake you back up via `santty pane send-text` and `santty pane send-key Enter`.
 
 ## Use the evidence
 

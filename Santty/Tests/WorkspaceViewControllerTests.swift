@@ -1748,6 +1748,12 @@ final class WorkspaceViewControllerTests: XCTestCase {
             XCTAssertNil(controller.debugPlaceholderFrame(for: floatingPaneID))
             XCTAssertEqual(controller.debugLayoutNode, layoutBeforeFloating)
             XCTAssertEqual(controller.debugPaneIDsInTraversalOrder, [firstPaneID, floatingPaneID])
+            let dockedHostView = try XCTUnwrap(controller.debugPaneController(for: floatingPaneID)?.hostView)
+            XCTAssertGreaterThan(dockedHostView.frame.minX, 0)
+            XCTAssertNil(
+                dockedHostView.layer?.animation(forKey: "santty.paneResize.flip"),
+                "Docking a right-side floating pane must not trigger a second FLIP transition from x = 0"
+            )
         }
     }
 

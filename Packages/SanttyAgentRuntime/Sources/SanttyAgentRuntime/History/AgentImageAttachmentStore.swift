@@ -77,8 +77,16 @@ public final class AgentImageAttachmentStore: Sendable {
             return nil
         }
 
+        return archiveImageData(data, filename: standardized.lastPathComponent)
+    }
+
+    /// Archives raw image bytes into the content-addressed attachments directory (`0o600`).
+    /// Used by both local file archiving and cross-host `attachment.upload` RPCs.
+    public func archiveImageData(_ data: Data, filename: String) -> URL? {
+        guard !data.isEmpty, data.count <= Self.maxArchiveBytes else { return nil }
+        let fm = FileManager.default
         let digestHex = PlatformSHA256.prefixHex(for: data, byteCount: 16)
-        let ext = Self.normalizedExtension(for: standardized)
+        let ext = Self.normalizedExtension(for: URL(fileURLWithPath: filename))
         let destURL = directory.appendingPathComponent("\(digestHex).\(ext)")
 
         if fm.fileExists(atPath: destURL.path) {
@@ -106,6 +114,40 @@ public final class AgentImageAttachmentStore: Sendable {
             Self.logger.error("Failed to archive agent image: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Reads an already-managed image by its `attachmentID` (`"<hex>.<ext>"`) or managed path.
+    /// Strictly refuses any path outside `directory`.
+    public func readManagedImage(pathOrID: String) -> (attachmentID: String, mimeType: String, data: Data)? {
+        let trimmed = pathOrID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let targetURL: URL
+        if !trimmed.contains("/"), !trimmed.contains("\\"), trimmed != ".", trimmed != ".." {
+            targetURL = directory.appendingPathComponent(trimmed).standardizedFileURL
+        } else {
+            guard isManagedPath(trimmed) else { return nil }
+            targetURL = URL(fileURLWithPath: trimmed).standardizedFileURL
+        }
+        guard isManagedPath(targetURL.path) else { return nil }
+
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
+              let fileType = attrs[.type] as? FileAttributeType,
+              fileType == .typeRegular,
+              let size = attrs[.size] as? Int,
+              size > 0,
+              size <= Self.maxArchiveBytes,
+              let data = try? Data(contentsOf: targetURL, options: .mappedIfSafe),
+              !data.isEmpty,
+              data.count <= Self.maxArchiveBytes
+        else {
+            return nil
+        }
+
+        let attachmentID = targetURL.lastPathComponent
+        let mimeType = AgentMimeTypeResolver.detect(pathExtension: targetURL.pathExtension).mimeType ?? "image/png"
+        return (attachmentID: attachmentID, mimeType: mimeType, data: data)
     }
 
     /// Removes a managed image file when it is no longer referenced by any persisted thread.

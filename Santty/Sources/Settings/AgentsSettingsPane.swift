@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 struct AgentsSettingsPane: View {
     @ObservedObject var store: NativeAgentSettingsStore = .shared
+    @ObservedObject var gitStore: GitWritingSettingsStore = .shared
+    @ObservedObject var herdrClient: HerdrCoreClient = .shared
 
     @State private var bodyFontFamily: String? = NativeAgentFontSettings.bodyFontFamily
     @State private var codeFontFamily: String? = NativeAgentFontSettings.codeFontFamily
@@ -18,6 +20,10 @@ struct AgentsSettingsPane: View {
     @State private var daemonInfo: AgentDaemonInfo?
     @State private var daemonError: String?
     @State private var isCheckingDaemon = false
+    @State private var remoteDaemonInfos: [String: AgentDaemonInfo] = [:]
+    @State private var remoteDaemonErrors: [String: String] = [:]
+    @State private var remoteProvidersByID: [String: [AgentProviderAvailability]] = [:]
+    @State private var checkingRemoteIDs: Set<String> = []
 
     private var filteredRegistry: [ACPRegistryEntry] {
         let trimmed = registryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -132,6 +138,49 @@ struct AgentsSettingsPane: View {
             }
 
             Section {
+                Picker("Writer CLI", selection: $gitStore.writerCLI) {
+                    ForEach(GitTextGeneratorCLI.allCases, id: \.self) { cli in
+                        Text(cli.displayName).tag(cli)
+                    }
+                }
+
+                TextField("Model Override (optional)", text: $gitStore.modelOverride, prompt: Text("Use CLI default"))
+
+                Picker("Writing Style", selection: $gitStore.styleMode) {
+                    ForEach(GitWritingStyleMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                if gitStore.styleMode == .custom {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Custom Instructions")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextEditor(text: $gitStore.customInstructions)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(minHeight: 72, maxHeight: 140)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                            )
+                    }
+                }
+
+                Toggle("Follow Repository PR Templates", isOn: $gitStore.followChangeRequestTemplates)
+
+                Picker("Default Action", selection: $gitStore.defaultAction) {
+                    ForEach(GitStackedAction.allCases, id: \.self) { action in
+                        Text(action.displayTitle).tag(action)
+                    }
+                }
+            } header: {
+                Text("Git & Commit Writing")
+            } footer: {
+                Text("Reuses installed CLIs (claude, codex, or pi) in tool-disabled structured JSON mode to draft commit messages, branch names, and PR descriptions on local and remote hosts.")
+            }
+
+            Section {
                 LabeledContent("Status") {
                     if let daemonInfo {
                         Text(daemonInfo.isInProcess ? "In-Process Fallback" : "Running (PID \(daemonInfo.pid))")
@@ -163,10 +212,48 @@ struct AgentsSettingsPane: View {
                     }
                     .disabled(isCheckingDaemon)
                 }
+
+                if !herdrClient.machines.isEmpty {
+                    Divider()
+                    ForEach(herdrClient.machines, id: \.id) { machine in
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(machine.name) (\(machine.destination))")
+                                    .fontWeight(.medium)
+                                if let info = remoteDaemonInfos[machine.id] {
+                                    Text("Running (PID \(info.pid)) · \(info.activeSessionCount) sessions (\(info.runningTurnCount) running) · v\(info.binaryVersion)")
+                                        .font(.caption)
+                                        .foregroundStyle(.green)
+                                    if let providers = remoteProvidersByID[machine.id] {
+                                        let installed = providers.filter(\.installed).map(\.displayName)
+                                        Text(installed.isEmpty ? "Installed agents: none found on PATH" : "Installed agents: \(installed.joined(separator: ", "))")
+                                            .font(.caption)
+                                            .foregroundStyle(installed.isEmpty ? .orange : .secondary)
+                                    }
+                                } else if let err = remoteDaemonErrors[machine.id] {
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(2)
+                                } else {
+                                    Text("Remote Linux santtyd over SSH (`~/.santty/bin/santtyd`)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button(checkingRemoteIDs.contains(machine.id) ? "Checking…" : "Check") {
+                                Task { await refreshRemoteDaemonStatus(for: machine) }
+                            }
+                            .disabled(checkingRemoteIDs.contains(machine.id))
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
             } header: {
                 Text("Background Daemon (santtyd)")
             } footer: {
-                Text("santtyd keeps Native Agent sessions running across window closes and Santty restarts without interfering with herdr-core terminals.")
+                Text("santtyd keeps Native Agent sessions running across window closes, Santty restarts, and remote Linux SSH disconnects. Deploy static Linux binaries with `Scripts/build-santtyd-linux.sh` and `Scripts/deploy-santtyd-linux.sh <host>`.")
             }
 
             Section {
@@ -410,6 +497,23 @@ struct AgentsSettingsPane: View {
         } else {
             daemonInfo = nil
             daemonError = registry.lastDaemonError ?? "Daemon unavailable"
+        }
+    }
+
+    private func refreshRemoteDaemonStatus(for machine: HerdrMachine) async {
+        guard !checkingRemoteIDs.contains(machine.id) else { return }
+        checkingRemoteIDs.insert(machine.id)
+        defer { checkingRemoteIDs.remove(machine.id) }
+        let registry = SanttyAgentServiceRegistry.shared
+        if let info = await registry.refreshRemoteDaemonStatus(for: machine) {
+            remoteDaemonInfos[machine.id] = info
+            remoteDaemonErrors.removeValue(forKey: machine.id)
+            if let providers = registry.cachedRemoteProviders(for: machine.id) {
+                remoteProvidersByID[machine.id] = providers
+            }
+        } else {
+            remoteDaemonInfos.removeValue(forKey: machine.id)
+            remoteDaemonErrors[machine.id] = registry.remoteDaemonErrors[machine.id] ?? "Remote daemon unavailable"
         }
     }
 }

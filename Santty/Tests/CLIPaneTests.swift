@@ -405,4 +405,256 @@ final class CLIPaneTests: XCTestCase {
         XCTAssertThrowsError(try offline.sendForCLI(.init(command: "pane.send-text", text: "never replay")))
         try await fixture.stop()
     }
+
+    func testNativeAgentPaneSendTextSubmitsMessageWithoutFocusOrClipboardChanges() async throws {
+        actor MockCLIAgentAdapter: AgentProviderAdapter {
+            nonisolated let providerID: NativeAgentProviderID
+            nonisolated let events: AsyncStream<AgentSessionEvent>
+            private let continuation: AsyncStream<AgentSessionEvent>.Continuation
+            private(set) var sentPrompts: [AgentPromptRequest] = []
+            var completeImmediately = true
+
+            init(providerID: NativeAgentProviderID) {
+                self.providerID = providerID
+                let (stream, continuation) = AsyncStream<AgentSessionEvent>.makeStream(bufferingPolicy: .unbounded)
+                self.events = stream
+                self.continuation = continuation
+            }
+
+            func setCompleteImmediately(_ value: Bool) {
+                completeImmediately = value
+            }
+
+            func startSession(_ request: AgentSessionStartRequest) async throws -> AgentSessionStartResult {
+                let result = AgentSessionStartResult(
+                    sessionID: "cli-agent-sess",
+                    serverName: "Mock CLI Agent",
+                    serverVersion: "1.0.0",
+                    capabilities: NativeAgentCapabilities(supportsResume: true, supportsModelSelection: true, supportsPermissionModes: true),
+                    models: [NativeAgentModelInfo(id: "mock-model", displayName: "Mock Model")],
+                    selectedModelID: "mock-model"
+                )
+                continuation.yield(.sessionReady(
+                    sessionID: result.sessionID,
+                    serverName: result.serverName,
+                    serverVersion: result.serverVersion,
+                    capabilities: result.capabilities,
+                    models: result.models,
+                    selectedModelID: result.selectedModelID
+                ))
+                return result
+            }
+
+            func sendPrompt(_ request: AgentPromptRequest) async throws {
+                sentPrompts.append(request)
+                continuation.yield(.turnStarted(turnID: request.turnID))
+                if completeImmediately {
+                    continuation.yield(.textDelta(turnID: request.turnID, itemID: nil, delta: "Reply to: \(request.text)"))
+                    continuation.yield(.turnCompleted(turnID: request.turnID, stopReason: .endTurn, usage: nil))
+                }
+            }
+
+            func finishTurn(turnID: String) {
+                continuation.yield(.turnCompleted(turnID: turnID, stopReason: .endTurn, usage: nil))
+            }
+
+            func cancelTurn() async throws {}
+            func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {}
+            func setModel(_ modelID: String, reasoningEffort: String?) async throws {}
+            func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {}
+            func stop() async { continuation.finish() }
+        }
+
+        let adapter = MockCLIAgentAdapter(providerID: .antigravity)
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in adapter }
+        workspace.debugLoadForTesting()
+        let window = NSWindow(contentRect: workspace.view.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = workspace.view
+        workspace.viewDidAppear()
+        defer { window.contentView = nil }
+
+        let terminalID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.newAgentSessionPane(nil)
+        let agentPane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let agentPaneID = agentPane.id
+
+        // Move focus back to an external text field so we can verify CLI send-text never steals focus.
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+        workspace.view.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let responder = window.firstResponder
+        let changeCount = NSPasteboard.general.changeCount
+
+        let composerTextView = try XCTUnwrap(agentPane.focusTargetView as? NSTextView)
+        XCTAssertEqual(composerTextView.string, "")
+
+        // Permission check: cliInputEnabled == false must reject send-text and send-key on Native Agent panes too.
+        await withPermissions(control: true, input: false) { router in
+            var denied = request("send-text", router: router, pane: agentPaneID)
+            denied.text = "should be denied"
+            let response = await router.handle(denied, workspace: workspace)
+            XCTAssertEqual(response.errorCode, "permission_denied")
+            XCTAssertEqual(composerTextView.string, "")
+        }
+
+        try await withPermissions(control: true, input: true) { router in
+            // 0. santty list exposes threadID for agentSession panes (and omits it for terminal panes),
+            //    and the Native Agent launchSpec carries SANTTY_PANE_ID + SANTTY_THREAD_ID.
+            let listResponse = await router.handle(CLIRequest(command: "list"), workspace: workspace)
+            let listedPanes = listResponse.tabs?.flatMap(\.panes) ?? []
+            let listedAgent = try XCTUnwrap(listedPanes.first(where: { $0.id == agentPaneID }))
+            XCTAssertEqual(listedAgent.kind, "agentSession")
+            XCTAssertEqual(listedAgent.threadID, agentPane.state.threadID)
+            let listedTerminal = try XCTUnwrap(listedPanes.first(where: { $0.id == terminalID }))
+            XCTAssertEqual(listedTerminal.kind, "terminal")
+            XCTAssertNil(listedTerminal.threadID)
+
+            let localLaunchSpec = try XCTUnwrap(agentPane.resolvedLaunchSpec(for: agentPane.providerID))
+            XCTAssertEqual(localLaunchSpec.extraEnvironment["SANTTY_PANE_ID"], agentPaneID.uuidString)
+            XCTAssertEqual(localLaunchSpec.extraEnvironment["SANTTY_THREAD_ID"], agentPane.state.threadID.uuidString)
+
+            // Remote Native Agent panes also receive SANTTY_PANE_ID + SANTTY_THREAD_ID,
+            // while still strictly excluding the local SANTTY_CONTROL_SOCKET.
+            let remotePane = AgentSessionPaneController(
+                providerID: .codex,
+                workingDirectory: "/srv/project",
+                remote: HerdrRemote(id: "linux-review-box", name: "Linux Review"),
+                adapterFactory: { _ in adapter }
+            )
+            let remoteLaunchSpec = try XCTUnwrap(remotePane.resolvedLaunchSpec(for: .codex))
+            XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_PANE_ID"], remotePane.id.uuidString)
+            XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_THREAD_ID"], remotePane.state.threadID.uuidString)
+            XCTAssertNil(remoteLaunchSpec.extraEnvironment["SANTTY_CONTROL_SOCKET"])
+            try await remotePane.closeHandle.finish(.terminate)
+
+            // 1. Pressing Enter on an empty composer is rejected.
+            var emptyEnter = request("send-key", router: router, pane: agentPaneID)
+            emptyEnter.key = "Enter"
+            let emptyEnterResponse = await router.handle(emptyEnter, workspace: workspace)
+            XCTAssertEqual(emptyEnterResponse.errorCode, "invalid_request")
+
+            // 2. Non-Enter keys remain terminal-only.
+            var ctrlC = request("send-key", router: router, pane: agentPaneID)
+            ctrlC.key = "Ctrl+C"
+            let ctrlCResponse = await router.handle(ctrlC, workspace: workspace)
+            XCTAssertEqual(ctrlCResponse.errorCode, "not_terminal")
+
+            // 3. send-text inserts text into Composer WITHOUT submitting or opening completion palettes.
+            var firstChunk = request("send-text", router: router, pane: agentPaneID)
+            firstChunk.text = "  Summarize @README.md"
+            let chunk1Accepted = await router.handle(firstChunk, workspace: workspace)
+            XCTAssertNil(chunk1Accepted.error)
+            XCTAssertEqual(chunk1Accepted.status, "accepted")
+            XCTAssertEqual(chunk1Accepted.paneID, agentPaneID)
+            XCTAssertEqual(chunk1Accepted.threadID, agentPane.state.threadID)
+            XCTAssertEqual(composerTextView.string, "  Summarize @README.md")
+            XCTAssertFalse(agentPane.hasPresentedFloatingPicker)
+            XCTAssertTrue(agentPane.state.turns.isEmpty, "Sending text must not submit it")
+
+            // Shift+Enter inserts a newline without submitting.
+            var shiftEnter = request("send-key", router: router, pane: agentPaneID)
+            shiftEnter.key = "Shift+Enter"
+            let shiftEnterAccepted = await router.handle(shiftEnter, workspace: workspace)
+            XCTAssertNil(shiftEnterAccepted.error)
+            XCTAssertEqual(composerTextView.string, "  Summarize @README.md\n")
+            XCTAssertTrue(agentPane.state.turns.isEmpty)
+
+            // Appending another chunk stays in Composer until Enter.
+            var secondChunk = request("send-text", router: router, pane: agentPaneID)
+            secondChunk.text = "in two bullets  "
+            let chunk2Accepted = await router.handle(secondChunk, workspace: workspace)
+            XCTAssertNil(chunk2Accepted.error)
+            XCTAssertEqual(composerTextView.string, "  Summarize @README.md\nin two bullets  ")
+            XCTAssertTrue(agentPane.state.turns.isEmpty)
+
+            // 4. send-key Enter submits the composed text, clears the Composer, and coalesces retries.
+            var submitEnter = request("send-key", router: router, pane: agentPaneID)
+            submitEnter.key = "Enter"
+            let submitted = await router.handle(submitEnter, workspace: workspace)
+            XCTAssertNil(submitted.error)
+            XCTAssertEqual(submitted.status, "accepted")
+            XCTAssertEqual(submitted.paneID, agentPaneID)
+            XCTAssertEqual(submitted.threadID, agentPane.state.threadID)
+            XCTAssertEqual(composerTextView.string, "")
+
+            // Retry with the same requestID must coalesce and not submit twice.
+            let retried = await router.handle(submitEnter, workspace: workspace)
+            XCTAssertNil(retried.error)
+            XCTAssertEqual(retried.status, "accepted")
+            XCTAssertEqual(retried.threadID, agentPane.state.threadID)
+
+            // Wait for mock adapter to receive prompt and finish the turn.
+            let deadline = Date().addingTimeInterval(5)
+            while agentPane.state.turns.last?.status != .completed(.endTurn), Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let prompts = await adapter.sentPrompts
+            XCTAssertEqual(prompts.count, 1)
+            XCTAssertEqual(prompts.first?.text, "Summarize @README.md\nin two bullets")
+            XCTAssertEqual(agentPane.state.turns.count, 1)
+            XCTAssertEqual(agentPane.state.turns.first?.userText, "Summarize @README.md\nin two bullets")
+            XCTAssertTrue(window.firstResponder === responder)
+            XCTAssertEqual(NSPasteboard.general.changeCount, changeCount)
+
+            // 5. Busy agent rejects send-text and send-key Enter with code "busy" without polluting Composer.
+            await adapter.setCompleteImmediately(false)
+            var secondText = request("send-text", router: router, pane: agentPaneID)
+            secondText.text = "Long running task"
+            let secondTextResponse = await router.handle(secondText, workspace: workspace)
+            XCTAssertEqual(secondTextResponse.status, "accepted")
+            var secondEnter = request("send-key", router: router, pane: agentPaneID)
+            secondEnter.key = "Enter"
+            let secondEnterResponse = await router.handle(secondEnter, workspace: workspace)
+            XCTAssertEqual(secondEnterResponse.status, "accepted")
+            XCTAssertEqual(composerTextView.string, "")
+
+            var whileBusyText = request("send-text", router: router, pane: agentPaneID)
+            whileBusyText.text = "Should fail while busy"
+            let busyTextResponse = await router.handle(whileBusyText, workspace: workspace)
+            XCTAssertEqual(busyTextResponse.errorCode, "busy")
+            XCTAssertEqual(composerTextView.string, "")
+
+            var whileBusyEnter = request("send-key", router: router, pane: agentPaneID)
+            whileBusyEnter.key = "Enter"
+            let busyEnterResponse = await router.handle(whileBusyEnter, workspace: workspace)
+            XCTAssertEqual(busyEnterResponse.errorCode, "busy")
+
+            // Finish the in-flight turn cleanly before teardown.
+            let busyWaitDeadline = Date().addingTimeInterval(5)
+            while await adapter.sentPrompts.count < 2, Date() < busyWaitDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            if let activeTurnID = await adapter.sentPrompts.last?.turnID {
+                await adapter.finishTurn(turnID: activeTurnID)
+            }
+            _ = terminalID
+        }
+
+        // 6. Disconnected / unavailable adapter preserves drafted text in Composer on Enter failure
+        //    and leaves no phantom turn.
+        let failingWorkspace = WorkspaceViewController()
+        failingWorkspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        failingWorkspace.debugLoadForTesting()
+        failingWorkspace.newAgentSessionPane(nil)
+        let failingAgentPane = try XCTUnwrap(failingWorkspace.debugFocusedAgentSessionPaneController)
+        let failingComposer = try XCTUnwrap(failingAgentPane.focusTargetView as? NSTextView)
+        await withPermissions(control: true, input: true) { router in
+            var draftReq = request("send-text", router: router, pane: failingAgentPane.id)
+            draftReq.text = "Hello offline agent"
+            let draftResponse = await router.handle(draftReq, workspace: failingWorkspace)
+            XCTAssertEqual(draftResponse.status, "accepted")
+            XCTAssertEqual(failingComposer.string, "Hello offline agent")
+
+            var failEnter = request("send-key", router: router, pane: failingAgentPane.id)
+            failEnter.key = "Enter"
+            let failedResponse = await router.handle(failEnter, workspace: failingWorkspace)
+            XCTAssertEqual(failedResponse.errorCode, "input_unavailable")
+            XCTAssertEqual(failingComposer.string, "Hello offline agent")
+            XCTAssertTrue(failingAgentPane.state.turns.isEmpty)
+        }
+
+        try await agentPane.closeHandle.finish(.terminate)
+        try await failingAgentPane.closeHandle.finish(.terminate)
+    }
 }
