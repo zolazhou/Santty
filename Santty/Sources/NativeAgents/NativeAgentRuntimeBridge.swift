@@ -51,8 +51,13 @@ extension NativeAgentSettingsStore {
     /// executables cleanly in their own environment.
     func launchSpec(for providerID: NativeAgentProviderID, isRemote: Bool = false) -> AgentProviderLaunchSpec? {
         var extraEnv: [String: String] = [:]
-        if !isRemote, CLIControlServer.isEnabled {
-            extraEnv["SANTTY_CONTROL_SOCKET"] = CLITransport.socketPath
+        if !isRemote {
+            // A long-lived santtyd may have inherited another terminal's identity.
+            extraEnv["TERM_PROGRAM"] = "Santty"
+            extraEnv["TERM_PROGRAM_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+            if CLIControlServer.isEnabled {
+                extraEnv["SANTTY_CONTROL_SOCKET"] = CLITransport.socketPath
+            }
         }
         let overridePath = isRemote ? nil : executableOverride(for: providerID)
         switch providerID {
@@ -77,7 +82,7 @@ extension NativeAgentSettingsStore {
                     )
                 }
                 var mergedEnv = managed.environment
-                for (k, v) in extraEnv where mergedEnv[k]?.isEmpty != false {
+                for (k, v) in extraEnv where k != "SANTTY_CONTROL_SOCKET" || mergedEnv[k]?.isEmpty != false {
                     mergedEnv[k] = v
                 }
                 return AgentProviderLaunchSpec(

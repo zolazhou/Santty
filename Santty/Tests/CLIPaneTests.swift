@@ -511,6 +511,9 @@ final class CLIPaneTests: XCTestCase {
             XCTAssertNil(listedTerminal.threadID)
 
             let localLaunchSpec = try XCTUnwrap(agentPane.resolvedLaunchSpec(for: agentPane.providerID))
+            let version = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            XCTAssertEqual(localLaunchSpec.extraEnvironment["TERM_PROGRAM"], "Santty")
+            XCTAssertEqual(localLaunchSpec.extraEnvironment["TERM_PROGRAM_VERSION"], version)
             XCTAssertEqual(localLaunchSpec.extraEnvironment["SANTTY_PANE_ID"], agentPaneID.uuidString)
             XCTAssertEqual(localLaunchSpec.extraEnvironment["SANTTY_THREAD_ID"], agentPane.state.threadID.uuidString)
 
@@ -526,6 +529,8 @@ final class CLIPaneTests: XCTestCase {
             XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_PANE_ID"], remotePane.id.uuidString)
             XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_THREAD_ID"], remotePane.state.threadID.uuidString)
             XCTAssertNil(remoteLaunchSpec.extraEnvironment["SANTTY_CONTROL_SOCKET"])
+            XCTAssertNil(remoteLaunchSpec.extraEnvironment["TERM_PROGRAM"])
+            XCTAssertNil(remoteLaunchSpec.extraEnvironment["TERM_PROGRAM_VERSION"])
             try await remotePane.closeHandle.finish(.terminate)
 
             // 1. Pressing Enter on an empty composer is rejected.

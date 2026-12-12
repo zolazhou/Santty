@@ -284,46 +284,7 @@ final class NativeAgentSettingsStore: ObservableObject {
     }
 
     func makeAdapter(for providerID: NativeAgentProviderID) -> (any AgentProviderAdapter)? {
-        let overridePath = executableOverride(for: providerID)
-        switch providerID {
-        case .antigravity:
-            return ACPAdapter.localProcess(descriptor: .antigravity, executableOverridePath: overridePath)
-        case .codex:
-            return CodexAppServerAdapter.localProcess(executableOverridePath: overridePath)
-        case .pi:
-            return PiRPCAdapter.localProcess(executableOverridePath: overridePath)
-        default:
-            if let managed = installedManagedAdapters.first(where: { NativeAgentProviderID(rawValue: $0.id) == providerID }) {
-                let descriptor = NativeAgentProviderDescriptor(
-                    id: providerID,
-                    displayName: managed.name,
-                    brandIcon: brandIcon(forRegistryID: managed.id),
-                    executableName: managed.executablePath,
-                    defaultArguments: managed.arguments,
-                    protocolKind: .acp
-                )
-                return ACPAdapter.localProcess(
-                    descriptor: descriptor,
-                    executableOverridePath: managed.executablePath,
-                    extraEnvironment: managed.environment
-                )
-            }
-            if let custom = customAgents.first(where: { NativeAgentProviderID(rawValue: $0.id) == providerID }) {
-                let descriptor = NativeAgentProviderDescriptor(
-                    id: providerID,
-                    displayName: custom.name,
-                    brandIcon: nil,
-                    executableName: custom.executablePath,
-                    defaultArguments: custom.arguments,
-                    protocolKind: .acp
-                )
-                return ACPAdapter.localProcess(
-                    descriptor: descriptor,
-                    executableOverridePath: custom.executablePath.hasPrefix("/") ? custom.executablePath : nil
-                )
-            }
-            return nil
-        }
+        launchSpec(for: providerID)?.makeLocalAdapter()
     }
 
     private func brandIcon(forRegistryID id: String) -> BrandIcon? {
