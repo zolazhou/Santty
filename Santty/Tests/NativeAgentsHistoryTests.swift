@@ -2336,7 +2336,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
 
         XCTAssertTrue(composer.isCommandPaletteVisible)
         XCTAssertFalse(composer.embeddedCommandPaletteView.isHidden)
-        XCTAssertEqual(composer.textView.string, "")
+        XCTAssertEqual(composer.textView.string, "/")
         XCTAssertGreaterThan(composer.frame.height, restingHeight + 120)
         XCTAssertEqual(composer.embeddedCommandPaletteView.superview, composer.outerCardAnchorView)
         XCTAssertLessThanOrEqual(composer.embeddedCommandPaletteView.frame.maxY, composer.completionAnchorView.frame.minY)
@@ -2361,6 +2361,10 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.isHidden)
         XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
         XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+        XCTAssertEqual(composer.textView.string, "/")
+        composer.textView.insertText("tmp", replacementRange: composer.textView.selectedRange())
+        XCTAssertEqual(composer.textView.string, "/tmp")
+        XCTAssertFalse(composer.isCommandPaletteVisible)
 
         controller.openComposerCommandsPalette()
         XCTAssertTrue(
@@ -2375,12 +2379,14 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
 
         // Typing `$` opens the embedded Skills page inside the outer layer.
-        composer.textView.string = "$"
-        composer.textView.setSelectedRange(NSRange(location: 1, length: 0))
-        composer.textView.didChangeText()
+        let prefix = "中文😀"
+        composer.textView.string = prefix + "后文"
+        composer.textView.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+        composer.textView.insertText("$", replacementRange: composer.textView.selectedRange())
         hostView.layoutSubtreeIfNeeded()
         XCTAssertTrue(composer.isCommandPaletteVisible)
         XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerSkillsPalettePage.pageID)
+        XCTAssertEqual(composer.textView.string, prefix + "$后文")
         try await waitUntil {
             composer.embeddedCommandPaletteView.displayedCommandIDs == ["composer.skill.review"]
         }
@@ -2389,7 +2395,15 @@ final class NativeAgentsHistoryTests: XCTestCase {
         let returnEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 36, characters: "\r"))
         XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
         XCTAssertFalse(composer.isCommandPaletteVisible)
-        XCTAssertTrue(composer.textView.string.contains("review"))
+        XCTAssertEqual(composer.textView.string, prefix + "/skill:review 后文")
+
+        composer.textView.string = prefix + "/comp后文"
+        composer.textView.setSelectedRange(NSRange(location: prefix.utf16.count + 5, length: 0))
+        composer.textView.didChangeText()
+        try await waitUntil { composer.embeddedCommandPaletteView.selectedCommandID == "composer.slash.compact" }
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, prefix + "/compact 后文")
 
         // Pending approval renders inside the same darker outer layer above the inner input card,
         // yields temporarily when the embedded palette opens, and reappears when the palette closes.
@@ -2492,7 +2506,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.isCommandPaletteVisible)
         XCTAssertFalse(composer.isShowingEmbeddedCompletion)
         XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerFilesPalettePage.pageID)
-        XCTAssertEqual(composer.textView.string, "Please review ")
+        XCTAssertEqual(composer.textView.string, "Please review @")
         XCTAssertEqual(hostView.timelineView.bottomDockInset, restingBottomInset)
         try await waitUntil {
             composer.embeddedCommandPaletteView.displayedCommandIDs == [
@@ -2509,6 +2523,13 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertEqual(composer.textView.string, "Please review @README.md ")
         XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 25, length: 0))
         XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+        let undo = try XCTUnwrap(composer.textView.undoManager)
+        undo.undo()
+        XCTAssertEqual(composer.textView.string, "Please review @")
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        undo.redo()
+        XCTAssertEqual(composer.textView.string, "Please review @README.md ")
+        XCTAssertFalse(composer.isCommandPaletteVisible)
 
         // Triggering `@App` in the middle of existing text pre-filters the palette and preserves text before and after.
         composer.textView.string = "Compare @App and docs"
@@ -2518,7 +2539,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
 
         XCTAssertTrue(composer.isCommandPaletteVisible)
         XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerFilesPalettePage.pageID)
-        XCTAssertEqual(composer.textView.string, "Compare  and docs")
+        XCTAssertEqual(composer.textView.string, "Compare @App and docs")
         try await waitUntil {
             composer.embeddedCommandPaletteView.displayedCommandIDs == ["composer.file.Sources/App.swift"]
         }
@@ -2530,9 +2551,8 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 27, length: 0))
 
         // Pressing Escape closes the embedded Files palette and returns focus to Composer textView.
-        composer.textView.string = "Check @"
-        composer.textView.setSelectedRange(NSRange(location: 7, length: 0))
-        composer.textView.didChangeText()
+        composer.textView.string = "user"
+        composer.textView.insertText("@", replacementRange: NSRange(location: 4, length: 0))
         hostView.layoutSubtreeIfNeeded()
         XCTAssertTrue(composer.isCommandPaletteVisible)
 
@@ -2540,8 +2560,11 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
         hostView.layoutSubtreeIfNeeded()
         XCTAssertFalse(composer.isCommandPaletteVisible)
-        XCTAssertEqual(composer.textView.string, "Check ")
+        XCTAssertEqual(composer.textView.string, "user@")
         XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+        composer.textView.insertText("example.com", replacementRange: composer.textView.selectedRange())
+        XCTAssertEqual(composer.textView.string, "user@example.com")
+        XCTAssertFalse(composer.isCommandPaletteVisible)
 
         hostWindow.orderOut(nil)
         try await closeController(controller)

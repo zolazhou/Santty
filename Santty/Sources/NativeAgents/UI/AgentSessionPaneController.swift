@@ -342,7 +342,7 @@ final class AgentSessionPaneController: PaneControlling {
     private var remoteFilePreviewController: AgentRemoteFilePreviewController?
     private var remoteFileOpenTask: Task<Void, Never>?
     private let fileIndex = WorkspaceFileIndex()
-    private var activeCompletionTrigger: AgentComposerTrigger?
+    private var paletteTrigger: AgentComposerTrigger?
     private var completionSearchTask: Task<Void, Never>?
     private var pendingResumeSessionID: String?
     private var pendingModelID: String?
@@ -1414,12 +1414,8 @@ final class AgentSessionPaneController: PaneControlling {
         presentEmbeddedCommandPalette(makeSkillsPalettePage(), initialQuery: initialQuery)
     }
 
-    func openComposerFilesPalette(initialQuery: String = "", insertionLocation: Int? = nil) {
-        let resolvedInsertionLocation = insertionLocation ?? container.composerView.textView.selectedRange().location
-        presentEmbeddedCommandPalette(
-            makeFilesPalettePage(insertionLocation: resolvedInsertionLocation),
-            initialQuery: initialQuery
-        )
+    func openComposerFilesPalette(initialQuery: String = "") {
+        presentEmbeddedCommandPalette(makeFilesPalettePage(), initialQuery: initialQuery)
     }
 
     func presentEmbeddedCommandPalette(_ page: CommandPalettePage, initialQuery: String = "") {
@@ -1430,6 +1426,7 @@ final class AgentSessionPaneController: PaneControlling {
 
     func dismissEmbeddedCommandPalette(restoreFocus: Bool = true) {
         guard container.composerView.isCommandPaletteVisible else { return }
+        paletteTrigger = nil
         container.composerView.hideCommandPalette()
         container.layoutSubtreeIfNeeded()
         if restoreFocus {
@@ -1453,7 +1450,7 @@ final class AgentSessionPaneController: PaneControlling {
             onNewSession: { [weak self] in self?.startNewSession() },
             onStopTurn: { [weak self] in self?.cancelActiveTurn() },
             onInsertSlashCommand: { [weak self] text in
-                self?.insertSlashCommandFromPalette(text)
+                self?.insertComposerPaletteResult(text)
             }
         )
     }
@@ -1465,13 +1462,12 @@ final class AgentSessionPaneController: PaneControlling {
             providerName: providerName,
             availableCommands: state.availableCommands,
             onInsertSlashCommand: { [weak self] text in
-                self?.insertSlashCommandFromPalette(text)
+                self?.insertComposerPaletteResult(text)
             }
         )
     }
 
-    func makeFilesPalettePage(insertionLocation: Int? = nil) -> CommandPalettePage {
-        let resolvedInsertionLocation = insertionLocation ?? container.composerView.textView.selectedRange().location
+    func makeFilesPalettePage() -> CommandPalettePage {
         let service = sessionService
         let cwd = state.workingDirectory
         let remoteProvider: (@Sendable (String, Int) async -> [String])? = isRemote ? { @Sendable query, limit in
@@ -1482,7 +1478,7 @@ final class AgentSessionPaneController: PaneControlling {
             fileIndex: fileIndex,
             remoteListFiles: remoteProvider,
             onInsertFileMention: { [weak self] mentionText in
-                self?.insertFileMentionFromPalette(mentionText, at: resolvedInsertionLocation)
+                self?.insertComposerPaletteResult(mentionText)
             }
         )
     }
@@ -1510,22 +1506,9 @@ final class AgentSessionPaneController: PaneControlling {
         )
     }
 
-    func insertSlashCommandFromPalette(_ slashText: String) {
-        let textView = container.composerView.textView
-        textView.string = slashText
-        let len = (slashText as NSString).length
-        textView.setSelectedRange(NSRange(location: len, length: 0))
-        textView.didChangeText()
-    }
-
-    func insertFileMentionFromPalette(_ mentionText: String, at insertionLocation: Int) {
-        let textView = container.composerView.textView
-        let nsText = textView.string as NSString
-        let clampedLocation = max(0, min(insertionLocation, nsText.length))
-        textView.replaceCharacters(in: NSRange(location: clampedLocation, length: 0), with: mentionText)
-        let newCaret = clampedLocation + (mentionText as NSString).length
-        textView.setSelectedRange(NSRange(location: newCaret, length: 0))
-        textView.didChangeText()
+    private func insertComposerPaletteResult(_ text: String) {
+        let editor = container.composerView.textView
+        editor.insertPaletteResult(text, replacing: editor.selectedRange())
     }
 
     func openContextUsagePopover() {
@@ -2587,7 +2570,17 @@ final class AgentSessionPaneController: PaneControlling {
             self?.dismissEmbeddedCommandPalette(restoreFocus: restoreFocus)
         }
         container.composerView.onCommandPalettePerformCommand = { [weak self] command in
-            self?.dismissEmbeddedCommandPalette(restoreFocus: true)
+            guard let self else { return }
+            let trigger = self.paletteTrigger
+            self.dismissEmbeddedCommandPalette(restoreFocus: true)
+            if let trigger {
+                let editor = self.container.composerView.textView
+                let range = trigger.tokenRange
+                guard AgentComposerTrigger.detect(
+                    in: editor.string, cursorUTF16Location: NSMaxRange(range), editedRange: range
+                ) == trigger else { return }
+                editor.insertPaletteResult("", replacing: range)
+            }
             command.perform()
         }
         container.composerView.onSend = { [weak self] text, attachments in
@@ -2627,8 +2620,14 @@ final class AgentSessionPaneController: PaneControlling {
         container.composerView.textView.onCompletionDismiss = { [weak self] in
             self?.dismissCompletion()
         }
-        container.composerView.textView.onTextOrSelectionChange = { [weak self] in
-            self?.refreshComposerCompletion()
+        container.composerView.textView.onPaletteTrigger = { [weak self] trigger in
+            guard let self else { return }
+            switch trigger {
+            case let .slashCommand(_, query): self.openComposerCommandsPalette(initialQuery: query)
+            case let .skillCommand(_, query): self.openComposerSkillsPalette(initialQuery: query)
+            case let .fileMention(_, query): self.openComposerFilesPalette(initialQuery: query)
+            }
+            self.paletteTrigger = trigger
         }
         container.completionPanelView.onSelect = { [weak self] item in
             self?.applyCompletion(item)
@@ -2716,60 +2715,12 @@ final class AgentSessionPaneController: PaneControlling {
     private func dismissCompletion() {
         completionSearchTask?.cancel()
         completionSearchTask = nil
-        activeCompletionTrigger = nil
         container.completionPanelView.close()
-    }
-
-    private func refreshComposerCompletion() {
-        let textView = container.composerView.textView
-        guard !textView.hasMarkedText() else { return }
-        let caret = textView.selectedRange().location
-        guard let trigger = AgentComposerTrigger.detect(in: textView.string, cursorUTF16Location: caret) else {
-            dismissCompletion()
-            return
-        }
-        activeCompletionTrigger = trigger
-        switch trigger {
-        case let .slashCommand(range, query):
-            completionSearchTask?.cancel()
-            dismissCompletion()
-            let nsText = textView.string as NSString
-            if range.location != NSNotFound, range.location + range.length <= nsText.length {
-                textView.replaceCharacters(in: range, with: "")
-                textView.setSelectedRange(NSRange(location: range.location, length: 0))
-                textView.onTextHeightChange?()
-            }
-            openComposerCommandsPalette(initialQuery: query)
-        case let .skillCommand(range, query):
-            completionSearchTask?.cancel()
-            dismissCompletion()
-            let nsText = textView.string as NSString
-            if range.location != NSNotFound, range.location + range.length <= nsText.length {
-                textView.replaceCharacters(in: range, with: "")
-                textView.setSelectedRange(NSRange(location: range.location, length: 0))
-                textView.onTextHeightChange?()
-            }
-            openComposerSkillsPalette(initialQuery: query)
-        case let .fileMention(range, query):
-            completionSearchTask?.cancel()
-            dismissCompletion()
-            let nsText = textView.string as NSString
-            let insertionLocation: Int
-            if range.location != NSNotFound, range.location + range.length <= nsText.length {
-                textView.replaceCharacters(in: range, with: "")
-                textView.setSelectedRange(NSRange(location: range.location, length: 0))
-                textView.onTextHeightChange?()
-                insertionLocation = range.location
-            } else {
-                insertionLocation = textView.selectedRange().location
-            }
-            openComposerFilesPalette(initialQuery: query, insertionLocation: insertionLocation)
-        }
     }
 
     private func applyCompletion(_ item: AgentCompletionItem) {
         let textView = container.composerView.textView
-        let range = activeCompletionTrigger?.tokenRange ?? NSRange(location: textView.selectedRange().location, length: 0)
+        let range = textView.selectedRange()
         dismissCompletion()
 
         let nsText = textView.string as NSString

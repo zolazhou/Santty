@@ -58,7 +58,9 @@ final class AgentComposerTextView: NSTextView {
     var onCompletionMove: ((Int) -> Void)?
     var onCompletionAccept: (() -> Bool)?
     var onCompletionDismiss: (() -> Void)?
-    var onTextOrSelectionChange: (() -> Void)?
+    var onPaletteTrigger: ((AgentComposerTrigger) -> Void)?
+    private var editedRange: NSRange?
+    private var insertingPaletteResult = false
     var onScrollTimelinePage: ((CGFloat) -> Void)?
     var onJumpTimelineBottom: (() -> Void)?
     var onPerformFontKeyEquivalent: ((NSEvent) -> Bool)?
@@ -249,12 +251,30 @@ final class AgentComposerTextView: NSTextView {
         onTextHeightChange?()
     }
 
+    @objc fileprivate func recordEdit(_ notification: Notification) {
+        guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        editedRange = storage.editedRange
+    }
+
+    func insertPaletteResult(_ text: String, replacing range: NSRange) {
+        insertingPaletteResult = true
+        defer { insertingPaletteResult = false }
+        insertText(text, replacementRange: range)
+    }
+
     override func didChangeText() {
+        let edit = editedRange
+        editedRange = nil
         super.didChangeText()
         markdown.render()
         needsDisplay = true
         onTextHeightChange?()
-        onTextOrSelectionChange?()
+        guard let edit, !insertingPaletteResult, !hasMarkedText(),
+              undoManager?.isUndoing != true, undoManager?.isRedoing != true,
+              let trigger = AgentComposerTrigger.detect(
+                in: string, cursorUTF16Location: selectedRange().location, editedRange: edit
+              ) else { return }
+        onPaletteTrigger?(trigger)
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -1580,6 +1600,10 @@ final class AgentComposerView: NSView {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
+        NotificationCenter.default.addObserver(
+            textView, selector: #selector(AgentComposerTextView.recordEdit),
+            name: NSTextStorage.willProcessEditingNotification, object: textView.textStorage
+        )
         textView.markdown.applyTypography(typography)
         textView.textContainerInset = NSSize(width: 8, height: 10)
         textView.isVerticallyResizable = true

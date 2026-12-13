@@ -15,39 +15,35 @@ enum AgentComposerTrigger: Equatable, Sendable {
         }
     }
 
-    static func detect(in text: String, cursorUTF16Location: Int) -> AgentComposerTrigger? {
+    static func detect(in text: String, cursorUTF16Location: Int, editedRange: NSRange? = nil) -> AgentComposerTrigger? {
         let ns = text as NSString
-        let clampedCursor = max(0, min(cursorUTF16Location, ns.length))
-        guard clampedCursor > 0 else { return nil }
-        let prefix = ns.substring(to: clampedCursor)
+        // Only scan the current insertion. Continuing a literal after Escape must not reopen the palette.
+        let edit = editedRange ?? NSRange(location: 0, length: ns.length)
+        let caret = min(cursorUTF16Location, NSMaxRange(edit), ns.length)
+        guard edit.location >= 0, caret > edit.location else { return nil }
+        let inserted = NSRange(location: edit.location, length: caret - edit.location)
+        let separator = ns.rangeOfCharacter(from: .whitespacesAndNewlines, options: .backwards, range: inserted)
+        let start = separator.location == NSNotFound ? edit.location : NSMaxRange(separator)
+        guard start < caret else { return nil }
 
-        // `/` Slash command: only when at the very start of the prompt without whitespace.
-        if prefix.hasPrefix("/"), !prefix.contains(where: \.isWhitespace) {
-            let query = String(prefix.dropFirst())
-            return .slashCommand(tokenRange: NSRange(location: 0, length: clampedCursor), query: query)
+        // A newly typed trigger wins over any earlier one, including the @ in a file path.
+        let triggers = CharacterSet(charactersIn: "/@$")
+        let last = NSRange(location: caret - 1, length: 1)
+        let word = NSRange(location: start, length: caret - start)
+        let marker = ns.rangeOfCharacter(from: triggers, range: last).location != NSNotFound
+            ? last : ns.rangeOfCharacter(from: triggers, range: word)
+        guard marker.location != NSNotFound else { return nil }
+        let range = NSRange(location: marker.location, length: caret - marker.location)
+        let query = ns.substring(with: NSRange(location: NSMaxRange(marker), length: range.length - 1))
+        switch ns.substring(with: marker) {
+        case "@":
+            if marker.location != start, query.contains(".") { return nil }
+            return .fileMention(tokenRange: range, query: query)
+        case "$": return .skillCommand(tokenRange: range, query: query)
+        default:
+            guard !query.contains("/") else { return nil }
+            return .slashCommand(tokenRange: range, query: query)
         }
-
-        // `$` Skill prefix: only when at the very start of the prompt without whitespace.
-        if prefix.hasPrefix("$"), !prefix.contains(where: \.isWhitespace) {
-            let query = String(prefix.dropFirst())
-            return .skillCommand(tokenRange: NSRange(location: 0, length: clampedCursor), query: query)
-        }
-
-        // `@` File mention: `@` at index 0 or immediately after whitespace, with no whitespace after it.
-        var scan = clampedCursor
-        while scan > 0 {
-            let scalar = ns.character(at: scan - 1)
-            if scalar == 32 || scalar == 9 || scalar == 10 || scalar == 13 {
-                break
-            }
-            scan -= 1
-        }
-        guard scan < clampedCursor, ns.character(at: scan) == 64 else { // '@'
-            return nil
-        }
-        let tokenRange = NSRange(location: scan, length: clampedCursor - scan)
-        let query = ns.substring(with: NSRange(location: scan + 1, length: clampedCursor - scan - 1))
-        return .fileMention(tokenRange: tokenRange, query: query)
     }
 }
 

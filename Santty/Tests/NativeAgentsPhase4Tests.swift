@@ -159,8 +159,15 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             AgentComposerTrigger.detect(in: "check @Sources/Main", cursorUTF16Location: 19),
             .fileMention(tokenRange: NSRange(location: 6, length: 13), query: "Sources/Main")
         )
-        // Emails must NOT trigger `@` mention
+        // A pasted email and continuing to type after Escape do not trigger a file search.
         XCTAssertNil(AgentComposerTrigger.detect(in: "user@example.com", cursorUTF16Location: 16))
+        XCTAssertNil(AgentComposerTrigger.detect(
+            in: "user@e", cursorUTF16Location: 6, editedRange: NSRange(location: 5, length: 1)
+        ))
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "user@domain", cursorUTF16Location: 5),
+            .fileMention(tokenRange: NSRange(location: 4, length: 1), query: "")
+        )
         // Completed mention followed by space dismisses trigger
         XCTAssertNil(AgentComposerTrigger.detect(in: "@App.swift ", cursorUTF16Location: 11))
 
@@ -170,6 +177,10 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         )
         XCTAssertNil(AgentComposerTrigger.detect(in: "open /tmp/file", cursorUTF16Location: 14))
         XCTAssertNil(AgentComposerTrigger.detect(in: "/model arg", cursorUTF16Location: 10))
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "😀中/文", cursorUTF16Location: 4),
+            .slashCommand(tokenRange: NSRange(location: 3, length: 1), query: "")
+        )
 
         XCTAssertEqual(
             AgentComposerTrigger.detect(in: "$", cursorUTF16Location: 1),
@@ -179,7 +190,13 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             AgentComposerTrigger.detect(in: "$cav", cursorUTF16Location: 4),
             .skillCommand(tokenRange: NSRange(location: 0, length: 4), query: "cav")
         )
-        XCTAssertNil(AgentComposerTrigger.detect(in: "echo $HOME", cursorUTF16Location: 10))
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "echo $HOME", cursorUTF16Location: 10),
+            .skillCommand(tokenRange: NSRange(location: 5, length: 5), query: "HOME")
+        )
+        XCTAssertNil(AgentComposerTrigger.detect(
+            in: "echo $HOME", cursorUTF16Location: 10, editedRange: NSRange(location: 6, length: 4)
+        ))
         XCTAssertNil(AgentComposerTrigger.detect(in: "$caveman arg", cursorUTF16Location: 12))
     }
 
