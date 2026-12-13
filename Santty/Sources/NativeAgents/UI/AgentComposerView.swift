@@ -56,6 +56,8 @@ final class AgentComposerTextView: NSTextView {
     var hasVisibleCommandPalette: (() -> Bool)?
     var onCommandPaletteDismiss: (() -> Void)?
     var onCompletionMove: ((Int) -> Void)?
+    var onHistoryMove: ((Int) -> Bool)?
+    fileprivate var historyCursor: (threadID: UUID, index: Int)?
     var onCompletionAccept: (() -> Bool)?
     var onCompletionDismiss: (() -> Void)?
     var onPaletteTrigger: ((AgentComposerTrigger) -> Void)?
@@ -169,13 +171,17 @@ final class AgentComposerTextView: NSTextView {
                 return
             }
 
+            let movement: Int? = if (event.keyCode == 126 && mods.isEmpty) || (mods == .control && ch == "p") {
+                -1
+            } else if (event.keyCode == 125 && mods.isEmpty) || (mods == .control && ch == "n") {
+                1
+            } else {
+                nil
+            }
+
             if hasActiveCompletion?() == true {
-                if (event.keyCode == 126 && mods.isEmpty) || (mods == .control && ch == "p") {
-                    onCompletionMove?(-1)
-                    return
-                }
-                if (event.keyCode == 125 && mods.isEmpty) || (mods == .control && ch == "n") {
-                    onCompletionMove?(1)
+                if let movement {
+                    onCompletionMove?(movement)
                     return
                 }
                 if (event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 48), mods.isEmpty {
@@ -193,12 +199,8 @@ final class AgentComposerTextView: NSTextView {
                 if let onApprovalKeyEvent, onApprovalKeyEvent(event) {
                     return
                 }
-                if (event.keyCode == 126 && mods.isEmpty) || (mods == .control && ch == "p") {
-                    onApprovalMove?(-1)
-                    return
-                }
-                if (event.keyCode == 125 && mods.isEmpty) || (mods == .control && ch == "n") {
-                    onApprovalMove?(1)
+                if let movement {
+                    onApprovalMove?(movement)
                     return
                 }
                 if mods.isEmpty, let num = Int(ch), onApprovalSelectNumber?(num) == true {
@@ -213,6 +215,8 @@ final class AgentComposerTextView: NSTextView {
                     return
                 }
             }
+
+            if let movement, onHistoryMove?(movement) == true { return }
 
             // Return -> Send, Shift+Return -> Newline
             if event.keyCode == 36 || event.keyCode == 76 {
@@ -253,6 +257,7 @@ final class AgentComposerTextView: NSTextView {
 
     @objc fileprivate func recordEdit(_ notification: Notification) {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        historyCursor = nil
         editedRange = storage.editedRange
     }
 
@@ -1610,6 +1615,7 @@ final class AgentComposerView: NSView {
         textView.isHorizontallyResizable = false
         textView.registerForDraggedTypes(textView.registeredDraggedTypes + AgentComposerFileDrop.draggedTypes)
         textView.onSubmit = { [weak self] in self?.submitCurrentText() }
+        textView.onHistoryMove = { [weak self] delta in self?.moveInHistory(delta) ?? false }
         textView.onTextHeightChange = { [weak self] in self?.handleTextHeightChange() }
         textView.onFocusRequest = { [weak self] in self?.onFocusRequest?() }
         textView.onOpenModelPicker = { [weak self] in self?.onOpenModelPicker?() }
@@ -1717,13 +1723,40 @@ final class AgentComposerView: NSView {
         onHeightChange?()
     }
 
+    private func moveInHistory(_ delta: Int) -> Bool {
+        guard let state = lastState, attachments.isEmpty, !isCommandPaletteVisible else { return false }
+        let turns = state.turns
+        let start: Int
+        if textView.string.isEmpty {
+            start = turns.endIndex
+        } else {
+            guard let cursor = textView.historyCursor, cursor.threadID == state.threadID,
+                  turns.indices.contains(cursor.index) else { return false }
+            start = cursor.index
+        }
+
+        var index = start + delta
+        while turns.indices.contains(index), turns[index].userText.isEmpty {
+            index += delta
+        }
+        if turns.indices.contains(index) {
+            setInputText(turns[index].userText)
+            textView.historyCursor = (state.threadID, index)
+        } else if delta > 0, start != turns.endIndex {
+            setInputText("")
+        }
+        return true
+    }
+
     /// Appends text directly into the composer without stealing focus, touching the
     /// clipboard, or triggering interactive completion popovers.
     func appendTextFromCLI(_ text: String) {
-        let updated = textView.string + text
-        textView.string = updated
-        let endLocation = (updated as NSString).length
-        textView.setSelectedRange(NSRange(location: endLocation, length: 0))
+        setInputText(textView.string + text)
+    }
+
+    private func setInputText(_ text: String) {
+        textView.string = text
+        textView.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
         textView.markdown.render()
         textView.needsDisplay = true
         handleTextHeightChange()

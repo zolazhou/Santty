@@ -2080,6 +2080,39 @@ final class NativeAgentsHistoryTests: XCTestCase {
         return nil
     }
 
+    @MainActor
+    func testComposerBrowsesUserTextUntilEdited() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 480, height: 160))
+        let state = AgentThreadState(providerID: .codex, workingDirectory: tempDir.path)
+        state.beginUserTurn(text: "第一条")
+        state.beginUserTurn(text: "", imagePaths: ["image.png"])
+        let latest = "第二条\n😀"
+        state.beginUserTurn(text: latest)
+        composer.update(state: state)
+        let editor = composer.textView
+        let up = try XCTUnwrap(Self.makeKeyEvent(keyCode: 126, characters: "\u{F700}", modifiers: [.numericPad, .function]))
+        let down = try XCTUnwrap(Self.makeKeyEvent(keyCode: 125, characters: "\u{F701}"))
+        let previous = try XCTUnwrap(Self.makeKeyEvent(keyCode: 35, characters: "p", modifiers: .control))
+        let next = try XCTUnwrap(Self.makeKeyEvent(keyCode: 45, characters: "n", modifiers: .control))
+
+        editor.keyDown(with: up)
+        XCTAssertEqual(editor.string, latest)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: latest.utf16.count, length: 0))
+        editor.keyDown(with: previous)
+        XCTAssertEqual(editor.string, "第一条")
+        editor.keyDown(with: up)
+        XCTAssertEqual(editor.string, "第一条")
+        editor.keyDown(with: next)
+        XCTAssertEqual(editor.string, latest)
+        editor.keyDown(with: down)
+        XCTAssertEqual(editor.string, "")
+
+        editor.keyDown(with: previous)
+        editor.insertText("!", replacementRange: editor.selectedRange())
+        editor.keyDown(with: up)
+        XCTAssertEqual(editor.string, latest + "!")
+    }
+
     private static func makeKeyEvent(
         keyCode: UInt16,
         characters: String,
