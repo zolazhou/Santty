@@ -185,9 +185,8 @@ private actor ClientSession {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let resultValue = try await self.dispatch(method: request.method, params: request.params)
-                let response = SanttyDaemonRPCResponse(id: request.id, result: resultValue, error: nil)
-                await self.sendResponse(response)
+                let response = try await self.dispatch(request)
+                try? await self.connection.sendLine(response)
             } catch let error as ThreadReadError {
                 await self.sendResponse(SanttyDaemonRPCResponse(
                     id: request.id, result: nil,
@@ -215,14 +214,18 @@ private actor ClientSession {
         }
     }
 
-    private func dispatch(method: String, params: AgentJSONValue?) async throws -> AgentJSONValue {
-        switch method {
+    private func dispatch(_ request: SanttyDaemonRPCRequest) async throws -> Data {
+        func reply<T: Codable>(_ result: T) throws -> Data {
+            try encoder.encode(SanttyDaemonRPCSuccess(jsonrpc: "2.0", id: request.id, result: result))
+        }
+        let params = request.params
+        switch request.method {
         case SanttyDaemonMethod.daemonHello:
-            return try SanttyDaemonWireCodec.encodeValue(await manager.daemonInfo())
+            return try reply(await manager.daemonInfo())
 
         case SanttyDaemonMethod.daemonDrain:
             let immediate = await manager.beginDraining(onReady: onDrainExit)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonDrainResult(drainedImmediately: immediate))
+            return try reply(DaemonDrainResult(drainedImmediately: immediate))
 
         case SanttyDaemonMethod.threadList:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadListParams.self, from: params)
@@ -231,36 +234,36 @@ private actor ClientSession {
                 includeAllDirectories: p.includeAllDirectories,
                 query: p.query
             )
-            return try SanttyDaemonWireCodec.encodeValue(list)
+            return try reply(list)
 
         case SanttyDaemonMethod.threadRead:
             let request = try SanttyDaemonWireCodec.decodeValue(AgentThreadReadRequest.self, from: params)
-            return try SanttyDaemonWireCodec.encodeValue(await manager.readThread(request))
+            return try reply(await manager.readThread(request))
 
         case SanttyDaemonMethod.threadGet:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             let thread = await manager.loadThread(id: p.threadID)
-            return try SanttyDaemonWireCodec.encodeValue(thread)
+            return try reply(thread)
 
         case SanttyDaemonMethod.threadSave:
             let thread = try SanttyDaemonWireCodec.decodeValue(PersistedAgentThread.self, from: params)
             try await manager.saveThread(thread)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.threadDelete:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             try await manager.deleteThread(id: p.threadID)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.threadTogglePin:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             try await manager.togglePinThread(id: p.threadID)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.attachmentArchiveImage:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonArchiveImageParams.self, from: params)
             let archived = await manager.archiveImage(at: URL(fileURLWithPath: p.path))
-            return try SanttyDaemonWireCodec.encodeValue(DaemonArchiveImageResult(path: archived?.path))
+            return try reply(DaemonArchiveImageResult(path: archived?.path))
 
         case SanttyDaemonMethod.attachmentUpload:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonUploadAttachmentParams.self, from: params)
@@ -268,18 +271,18 @@ private actor ClientSession {
                 throw AgentTransportError("Invalid base64 image data", kind: .protocolError)
             }
             let uploaded = await manager.uploadImageAttachment(data: rawData, filename: p.filename)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonUploadAttachmentResult(attachment: uploaded))
+            return try reply(DaemonUploadAttachmentResult(attachment: uploaded))
 
         case SanttyDaemonMethod.attachmentGet:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonGetAttachmentParams.self, from: params)
             if let fetched = await manager.fetchImageAttachment(pathOrID: p.pathOrID) {
-                return try SanttyDaemonWireCodec.encodeValue(DaemonGetAttachmentResult(
+                return try reply(DaemonGetAttachmentResult(
                     attachmentID: fetched.attachmentID,
                     mimeType: fetched.mimeType,
                     base64Data: fetched.data.base64EncodedString()
                 ))
             }
-            return try SanttyDaemonWireCodec.encodeValue(DaemonGetAttachmentResult(
+            return try reply(DaemonGetAttachmentResult(
                 attachmentID: nil,
                 mimeType: nil,
                 base64Data: nil
@@ -292,7 +295,7 @@ private actor ClientSession {
                 query: p.query,
                 limit: p.limit
             )
-            return try SanttyDaemonWireCodec.encodeValue(DaemonListWorkspaceFilesResult(files: files))
+            return try reply(DaemonListWorkspaceFilesResult(files: files))
 
         case SanttyDaemonMethod.workspaceReadFile:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonReadWorkspaceFileParams.self, from: params)
@@ -301,7 +304,7 @@ private actor ClientSession {
                 path: p.path,
                 maxBytes: p.maxBytes
             )
-            return try SanttyDaemonWireCodec.encodeValue(DaemonReadWorkspaceFileResult(file: file))
+            return try reply(DaemonReadWorkspaceFileResult(file: file))
 
         case SanttyDaemonMethod.workspaceOpenInNeovim:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonOpenInNeovimParams.self, from: params)
@@ -312,50 +315,50 @@ private actor ClientSession {
                 column: p.column,
                 preferredPIDs: p.preferredPIDs
             )
-            return try SanttyDaemonWireCodec.encodeValue(result)
+            return try reply(result)
 
         case SanttyDaemonMethod.providersList:
             let providers = await manager.listAvailableProviders()
-            return try SanttyDaemonWireCodec.encodeValue(providers)
+            return try reply(providers)
 
         case SanttyDaemonMethod.sessionList:
             let list = await manager.listRuntimeSessions()
-            return try SanttyDaemonWireCodec.encodeValue(list)
+            return try reply(list)
 
         case SanttyDaemonMethod.sessionsSubscribe:
             await startSessionsSummarySubscription()
             let list = await manager.listRuntimeSessions()
-            return try SanttyDaemonWireCodec.encodeValue(list)
+            return try reply(list)
 
         case SanttyDaemonMethod.sessionsUnsubscribe:
             sessionsSummaryTask?.cancel()
             sessionsSummaryTask = nil
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.sessionEnsure:
             let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionEnsureRequest.self, from: params)
             let res = try await manager.ensureSession(req)
-            return try SanttyDaemonWireCodec.encodeValue(res)
+            return try reply(res)
 
         case SanttyDaemonMethod.sessionSubscribe:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonSubscribeSessionParams.self, from: params)
             let payload = try await subscribeToThread(threadID: p.threadID, epoch: p.epoch, afterSeq: p.afterSeq)
-            return try SanttyDaemonWireCodec.encodeValue(payload)
+            return try reply(payload)
 
         case SanttyDaemonMethod.sessionUnsubscribe:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             await unsubscribeFromThread(threadID: p.threadID)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.turnSend:
             let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionSendTurnRequest.self, from: params)
             try await manager.sendTurn(req)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.turnCancel:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             try await manager.cancelTurn(threadID: p.threadID)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.approvalRespond:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonApprovalRespondParams.self, from: params)
@@ -364,7 +367,7 @@ private actor ClientSession {
                 requestID: p.requestID,
                 decision: p.decision
             )
-            return try SanttyDaemonWireCodec.encodeValue(DaemonInteractionRespondResult(status: status))
+            return try reply(DaemonInteractionRespondResult(status: status))
 
         case SanttyDaemonMethod.questionRespond:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonQuestionRespondParams.self, from: params)
@@ -373,27 +376,27 @@ private actor ClientSession {
                 requestID: p.requestID,
                 resolution: p.resolution
             )
-            return try SanttyDaemonWireCodec.encodeValue(DaemonInteractionRespondResult(status: status))
+            return try reply(DaemonInteractionRespondResult(status: status))
 
         case SanttyDaemonMethod.sessionSetModel:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonSetModelParams.self, from: params)
             try await manager.setModel(threadID: p.threadID, modelID: p.modelID, reasoningEffort: p.reasoningEffort)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.sessionSetPermissionMode:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonSetPermissionModeParams.self, from: params)
             try await manager.setPermissionMode(threadID: p.threadID, mode: p.mode)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.sessionSwitchProvider:
             let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionSwitchProviderRequest.self, from: params)
             let res = try await manager.switchProvider(req)
-            return try SanttyDaemonWireCodec.encodeValue(res)
+            return try reply(res)
 
         case SanttyDaemonMethod.sessionStop:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             await manager.stopSession(threadID: p.threadID)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         case SanttyDaemonMethod.gitStatus:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonGitStatusParams.self, from: params)
@@ -401,12 +404,12 @@ private actor ClientSession {
                 workingDirectory: p.workingDirectory,
                 includeRemotePRLookup: p.includeRemotePRLookup
             )
-            return try SanttyDaemonWireCodec.encodeValue(status)
+            return try reply(status)
 
         case SanttyDaemonMethod.gitGenerateCommitMessage:
             let req = try SanttyDaemonWireCodec.decodeValue(GitGenerateCommitRequest.self, from: params)
             let suggestion = try await manager.gitWorkflowManager.generateCommitSuggestion(req)
-            return try SanttyDaemonWireCodec.encodeValue(suggestion)
+            return try reply(suggestion)
 
         case SanttyDaemonMethod.gitRunStackedAction:
             let req = try SanttyDaemonWireCodec.decodeValue(GitRunStackedActionRequest.self, from: params)
@@ -423,15 +426,15 @@ private actor ClientSession {
                     }
                 }
             }
-            return try SanttyDaemonWireCodec.encodeValue(result)
+            return try reply(result)
 
         case SanttyDaemonMethod.gitCancelAction:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonGitCancelParams.self, from: params)
             await manager.gitWorkflowManager.cancelAction(actionID: p.actionID)
-            return try SanttyDaemonWireCodec.encodeValue(DaemonEmptyResult())
+            return try reply(DaemonEmptyResult())
 
         default:
-            throw AgentTransportError("Unknown santtyd method: \(method)", kind: .unsupported)
+            throw AgentTransportError("Unknown santtyd method: \(request.method)", kind: .unsupported)
         }
     }
 

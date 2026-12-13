@@ -125,6 +125,42 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testReopeningLiveThreadDoesNotDisplayStaleSavedTurns() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        let adapter = ControlledIntegrationAdapter()
+        let service = InProcessAgentSessionService(threadStore: store, adapterFactory: { _ in adapter })
+        let id = UUID()
+        _ = try await service.ensureSession(AgentSessionEnsureRequest(
+            threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .codex)), workingDirectory: tempDir.path
+        ))
+        var stale = AgentThreadCoreState(threadID: id, providerID: .codex, workingDirectory: tempDir.path)
+        stale.beginUserTurn(turnID: "stale", text: "obsolete")
+        try await store.saveThread(stale.snapshotForPersistence())
+        try await service.sendTurn(AgentSessionSendTurnRequest(
+            threadID: id, turnID: "live", displayText: "current", wireText: "current"
+        ))
+        let pane = AgentSessionPaneController(
+            providerID: .codex, workingDirectory: tempDir.path, threadID: id,
+            threadStore: store, sessionService: service
+        )
+        let onChange = pane.state.onChange
+        pane.state.onChange = { [weak pane] in
+            XCTAssertFalse(pane?.state.turns.contains { $0.id == "stale" } == true)
+            onChange?()
+        }
+        pane.startIfNeeded()
+        for _ in 0..<80 {
+            if case .ready = pane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(pane.state.turns.map(\.id), ["live"])
+        XCTAssertTrue(pane.state.isBusy)
+        let starts = await adapter.startCount
+        XCTAssertEqual(starts, 1)
+        await adapter.finishTurn("live")
+        try await pane.closeHandle.finish(.detach)
+    }
+
     func testMultiPaneSyncAndSharedCloseDoesNotStopLiveSession() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("sync-store", isDirectory: true))
         let adapter = ControlledIntegrationAdapter(providerID: .codex)

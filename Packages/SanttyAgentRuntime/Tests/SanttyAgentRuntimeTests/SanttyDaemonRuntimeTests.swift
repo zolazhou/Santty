@@ -282,9 +282,85 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         try await client.sendTurn(AgentSessionSendTurnRequest(
             threadID: id, turnID: "next", displayText: "next", wireText: "next"
         ))
-        let snapshot = try await response.snapshot
-        XCTAssertEqual(snapshot.turns.first?.items, history.turns.first?.items)
+        let ensured = try await response
+        XCTAssertEqual(ensured.snapshot.turns.first?.items, history.turns.first?.items)
+        let subscription = try await client.subscribeSession(
+            threadID: id, epoch: ensured.epoch, afterSeq: ensured.latestSeq
+        )
+        XCTAssertNil(subscription.initial.snapshot)
+        var restored = ensured.snapshot
+        for envelope in subscription.initial.replayedEvents {
+            _ = restored.apply(envelope.event)
+        }
+        XCTAssertEqual(restored.turns.map(\.id), ["previous", "next"])
+        await subscription.unsubscribe()
         await adapter.finishTurn("next")
+    }
+
+    func testSubscribeKeepsOnlyEarlyNotificationsBeyondReplay() async throws {
+        let id = UUID()
+        let manager = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: tempDir))
+        let hello = SanttyDaemonRPCResponse(id: 1, result: try SanttyDaemonWireCodec.encodeValue(await manager.daemonInfo()))
+        func event(_ seq: UInt64) -> AgentSessionEventEnvelope {
+            AgentSessionEventEnvelope(threadID: id, epoch: 1, seq: seq, event: .turnStarted(turnID: "t\(seq)"))
+        }
+        let initial = AgentSessionSubscribePayload(
+            threadID: id, epoch: 1, latestSeq: 2, snapshot: nil, replayedEvents: [event(2)]
+        )
+        let reply = SanttyDaemonRPCResponse(id: 2, result: try SanttyDaemonWireCodec.encodeValue(initial))
+        func line(_ value: some Encodable) throws -> String {
+            String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        }
+        let pushes = try [2, 3].map { seq in
+            try line(SanttyDaemonRPCNotification(
+                method: SanttyDaemonMethod.notifySessionEvent,
+                params: SanttyDaemonWireCodec.encodeValue(event(UInt64(seq)))
+            ))
+        }
+        let client = SanttyDaemonClient(transport: .customStdio(
+            executablePath: "/bin/sh",
+            arguments: ["-c", """
+                read -r request && printf '%s\\n' "$1"
+                read -r request && printf '%s\\n' "$2" "$3" "$4"
+                read -r request && printf '%s\\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
+                read -r request
+                """, "fixture", try line(hello), pushes[0], pushes[1], try line(reply)]
+        ))
+        defer { Task { await client.disconnect() } }
+        let sub = try await client.subscribeSession(threadID: id, epoch: 1, afterSeq: 1)
+        await sub.unsubscribe()
+        XCTAssertEqual(sub.initial, initial)
+        var received: [AgentSessionEventEnvelope] = []
+        for await envelope in sub.events { received.append(envelope) }
+        XCTAssertEqual(received, [event(3)])
+    }
+
+    func testTypedThreadResponsesPreserveMissingHistoryAndFullSnapshotFallback() async throws {
+        let path = tempDir.appendingPathComponent("restore.sock").path
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        let manager = AgentRuntimeManager(threadStore: store, adapterFactory: { _ in MockDaemonAdapter() })
+        let server = SanttyDaemonServer(socketPath: path, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let client = SanttyDaemonClient(socketPath: path, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+
+        var history = AgentThreadCoreState(providerID: .codex, workingDirectory: tempDir.path)
+        let id = history.threadID
+        let missing = try await client.loadThread(id: id)
+        XCTAssertNil(missing)
+        history.beginUserTurn(turnID: "one", text: "中文 🐈")
+        _ = history.apply(.turnCompleted(turnID: "one", stopReason: .endTurn, usage: nil))
+        try await store.saveThread(history.snapshotForPersistence())
+        let loaded = try await client.loadThread(id: id)
+        XCTAssertEqual(loaded?.turns.first?.userText, "中文 🐈")
+        let ensured = try await client.ensureSession(AgentSessionEnsureRequest(
+            threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .codex)), workingDirectory: tempDir.path
+        ))
+        let sub = try await client.subscribeSession(threadID: id, epoch: ensured.epoch + 1, afterSeq: ensured.latestSeq)
+        XCTAssertEqual(sub.initial.snapshot?.turns, ensured.snapshot.turns)
+        XCTAssertTrue(sub.initial.replayedEvents.isEmpty)
+        await sub.unsubscribe()
     }
 
     func testDaemonSurvivesClientDisconnectAndReplaysMissedEventsAndPendingApproval() async throws {

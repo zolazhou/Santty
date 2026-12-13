@@ -115,6 +115,13 @@ public struct SanttyDaemonRPCError: Codable, Sendable, Equatable {
     }
 }
 
+// Keep large results typed all the way to the JSON encoder and decoder.
+struct SanttyDaemonRPCSuccess<Value: Codable>: Codable {
+    let jsonrpc: String
+    let id: UInt64
+    let result: Value
+}
+
 public struct SanttyDaemonRPCResponse: Codable, Sendable {
     public let jsonrpc: String
     public let id: UInt64

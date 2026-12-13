@@ -39,7 +39,7 @@ public actor SanttyDaemonClient: AgentSessionService {
     private var readerTask: Task<Void, Never>?
     private var connectTask: Task<any SanttyDaemonLineStream, Error>?
     private var nextRequestID: UInt64 = 0
-    private var pendingRequests: [UInt64: CheckedContinuation<AgentJSONValue, Error>] = [:]
+    private var pendingRequests: [UInt64: CheckedContinuation<Data, Error>] = [:]
 
     private struct ThreadSubEntry {
         let id: UUID
@@ -51,6 +51,7 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     private var threadSubscriptions: [UUID: [UUID: ThreadSubEntry]] = [:]
+    private var pendingSubscriptions: [UUID: (threadID: UUID, events: [AgentSessionEventEnvelope])] = [:]
     private var ensuredRequests: [UUID: AgentSessionEnsureRequest] = [:]
     private var sessionSummarySubscribers: [UUID: AsyncStream<[AgentRuntimeSessionSummary]>.Continuation] = [:]
     private var gitProgressHandlers: [String: @Sendable (GitActionProgressEvent) -> Void] = [:]
@@ -399,18 +400,31 @@ public actor SanttyDaemonClient: AgentSessionService {
                         let ensured = try await ensureSession(savedRequest)
                         let freshParams = try SanttyDaemonWireCodec.encodeValue(DaemonSubscribeSessionParams(
                             threadID: threadID,
-                            epoch: nil,
-                            afterSeq: nil
+                            epoch: ensured.epoch,
+                            afterSeq: ensured.latestSeq
                         ))
+                        let pendingID = UUID()
+                        pendingSubscriptions[pendingID] = (threadID, [])
+                        defer { pendingSubscriptions.removeValue(forKey: pendingID) }
                         let payload: AgentSessionSubscribePayload = try await call(
                             method: SanttyDaemonMethod.sessionSubscribe,
                             params: freshParams
                         )
+                        var snapshot = payload.snapshot ?? ensured.snapshot
+                        for envelope in payload.replayedEvents {
+                            _ = snapshot.apply(envelope.event)
+                        }
+                        var latestSeq = payload.latestSeq
+                        for envelope in pendingSubscriptions[pendingID]?.events ?? []
+                            where envelope.epoch == payload.epoch && envelope.seq > latestSeq {
+                            _ = snapshot.apply(envelope.event)
+                            latestSeq = envelope.seq
+                        }
                         let effectivePayload = AgentSessionSubscribePayload(
                             threadID: threadID,
                             epoch: payload.epoch,
-                            latestSeq: payload.latestSeq,
-                            snapshot: payload.snapshot ?? ensured.snapshot,
+                            latestSeq: latestSeq,
+                            snapshot: snapshot,
                             replayedEvents: []
                         )
                         deliverResubscribePayload(effectivePayload, for: threadID)
@@ -454,15 +468,21 @@ public actor SanttyDaemonClient: AgentSessionService {
 
     // MARK: - RPC Framing
 
+    private struct ResponseHeader: Decodable {
+        let jsonrpc: String
+        let id: UInt64
+        let error: SanttyDaemonRPCError?
+    }
+
     private func handleIncomingLine(_ line: Data) async {
         // Distinguish response (has "id") vs notification (has "method").
-        if let response = try? decoder.decode(SanttyDaemonRPCResponse.self, from: line) {
+        if let response = try? decoder.decode(ResponseHeader.self, from: line) {
             guard let cont = pendingRequests.removeValue(forKey: response.id) else { return }
             if let error = response.error {
                 let kind = error.kind.flatMap(AgentTransportError.Kind.init(rawValue:)) ?? .remoteError
                 cont.resume(throwing: AgentTransportError(error.message, kind: kind, code: error.code))
             } else {
-                cont.resume(returning: response.result ?? .null)
+                cont.resume(returning: line)
             }
             return
         }
@@ -491,6 +511,10 @@ public actor SanttyDaemonClient: AgentSessionService {
                     permissionMode: cached.permissionMode,
                     initialThread: nil
                 )
+            }
+            let waiting = pendingSubscriptions.keys.filter { pendingSubscriptions[$0]?.threadID == envelope.threadID }
+            for id in waiting {
+                pendingSubscriptions[id]?.events.append(envelope)
             }
             guard var entries = threadSubscriptions[envelope.threadID] else { return }
             for (subID, var entry) in entries {
@@ -528,7 +552,7 @@ public actor SanttyDaemonClient: AgentSessionService {
         }
     }
 
-    private func call<T: Decodable & Sendable>(
+    private func call<T: Codable & Sendable>(
         method: String,
         params: AgentJSONValue?,
         timeout: Duration = .seconds(30)
@@ -537,7 +561,7 @@ public actor SanttyDaemonClient: AgentSessionService {
         return try await callOnConnection(conn, method: method, params: params, timeout: timeout)
     }
 
-    private func callOnConnection<T: Decodable & Sendable>(
+    private func callOnConnection<T: Codable & Sendable>(
         _ conn: any SanttyDaemonLineStream,
         method: String,
         params: AgentJSONValue?,
@@ -548,7 +572,7 @@ public actor SanttyDaemonClient: AgentSessionService {
         let req = SanttyDaemonRPCRequest(id: reqID, method: method, params: params)
         let data = try encoder.encode(req)
 
-        let rawResult: AgentJSONValue = try await withCheckedThrowingContinuation { cont in
+        let rawResult: Data = try await withCheckedThrowingContinuation { cont in
             pendingRequests[reqID] = cont
             Task { [weak self] in
                 do {
@@ -567,7 +591,7 @@ public actor SanttyDaemonClient: AgentSessionService {
                 } catch {}
             }
         }
-        return try SanttyDaemonWireCodec.decodeValue(T.self, from: rawResult)
+        return try decoder.decode(SanttyDaemonRPCSuccess<T>.self, from: rawResult).result
     }
 
     private func failRequest(_ id: UInt64, error: Error) {
@@ -619,9 +643,7 @@ public actor SanttyDaemonClient: AgentSessionService {
 
     public func loadThread(id: UUID) async throws -> PersistedAgentThread? {
         let params = try SanttyDaemonWireCodec.encodeValue(DaemonThreadIDParams(threadID: id))
-        let raw: AgentJSONValue = try await call(method: SanttyDaemonMethod.threadGet, params: params)
-        if case .null = raw { return nil }
-        return try SanttyDaemonWireCodec.decodeValue(PersistedAgentThread.self, from: raw)
+        return try await call(method: SanttyDaemonMethod.threadGet, params: params)
     }
 
     public func saveThread(_ thread: PersistedAgentThread) async throws {
@@ -844,12 +866,15 @@ public actor SanttyDaemonClient: AgentSessionService {
             epoch: epoch,
             afterSeq: afterSeq
         ))
+        // The server can push events before the subscribe reply reaches this actor.
+        pendingSubscriptions[subID] = (threadID, [])
+        defer { pendingSubscriptions.removeValue(forKey: subID) }
         let payload: AgentSessionSubscribePayload = try await call(
             method: SanttyDaemonMethod.sessionSubscribe,
             params: params
         )
 
-        let entry = ThreadSubEntry(
+        var entry = ThreadSubEntry(
             id: subID,
             threadID: threadID,
             eventCont: eventCont,
@@ -857,6 +882,13 @@ public actor SanttyDaemonClient: AgentSessionService {
             lastEpoch: payload.epoch,
             lastSeq: payload.latestSeq
         )
+        for envelope in pendingSubscriptions[subID]?.events ?? [] {
+            guard envelope.epoch > entry.lastEpoch ||
+                    (envelope.epoch == entry.lastEpoch && envelope.seq > entry.lastSeq) else { continue }
+            entry.lastEpoch = envelope.epoch
+            entry.lastSeq = envelope.seq
+            eventCont.yield(envelope)
+        }
         threadSubscriptions[threadID, default: [:]][subID] = entry
 
         eventCont.onTermination = { [weak self] _ in

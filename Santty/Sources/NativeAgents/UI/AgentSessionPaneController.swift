@@ -2105,9 +2105,21 @@ final class AgentSessionPaneController: PaneControlling {
 
     private func performConnect(forceReconnect: Bool = false) async {
         guard !isClosed, !Task.isCancelled else { return }
+        var skippedHistory = false
         if needsInitialThreadLoad {
+            let id = state.threadID
+            // A live local session already has the authoritative history, including unfinished turns.
+            if !isRemote, resolvedLaunchSpec(for: state.providerID) != nil,
+               let live = try? await sessionService.listRuntimeSessions().first(where: { $0.threadID == id }),
+               live.providerID == state.providerID, case .ready = live.connectionState {
+                skippedHistory = true
+            }
+            guard !isClosed, !Task.isCancelled, state.threadID == id else { return }
             needsInitialThreadLoad = false
-            if let persisted = await loadPersistedThread(id: state.threadID) {
+            if skippedHistory {
+                restoredServiceThreadID = id
+            } else if let persisted = await loadPersistedThread(id: id) {
+                guard !isClosed, !Task.isCancelled, state.threadID == id else { return }
                 state.restore(from: persisted)
                 pendingResumeSessionID = state.resumableNativeSessionID(for: state.providerID) ?? pendingResumeSessionID
                 if let modelID = state.selectedModelID { pendingModelID = modelID }
@@ -2115,7 +2127,7 @@ final class AgentSessionPaneController: PaneControlling {
                 syncViews(immediate: true)
             }
         }
-        if pendingModelID == nil, state.turns.isEmpty, pendingResumeSessionID == nil,
+        if !skippedHistory, pendingModelID == nil, state.turns.isEmpty, pendingResumeSessionID == nil,
            let remembered = settingsStore.lastUsedModelSelection(for: state.providerID) {
             pendingModelID = remembered.modelID
             pendingReasoningEffort = pendingReasoningEffort ?? remembered.reasoningEffort
@@ -2211,9 +2223,9 @@ final class AgentSessionPaneController: PaneControlling {
             guard !isClosed, !Task.isCancelled else { return }
 
             let sub = try await sessionService.subscribeSession(
-                threadID: state.threadID,
-                epoch: nil,
-                afterSeq: nil
+                threadID: ensured.threadID,
+                epoch: ensured.epoch,
+                afterSeq: ensured.latestSeq
             )
             guard !isClosed, !Task.isCancelled else {
                 await sub.unsubscribe()
@@ -2262,6 +2274,12 @@ final class AgentSessionPaneController: PaneControlling {
             onStatePersistChange?(id)
         } catch {
             if !Task.isCancelled, !isClosed {
+                if skippedHistory {
+                    let id = state.threadID
+                    let persisted = await loadPersistedThread(id: id)
+                    guard !Task.isCancelled, !isClosed, state.threadID == id else { return }
+                    if let persisted { state.restore(from: persisted) }
+                }
                 let message: String
                 if let remote,
                    let transportError = error as? AgentTransportError,
