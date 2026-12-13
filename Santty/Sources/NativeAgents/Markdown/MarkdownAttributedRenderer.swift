@@ -255,6 +255,7 @@ final class MarkdownAttributedRenderer {
 
     private struct CacheKey: Hashable {
         let source: String
+        let isUserMessage: Bool
         let baseFontSize: CGFloat
         let bodyFontFamily: String?
         let codeFontFamily: String?
@@ -280,6 +281,7 @@ final class MarkdownAttributedRenderer {
         bodyFontFamily: String? = nil,
         codeFontFamily: String? = nil,
         scheme: MarkdownColorScheme? = nil,
+        isUserMessage: Bool = false,
         cacheable: Bool = true
     ) -> NSAttributedString {
         let activeScheme = scheme ?? MarkdownColorScheme.current
@@ -287,6 +289,7 @@ final class MarkdownAttributedRenderer {
         let normalizedCodeFamily = NativeAgentFontSettings.normalizedFontFamily(codeFontFamily)
         let key = CacheKey(
             source: source,
+            isUserMessage: isUserMessage,
             baseFontSize: baseFontSize,
             bodyFontFamily: normalizedBodyFamily,
             codeFontFamily: normalizedCodeFamily,
@@ -296,15 +299,18 @@ final class MarkdownAttributedRenderer {
             return hit
         }
 
-        let document = Document(parsing: source)
+        let document = Document(parsing: source, options: isUserMessage ? .disableSmartOpts : [])
         var visitor = AttributedMarkdownVisitor(
             baseFontSize: baseFontSize,
             bodyFontFamily: normalizedBodyFamily,
             codeFontFamily: normalizedCodeFamily,
-            scheme: activeScheme
+            scheme: activeScheme,
+            isUserMessage: isUserMessage
         )
-        let result = visitor.visit(document)
-        let trimmed = trimTrailingNewlines(result)
+        var trimmed = trimTrailingNewlines(visitor.visit(document))
+        if isUserMessage && trimmed.length == 0 {
+            trimmed = visitor.visitText(Text(source))
+        }
 
         if cacheable {
             if cache.count >= maxCacheEntries {
@@ -420,6 +426,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     let bodyFontFamily: String?
     let codeFontFamily: String?
     let scheme: MarkdownColorScheme
+    var isUserMessage = false
     var listDepth: Int = 0
     var inTableCell: Bool = false
 
@@ -443,7 +450,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     private var scale: CGFloat { baseFontSize / 13.0 }
 
     private var bodyLineSpacing: CGFloat {
-        max(3, (5.5 * scale).rounded())
+        isUserMessage ? max(2, (3 * scale).rounded()) : max(3, (5.5 * scale).rounded())
     }
 
     private func bodyParagraphStyle(
@@ -521,7 +528,17 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     mutating func visitSoftBreak(_ softBreak: SoftBreak) -> NSMutableAttributedString {
-        NSMutableAttributedString(string: " ", attributes: [.font: bodyFont, .foregroundColor: primaryTextColor])
+        // Keep prompt line breaks without adding paragraph spacing.
+        let separator = isUserMessage ? "\u{2028}" : " "
+        return NSMutableAttributedString(string: separator, attributes: [.font: bodyFont, .foregroundColor: primaryTextColor])
+    }
+
+    mutating func visitInlineHTML(_ inlineHTML: InlineHTML) -> NSMutableAttributedString {
+        isUserMessage ? visitText(Text(inlineHTML.rawHTML)) : defaultVisit(inlineHTML)
+    }
+
+    mutating func visitHTMLBlock(_ html: HTMLBlock) -> NSMutableAttributedString {
+        isUserMessage ? visitText(Text(html.rawHTML + "\n")) : defaultVisit(html)
     }
 
     mutating func visitLineBreak(_ lineBreak: LineBreak) -> NSMutableAttributedString {
@@ -764,7 +781,11 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         textTable.collapsesBorders = true
         textTable.hidesEmptyCells = false
         textTable.layoutAlgorithm = .fixedLayoutAlgorithm
-        textTable.setContentWidth(totalTableWidth, type: .absoluteValueType)
+        if isUserMessage {
+            textTable.setContentWidth(100, type: .percentageValueType)
+        } else {
+            textTable.setContentWidth(totalTableWidth, type: .absoluteValueType)
+        }
 
         let interiorBorderColor = scheme.tableGridBorder
         let headerDividerColor = scheme.tableHeaderDivider
@@ -794,7 +815,11 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
                 let bottomBorder: CGFloat = (includeOuterBorders || rowIndex < rowCount - 1) ? 1 : 0
 
                 let contentW = max(16, colWidths[colIndex] - hPad * 2 - (leftBorder + rightBorder) * 0.5)
-                block.setContentWidth(contentW, type: .absoluteValueType)
+                if isUserMessage {
+                    block.setContentWidth(100 * colWidths[colIndex] / totalTableWidth, type: .percentageValueType)
+                } else {
+                    block.setContentWidth(contentW, type: .absoluteValueType)
+                }
 
                 block.setWidth(hPad, type: .absoluteValueType, for: .padding, edge: .minX)
                 block.setWidth(hPad, type: .absoluteValueType, for: .padding, edge: .maxX)

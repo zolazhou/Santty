@@ -425,6 +425,80 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     }
 
     @MainActor
+    func testComposerMarkdownRevealsSourceAndPreservesUndoAndSubmission() async throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 560, height: 220))
+        let window = NSWindow(contentRect: composer.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = composer
+        defer { window.contentView = nil }
+        let editor = composer.textView
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        let source = """
+        # 修改建议
+        中文 😀 **重点** 和 `status`，参考 [说明](https://example.com)
+        - ~~删除~~ *保留*
+        > 引用
+
+        ```swift
+        let value = "**literal**"
+        ```
+        结束
+        """
+        composer.appendTextFromCLI(source)
+        let storage = try XCTUnwrap(editor.textStorage)
+        func attributes(_ token: String) throws -> [NSAttributedString.Key: Any] {
+            let range = try XCTUnwrap(editor.string.range(of: token))
+            return storage.attributes(at: NSRange(range, in: editor.string).location, effectiveRange: nil)
+        }
+        XCTAssertEqual(editor.string, source)
+        let bold = try XCTUnwrap(attributes("重点")[.font] as? NSFont)
+        XCTAssertTrue(NSFontManager.shared.traits(of: bold).contains(.boldFontMask))
+        XCTAssertEqual(try attributes("**")[.foregroundColor] as? NSColor, .clear)
+        XCTAssertNotNil(try attributes("status")[.backgroundColor])
+        XCTAssertNotNil(try attributes("删除")[.strikethroughStyle])
+        XCTAssertNotNil(try attributes("说明")[.underlineStyle])
+        XCTAssertEqual(try attributes("https")[.foregroundColor] as? NSColor, .clear)
+        XCTAssertEqual(try attributes("```swift")[.foregroundColor] as? NSColor, .clear)
+        XCTAssertNotEqual(try attributes("**literal")[.foregroundColor] as? NSColor, .clear)
+        let selected = (source as NSString).range(of: "重点")
+        editor.setSelectedRange(selected)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertNotEqual(try attributes("**")[.foregroundColor] as? NSColor, .clear)
+        XCTAssertEqual(editor.selectedRange(), selected)
+        editor.insertText("新内容", replacementRange: selected)
+        XCTAssertTrue(editor.string.contains("**新内容**"))
+        editor.undoManager?.undo()
+        XCTAssertEqual(editor.string, source)
+        var sent: String?
+        composer.onSend = { text, _ in sent = text }
+        editor.onSubmit?()
+        XCTAssertEqual(sent, source)
+        XCTAssertEqual(editor.string, "")
+        editor.insertText("新消息", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(try (attributes("新消息")[.font] as? NSFont)?.pointSize, composer.typography.composerInputFontSize)
+    }
+
+    @MainActor
+    func testComposerMarkdownWaitsForInputMethodCommit() async throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 480, height: 160))
+        let editor = composer.textView
+        editor.setMarkedText(
+            "**pin**", selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertTrue(editor.hasMarkedText())
+        let storage = try XCTUnwrap(editor.textStorage)
+        XCTAssertNotEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .clear)
+        editor.insertText("**拼音**", replacementRange: editor.markedRange())
+        XCTAssertEqual(editor.string, "**拼音**")
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .clear)
+    }
+
+    @MainActor
     func testComposerRemovesAddButtonHighlightsOnFileDragAndDisplaysDroppedFilesAtTop() throws {
         let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
         composer.layoutSubtreeIfNeeded()

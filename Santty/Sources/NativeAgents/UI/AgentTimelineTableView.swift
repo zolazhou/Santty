@@ -1554,6 +1554,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.identifier = AgentUserMessageCellView.reuseID
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
+            cell.onOpenFileLink = onOpenFileLink
             cell.onPreviewImage = { [weak self] paths, index in
                 guard let self else { return }
                 AgentImagePreviewController.shared.present(
@@ -1569,7 +1570,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 text: text,
                 imagePaths: imagePaths,
                 timestamp: timestamp,
-                typography: typography
+                typography: typography,
+                workingDirectory: workingDirectory
             )
             return cell
 

@@ -34,6 +34,7 @@ enum AgentComposerFileDrop {
 /// keyboard-driven shortcuts for the Agent Chat Composer.
 @MainActor
 final class AgentComposerTextView: NSTextView {
+    fileprivate lazy var markdown = AgentComposerMarkdown(editor: self)
     var onSubmit: (() -> Void)?
     var onTextHeightChange: (() -> Void)?
     var onFocusRequest: (() -> Void)?
@@ -82,13 +83,28 @@ final class AgentComposerTextView: NSTextView {
                 window.makeFirstResponder(self)
             }
         }
+        markdown.selectingWithMouse = true
         super.mouseDown(with: event)
+        markdown.selectingWithMouse = false
+        markdown.scheduleUpdate()
     }
 
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
         if result { onFocusRequest?() }
+        markdown.scheduleUpdate()
         return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        markdown.scheduleUpdate()
+        return result
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        markdown.scheduleUpdate()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -235,6 +251,7 @@ final class AgentComposerTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        markdown.render()
         needsDisplay = true
         onTextHeightChange?()
         onTextOrSelectionChange?()
@@ -1562,6 +1579,8 @@ final class AgentComposerView: NSView {
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.markdown.applyTypography(typography)
         textView.textContainerInset = NSSize(width: 8, height: 10)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -1681,6 +1700,7 @@ final class AgentComposerView: NSView {
         textView.string = updated
         let endLocation = (updated as NSString).length
         textView.setSelectedRange(NSRange(location: endLocation, length: 0))
+        textView.markdown.render()
         textView.needsDisplay = true
         handleTextHeightChange()
     }
@@ -1866,6 +1886,7 @@ final class AgentComposerView: NSView {
         var typing = textView.typingAttributes
         typing[.font] = inputFont
         textView.typingAttributes = typing
+        textView.markdown.applyTypography(typography)
         textView.needsDisplay = true
         for itemView in attachmentItemViews {
             itemView.updateTypography(typography)

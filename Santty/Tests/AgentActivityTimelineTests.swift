@@ -1623,8 +1623,49 @@ final class AgentActivityTimelineTests: XCTestCase {
     }
 
     @MainActor
+    func testUserMessageRendersMarkdownInsideBubble() throws {
+        let source = """
+        **检查** `status` 和 [文档](https://example.com)
+        git log --oneline <branch>
+
+        - [文件](Sources/App.swift#L2)
+
+        ```swift
+        let count = 1
+        ```
+
+        | Field | Value |
+        | --- | --- |
+        | count | 1 |
+        """
+        let width: CGFloat = 360
+        let height = AgentUserMessageCellView.requiredHeight(text: source, width: width)
+        let cell = AgentUserMessageCellView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        cell.configure(text: source)
+        cell.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(cell.subviews.flatMap(\.subviews).compactMap { $0 as? SelectableDisplayTextView }.first)
+        let rendered = view.attributedString()
+        func attributes(at label: String) throws -> [NSAttributedString.Key: Any] {
+            let range = try XCTUnwrap(rendered.string.range(of: label))
+            return rendered.attributes(at: NSRange(range, in: rendered.string).location, effectiveRange: nil)
+        }
+        XCTAssertTrue(rendered.string.hasPrefix("检查 status 和 文档\u{2028}git log --oneline <branch>"))
+        XCTAssertTrue(rendered.string.contains("let count = 1"))
+        XCTAssertEqual(try (attributes(at: "文档")[.link] as? URL)?.absoluteString, "https://example.com")
+        XCTAssertEqual(try (attributes(at: "文件")[.santtyFileLink] as? MarkdownFileLink)?.filePath, "Sources/App.swift")
+        let style = try XCTUnwrap(attributes(at: "Field")[.paragraphStyle] as? NSParagraphStyle)
+        XCTAssertTrue(style.textBlocks.first is NSTextTableBlock)
+        XCTAssertLessThanOrEqual(cell.footerFrame.maxY, height)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layout.ensureLayout(for: container)
+        XCTAssertLessThanOrEqual(layout.usedRect(for: container).maxX, view.bounds.width + 1)
+        XCTAssertLessThanOrEqual(layout.usedRect(for: container).maxY, view.bounds.height + 1)
+    }
+
+    @MainActor
     func testUserMessageHoverFooterTimestampAndCopy() throws {
-        let messageText = "在用户消息下方增加复制按钮和时间"
+        let messageText = "在**用户消息**下方增加复制按钮和时间"
         let timestamp = Date()
         let width: CGFloat = 680
         let height = AgentUserMessageCellView.requiredHeight(

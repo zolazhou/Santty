@@ -762,6 +762,7 @@ final class AgentUserMessageCellView: NSTableCellView {
 
     var onFocusClick: (() -> Void)? { didSet { textView.onFocusClick = onFocusClick } }
     var onReturnFocusToComposer: (() -> Void)? { didSet { textView.onReturnFocusToComposer = onReturnFocusToComposer } }
+    var onOpenFileLink: ((MarkdownFileLink) -> Void)? { didSet { textView.onOpenFileLink = onOpenFileLink } }
     var onPreviewImage: (([String], Int) -> Void)?
 
     var footerAlphaValue: CGFloat { footerView.alphaValue }
@@ -818,7 +819,8 @@ final class AgentUserMessageCellView: NSTableCellView {
         text: String,
         imagePaths: [String] = [],
         timestamp: Date? = nil,
-        typography: AgentPaneTypography = .default
+        typography: AgentPaneTypography = .default,
+        workingDirectory: String? = nil
     ) {
         let contentChanged = currentText != text
             || currentImagePaths != imagePaths
@@ -832,8 +834,10 @@ final class AgentUserMessageCellView: NSTableCellView {
 
         let hasText = !text.isEmpty
         bubbleView.isHidden = !hasText
+        textView.workingDirectory = workingDirectory
         if hasText {
-            textView.textStorage?.setAttributedString(Self.attributedText(text, typography: typography))
+            textView.applyMarkdownColorScheme(.current)
+            textView.setAttributedContent(Self.attributedText(text, typography: typography))
         }
 
         timestampLabel.font = typography.monospacedDigitFont(ofSize: typography.chromeScaled(11), weight: .regular)
@@ -1049,7 +1053,7 @@ final class AgentUserMessageCellView: NSTableCellView {
             let hPad: CGFloat = 15
             let vPad: CGFloat = 9
             let measured = SelectableDisplayTextView.measureSize(
-                for: Self.attributedText(currentText, typography: typography),
+                for: textView.attributedString(),
                 maxWidth: max(40, maxBubbleW - hPad * 2)
             )
             let bubbleW = min(maxBubbleW, max(44, measured.width + hPad * 2))
@@ -1165,13 +1169,13 @@ final class AgentUserMessageCellView: NSTableCellView {
     }
 
     static func attributedText(_ text: String, typography: AgentPaneTypography = .default) -> NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = max(2, (3 * typography.scale).rounded())
-        return NSAttributedString(string: text, attributes: [
-            .font: typography.bodyFont(ofSize: typography.userMessageFontSize, weight: .regular),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.94),
-            .paragraphStyle: style,
-        ])
+        MarkdownAttributedRenderer.shared.renderProse(
+            text,
+            baseFontSize: typography.userMessageFontSize,
+            bodyFontFamily: typography.bodyFontFamily,
+            codeFontFamily: typography.codeFontFamily,
+            isUserMessage: true
+        )
     }
 
     static func requiredHeight(
