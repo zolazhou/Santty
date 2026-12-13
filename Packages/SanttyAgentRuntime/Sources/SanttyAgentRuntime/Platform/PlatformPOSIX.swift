@@ -38,6 +38,39 @@ public enum PlatformPOSIX {
         #endif
     }
 
+    static func readLines(fd: Int32, maxLineBytes: Int, into continuation: AsyncStream<Data>.Continuation) {
+        var pending = Data()
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+
+        func emitLine() {
+            if pending.last == 13 { pending.removeLast() }
+            if !pending.isEmpty { continuation.yield(pending) }
+            pending = Data()
+        }
+
+        while true {
+            let count = read(fd: fd, buffer: &chunk, count: chunk.count)
+            if count < 0 {
+                if currentErrno() == EINTR { continue }
+                return
+            }
+            if count == 0 {
+                emitLine()
+                return
+            }
+            // Search only new bytes. Rescanning a growing session snapshot is quadratic.
+            var bytes = chunk[..<count]
+            while !bytes.isEmpty {
+                let end = bytes.firstIndex(of: 10) ?? bytes.endIndex
+                pending.append(contentsOf: bytes[..<end])
+                guard pending.count <= maxLineBytes else { return }
+                if end == bytes.endIndex { break }
+                emitLine()
+                bytes = bytes[(end + 1)...]
+            }
+        }
+    }
+
     public static func write(fd: Int32, buffer: UnsafeRawPointer, count: Int) -> Int {
         #if canImport(Darwin)
         Darwin.write(fd, buffer, count)

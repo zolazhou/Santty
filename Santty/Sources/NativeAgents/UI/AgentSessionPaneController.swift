@@ -348,6 +348,7 @@ final class AgentSessionPaneController: PaneControlling {
     private var pendingModelID: String?
     private var pendingReasoningEffort: String?
     private var needsInitialThreadLoad: Bool
+    private var restoredServiceThreadID: UUID?
     private var startedOnce = false
     private var isClosed = false
     private var isSubmittingCLIPrompt = false
@@ -1690,6 +1691,14 @@ final class AgentSessionPaneController: PaneControlling {
         }
     }
 
+    private func loadPersistedThread(id: UUID) async -> PersistedAgentThread? {
+        let loaded = try? await sessionService.loadThread(id: id)
+        restoredServiceThreadID = loaded?.summary.id
+        if let loaded { return loaded }
+        guard !isRemote else { return nil }
+        return await threadStore.loadThread(id: id)
+    }
+
     func loadThreadAsync(id threadID: UUID) async {
         guard !isClosed, !state.isBusy else { return }
         if threadID == state.threadID, !needsInitialThreadLoad {
@@ -1699,14 +1708,7 @@ final class AgentSessionPaneController: PaneControlling {
 
         // Check if thread is already live in santtyd OR persisted on disk.
         let liveRuntime = (try? await sessionService.listRuntimeSessions())?.first { $0.threadID == threadID }
-        let persisted: PersistedAgentThread?
-        if let loaded = try? await sessionService.loadThread(id: threadID) {
-            persisted = loaded
-        } else if !isRemote {
-            persisted = await threadStore.loadThread(id: threadID)
-        } else {
-            persisted = nil
-        }
+        let persisted = await loadPersistedThread(id: threadID)
         guard liveRuntime != nil || persisted != nil else { return }
 
         let oldThreadID = state.threadID
@@ -2105,15 +2107,7 @@ final class AgentSessionPaneController: PaneControlling {
         guard !isClosed, !Task.isCancelled else { return }
         if needsInitialThreadLoad {
             needsInitialThreadLoad = false
-            let persisted: PersistedAgentThread?
-            if let remote = try? await sessionService.loadThread(id: state.threadID) {
-                persisted = remote
-            } else if !isRemote {
-                persisted = await threadStore.loadThread(id: state.threadID)
-            } else {
-                persisted = nil
-            }
-            if let persisted {
+            if let persisted = await loadPersistedThread(id: state.threadID) {
                 state.restore(from: persisted)
                 pendingResumeSessionID = state.resumableNativeSessionID(for: state.providerID) ?? pendingResumeSessionID
                 if let modelID = state.selectedModelID { pendingModelID = modelID }
@@ -2190,6 +2184,8 @@ final class AgentSessionPaneController: PaneControlling {
             // Only pass settled (non-optimistic) turns as initialThread so an in-flight
             // optimistic user turn awaiting ensureConnected() is never treated as interrupted.
             let initialThreadForEnsure: PersistedAgentThread? = {
+                // Older daemons can stall reading a full history they just returned.
+                guard restoredServiceThreadID != state.threadID else { return nil }
                 let settledTurns = state.turns.filter { $0.id != pendingOptimisticTurn?.id }
                 guard !settledTurns.isEmpty else { return nil }
                 let full = state.snapshotForPersistence()

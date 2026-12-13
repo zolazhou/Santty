@@ -232,6 +232,61 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.seq), [4, 5])
     }
 
+    func testLineReaderHandlesChunkBoundariesAndLimits() async throws {
+        let url = tempDir.appendingPathComponent("frames")
+        let split = String(repeating: "x", count: 16_383)
+        for (input, expected) in [
+            ("\(split)\r\n\nnext\nlast\r", [split, "next", "last"]),
+            ("ok\n\(split)xx\nignored\n", ["ok"]),
+        ] {
+            try Data(input.utf8).write(to: url)
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let (lines, continuation) = AsyncStream<Data>.makeStream()
+            PlatformPOSIX.readLines(fd: file.fileDescriptor, maxLineBytes: 16_384, into: continuation)
+            continuation.finish()
+            var received: [Data] = []
+            for await line in lines { received.append(line) }
+            XCTAssertEqual(received, expected.map { Data($0.utf8) })
+        }
+    }
+
+    func testReattachLargeSession() async throws {
+        let socketPath = tempDir.appendingPathComponent("large.sock").path
+        let adapter = MockDaemonAdapter()
+        let manager = AgentRuntimeManager(
+            threadStore: AgentThreadStore(baseDirectory: tempDir),
+            isInProcess: false, socketPath: socketPath, adapterFactory: { _ in adapter }
+        )
+        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        var history = AgentThreadCoreState(providerID: .codex, workingDirectory: tempDir.path)
+        history.beginUserTurn(turnID: "previous", text: "test")
+        let text = String(repeating: "x", count: 11 * 1024 * 1024)
+        _ = history.apply(.textDelta(turnID: "previous", itemID: nil, delta: text))
+        _ = history.apply(.turnCompleted(turnID: "previous", stopReason: .endTurn, usage: nil))
+        let spec = try XCTUnwrap(AgentProviderLaunchSpec.builtIn(for: .codex))
+        let id = history.threadID
+        _ = try await manager.ensureSession(AgentSessionEnsureRequest(
+            threadID: id, launchSpec: spec, workingDirectory: tempDir.path,
+            initialThread: history.snapshotForPersistence()
+        ))
+
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+        let request = AgentSessionEnsureRequest(threadID: id, launchSpec: spec, workingDirectory: tempDir.path)
+        // A large restore and a small send share a single socket after relaunch.
+        async let response = client.ensureSession(request)
+        try await client.sendTurn(AgentSessionSendTurnRequest(
+            threadID: id, turnID: "next", displayText: "next", wireText: "next"
+        ))
+        let snapshot = try await response.snapshot
+        XCTAssertEqual(snapshot.turns.first?.items, history.turns.first?.items)
+        await adapter.finishTurn("next")
+    }
+
     func testDaemonSurvivesClientDisconnectAndReplaysMissedEventsAndPendingApproval() async throws {
         let socketPath = tempDir.appendingPathComponent("santtyd.sock").path
         let storeDir = tempDir.appendingPathComponent("threads", isDirectory: true)

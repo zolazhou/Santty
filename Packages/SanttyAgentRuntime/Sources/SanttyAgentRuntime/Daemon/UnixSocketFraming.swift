@@ -387,36 +387,7 @@ public final class UnixSocketLineConnection: SanttyDaemonLineStream, @unchecked 
     private func startReader() {
         readerQueue.async { [weak self] in
             guard let self else { return }
-            var pending = Data()
-            var chunk = [UInt8](repeating: 0, count: 16_384)
-
-            while true {
-                let count = PlatformPOSIX.read(fd: self.fd, buffer: &chunk, count: chunk.count)
-                if count > 0 {
-                    pending.append(contentsOf: chunk[0..<count])
-                    while let nl = pending.firstIndex(of: 10) {
-                        var line = Data(pending[..<nl])
-                        if line.last == 13 { line.removeLast() }
-                        pending.removeSubrange(...nl)
-                        if !line.isEmpty {
-                            self.continuation.yield(line)
-                        }
-                    }
-                    if pending.count > UnixSocketSupport.maxLineBytes {
-                        pending.removeAll(keepingCapacity: false)
-                        break
-                    }
-                } else if count == 0 {
-                    if !pending.isEmpty {
-                        if pending.last == 13 { pending.removeLast() }
-                        if !pending.isEmpty { self.continuation.yield(pending) }
-                    }
-                    break
-                } else {
-                    if PlatformPOSIX.currentErrno() == EINTR { continue }
-                    break
-                }
-            }
+            PlatformPOSIX.readLines(fd: self.fd, maxLineBytes: UnixSocketSupport.maxLineBytes, into: self.continuation)
             self.close()
         }
     }

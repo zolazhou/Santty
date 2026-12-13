@@ -203,43 +203,7 @@ public final class StdioLineTransport: AgentLineTransport, @unchecked Sendable {
         let maxLineBytes = configuration.maxLineBytes
         stdoutQueue.async { [weak self] in
             guard let self else { return }
-            let fd = self.stdoutHandle.fileDescriptor
-            var pending = Data()
-            var chunk = [UInt8](repeating: 0, count: 16_384)
-
-            while true {
-                let count = PlatformPOSIX.read(fd: fd, buffer: &chunk, count: chunk.count)
-                if count > 0 {
-                    pending.append(contentsOf: chunk[0..<count])
-                    while let newlineIndex = pending.firstIndex(of: 10) {
-                        var line = Data(pending[..<newlineIndex])
-                        if line.last == 13 { // Strip optional CR before LF
-                            line.removeLast()
-                        }
-                        pending.removeSubrange(...newlineIndex)
-                        if !line.isEmpty {
-                            self.continuation.yield(line)
-                        }
-                    }
-                    if pending.count > maxLineBytes {
-                        // Drop oversized corrupted frame to protect memory.
-                        pending.removeAll(keepingCapacity: false)
-                        break
-                    }
-                } else if count == 0 {
-                    // EOF
-                    if !pending.isEmpty {
-                        if pending.last == 13 { pending.removeLast() }
-                        if !pending.isEmpty {
-                            self.continuation.yield(pending)
-                        }
-                    }
-                    break
-                } else {
-                    if PlatformPOSIX.currentErrno() == EINTR { continue }
-                    break
-                }
-            }
+            PlatformPOSIX.readLines(fd: self.stdoutHandle.fileDescriptor, maxLineBytes: maxLineBytes, into: self.continuation)
             self.continuation.finish()
         }
     }
