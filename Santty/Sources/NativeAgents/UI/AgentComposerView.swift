@@ -1513,6 +1513,8 @@ final class AgentComposerView: NSView {
         outerCardView.addSubview(completionPanelView)
 
         embeddedCommandPaletteView.isHidden = true
+        // AppKit still solves the hidden palette's internal constraints when the pane changes parents.
+        embeddedCommandPaletteView.setFrameSize(embeddedCommandPaletteView.preferredContentSize)
         embeddedCommandPaletteView.onDismiss = { [weak self] in
             self?.onCommandPaletteDismiss?(true)
         }
@@ -2111,7 +2113,6 @@ final class AgentComposerView: NSView {
             embeddedCommandPaletteView.frame = NSRect(x: 0, y: 0, width: cardW, height: paletteH)
             innerY = paletteH + innerInset
         } else if !completionPanelView.items.isEmpty {
-            embeddedCommandPaletteView.frame = .zero
             approvalPanelView.frame = .zero
             questionPanelView.frame = .zero
             let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
@@ -2121,7 +2122,6 @@ final class AgentComposerView: NSView {
             completionPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: completionH)
             innerY = completionH + innerInset
         } else if approvalPanelView.hasPendingApproval {
-            embeddedCommandPaletteView.frame = .zero
             questionPanelView.frame = .zero
             completionPanelView.frame = .zero
             let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
@@ -2131,7 +2131,6 @@ final class AgentComposerView: NSView {
             approvalPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: approvalH)
             innerY = approvalH + innerInset
         } else if questionPanelView.hasPendingQuestion {
-            embeddedCommandPaletteView.frame = .zero
             approvalPanelView.frame = .zero
             completionPanelView.frame = .zero
             let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
@@ -2141,7 +2140,6 @@ final class AgentComposerView: NSView {
             questionPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: questionH)
             innerY = questionH + innerInset
         } else {
-            embeddedCommandPaletteView.frame = .zero
             completionPanelView.frame = .zero
             approvalPanelView.frame = .zero
             questionPanelView.frame = .zero

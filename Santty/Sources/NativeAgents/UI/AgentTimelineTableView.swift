@@ -78,7 +78,10 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private var isTurnPreviewShown = false
     private var expandedRowIDs = Set<String>()
     private var rawModeRowIDs = Set<String>()
-    private var cachedHeights: [HeightCacheKey: (width: Int, typography: AgentPaneTypography, isRaw: Bool, row: AgentTimelineRow, height: CGFloat)] = [:]
+    // Keep both docked and floating measurements without retaining every resize width.
+    private var cachedHeights: [HeightCacheKey: (
+        typography: AgentPaneTypography, isRaw: Bool, row: AgentTimelineRow, size: NSSize, previous: NSSize?
+    )] = [:]
     private var lastRenderedTurns: [AgentTurn] = []
     private var workingDirectory: String?
     private var isPinnedToBottom = true
@@ -141,6 +144,9 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     var turnPreviewSummary: String? { turnPreviewCardView.currentItem?.summary }
     var turnPreviewFrame: NSRect { turnPreviewCardView.frame }
     var hoveredAssistantTurnIDForTesting: String? { hoveredAssistantTurnID }
+    #if DEBUG
+    private(set) var heightMeasurementsForTesting = 0
+    #endif
 
     var bottomScrollPadding: CGFloat {
         ceil(Self.baseBottomScrollPadding * typography.chromeScale)
@@ -514,12 +520,6 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
         updateBottomBlurOverlay()
         updateTurnMinimap()
-        needsLayout = true
-    }
-
-    func invalidateLayoutForContainerChange() {
-        cachedHeights.removeAll(keepingCapacity: true)
-        lastLayoutContentWidth = 0
         needsLayout = true
     }
 
@@ -1315,7 +1315,6 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
         if widthChanged {
             lastLayoutContentWidth = contentWidth
-            cachedHeights.removeAll(keepingCapacity: true)
             if !rows.isEmpty {
                 performWithoutAnimation {
                     if tableView.numberOfRows == rows.count {
@@ -1433,16 +1432,21 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         guard rows.indices.contains(row) else { return 24 }
         let item = rows[row]
         let width = max(160, scrollView.contentSize.width)
-        let widthBucket = Int(width.rounded())
+        let columnWidth = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography).width
         let isShowingRaw = rawModeRowIDs.contains(item.id)
         let cacheKey = heightCacheKey(forRow: row, rowID: item.id)
+        var previous: NSSize?
         if let cached = cachedHeights[cacheKey],
-           cached.width == widthBucket,
            cached.typography == typography,
            cached.isRaw == isShowingRaw,
            cached.row == item {
-            return cached.height
+            if cached.size.width == columnWidth { return cached.size.height }
+            if let other = cached.previous, other.width == columnWidth { return other.height }
+            previous = cached.size
         }
+        #if DEBUG
+        heightMeasurementsForTesting += 1
+        #endif
         let height: CGFloat
         switch item {
         case let .userMessage(_, text, imagePaths, _):
@@ -1535,7 +1539,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         case let .turnChangesSummary(_, _, summary):
             height = AgentTurnChangesSummaryCellView.requiredHeight(summary: summary, typography: typography)
         }
-        cachedHeights[cacheKey] = (widthBucket, typography, isShowingRaw, item, height)
+        cachedHeights[cacheKey] = (typography, isShowingRaw, item, NSSize(width: columnWidth, height: height), previous)
         return height
     }
 

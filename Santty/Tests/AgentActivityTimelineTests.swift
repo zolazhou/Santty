@@ -1163,6 +1163,55 @@ final class AgentActivityTimelineTests: XCTestCase {
         }
     }
 
+    #if DEBUG
+    @MainActor
+    func testLargeTimelineReusesHeightsAcrossFocusAndFloating() throws {
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.debugLoadForTesting()
+        let window = NSWindow(contentRect: workspace.view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = workspace.view
+        workspace.newAgentSessionPane(nil)
+        let other = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.newAgentSessionPane(nil)
+        let pane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        let timeline = host.timelineView
+        workspace.view.layoutSubtreeIfNeeded()
+        for i in 0..<68 {
+            let id = "turn-\(i)"
+            pane.state.beginUserTurn(turnID: id, text: "Review changes \(i)")
+            let text = String(repeating: "Round **\(i)** 复核结果。Check the layout of `file.swift` when switching panes. ", count: 8)
+            pane.state.apply(.textDelta(turnID: id, itemID: id, delta: text))
+            pane.state.apply(.turnCompleted(turnID: id, stopReason: .endTurn, usage: nil))
+        }
+        timeline.update(state: pane.state, immediate: true)
+        pane.fitToSize()
+        let docked = timeline.heightMeasurementsForTesting
+        XCTAssertGreaterThan(docked, 0)
+
+        workspace.debugFocusPane(withID: other)
+        workspace.debugFocusPane(withID: pane.id)
+        pane.fitToSize()
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(timeline.heightMeasurementsForTesting, docked)
+
+        workspace.debugToggleFloatingPane()
+        workspace.view.layoutSubtreeIfNeeded()
+        let floating = timeline.heightMeasurementsForTesting
+        let scroll = try XCTUnwrap(timeline.subviews.first { $0 is NSScrollView } as? NSScrollView)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
+        XCTAssertEqual(floating - docked, table.numberOfRows)
+
+        workspace.debugToggleFloatingPane()
+        workspace.view.layoutSubtreeIfNeeded()
+        workspace.debugToggleFloatingPane()
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(timeline.heightMeasurementsForTesting, floating)
+        XCTAssertFalse(host.composerView.embeddedCommandPaletteView.frame.isEmpty)
+    }
+    #endif
+
     @MainActor
     func testZoomedNativeAgentRelayoutsTimelineRowsAndChromeAcrossFloatingAndDockedSwitch() throws {
         let hostWindow = NSWindow(

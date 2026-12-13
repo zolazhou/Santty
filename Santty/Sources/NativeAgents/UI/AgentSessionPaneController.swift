@@ -190,7 +190,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     func relayoutForContainerChange() {
         headerView.needsLayout = true
         composerView.needsLayout = true
-        timelineView.invalidateLayoutForContainerChange()
+        timelineView.needsLayout = true
         needsLayout = true
     }
 
