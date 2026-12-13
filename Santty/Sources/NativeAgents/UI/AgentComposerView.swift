@@ -2041,16 +2041,15 @@ final class AgentComposerView: NSView {
         if let isFloating {
             isFloatingPane = isFloating
         }
-        outerGlassView.blendingMode = .withinWindow
-        outerGlassView.material = .hudWindow
-        outerGlassView.state = .active
-        let tintAlpha: CGFloat = 0.24
+        let glass = outerCardView.updateGlassBackground(cornerRadius: 16) != nil
+        outerGlassView.isHidden = glass
+        outerTintView.isHidden = glass
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             outerCardView.layer?.backgroundColor = NSColor.clear.cgColor
-            outerCardView.layer?.borderWidth = 1
+            outerCardView.layer?.borderWidth = glass ? 0 : 1
             outerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            outerTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
+            outerTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
 
             if isDropHighlighted {
                 let accent = AppAppearanceSettings.accentColor

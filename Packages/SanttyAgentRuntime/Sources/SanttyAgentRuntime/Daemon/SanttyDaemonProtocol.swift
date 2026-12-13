@@ -45,6 +45,7 @@ public enum SanttyDaemonMethod {
     public static let daemonDrain = "daemon.drain"
 
     public static let threadList = "thread.list"
+    public static let threadRead = "thread.read"
     public static let threadGet = "thread.get"
     public static let threadSave = "thread.save"
     public static let threadDelete = "thread.delete"

@@ -160,6 +160,24 @@ public actor AgentThreadStore {
 
     public func loadThread(id: UUID) -> PersistedAgentThread? {
         guard let db = try? openDatabaseIfNeeded() else { return nil }
+        return loadThread(id: id, from: db)
+    }
+
+    /// An explicit GUI socket can read saved history even when the daemon is stopped.
+    /// Never initialize the schema or schedule maintenance from this compatibility path.
+    public func loadSavedThreadReadOnly(id: UUID) -> PersistedAgentThread? {
+        do {
+            let db = try SQLiteDatabase(fileURL: databaseURL, readOnly: true)
+            // Keep the summary, bindings and turns in one snapshot while a live daemon saves.
+            try db.execute("BEGIN DEFERRED")
+            defer { try? db.execute("ROLLBACK") }
+            return loadThread(id: id, from: db)
+        } catch {
+            return nil
+        }
+    }
+
+    private func loadThread(id: UUID, from db: SQLiteDatabase) -> PersistedAgentThread? {
         let idStr = id.uuidString
 
         let summarySQL = """

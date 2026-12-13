@@ -334,6 +334,7 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         rootView.frame = NSRect(x: 0, y: 0, width: Self.popoverWidth, height: Self.popoverHeight)
         rootView.onLayout = { [weak self] in self?.layoutSubviews() }
         rootView.onAppearanceChanged = { [weak self] in self?.updateAppearance() }
+        rootView.installPopoverBackground()
         self.view = rootView
         configureSubviews()
         applyStatusToUI()

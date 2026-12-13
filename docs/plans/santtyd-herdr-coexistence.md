@@ -21,7 +21,7 @@
 不选择“替换或 Fork `herdr-core`”的原因：
 
 1. **抽象域不同**：`herdr-core` 面向 PTY 终端（VT 屏幕状态、多端 `cols×rows` 仲裁、原始字节流与 credit 背压）；NativeAgent 面向非 PTY 裸 stdio + 有状态 JSON-RPC / NDJSON 事件流（结构化增量消息、工具调用 diff、双向审批请求、SQLite 历史检索）。
-2. **避免生态割裂与硬分叉维护成本**：`herdr-core` 目前处于 `0.1.x` 快速演进期；保留官方 `hc` 可以继续复用 `herdr-app` / 官方 Herdr 移动端的终端与布局同步，也不必独自背负 PTY holder、服务端 VT 状态机和 `hc machine` 远程隧道的长期维护。
+2. **避免生态割裂与硬分叉维护成本**。保留官方 `hc` 可以让 Santty 和其他 Herdr 客户端使用同一批终端，各自管理布局。PTY holder、服务端 VT 状态机和 `hc machine` 远程隧道继续由上游维护。
 3. **仅加通用 pipe 原语仍不够用**：一旦支持 Mac + 移动端多端并发或断线重连，后台进程必须理解标准化的会话状态机（`AgentSessionEvent`、`seq` 增量同步、pending approval 仲裁），不能只做原始字节透传。
 4. **复用现有代码资产**：`Santty/Sources/NativeAgents/` 已完整实现 `ACPAdapter`、`CodexAppServerAdapter`、`PiRPCAdapter`、`AgentThreadState` 与 `AgentThreadStore`（SQLite WAL + FTS5），协议边界清晰。
 
@@ -309,7 +309,7 @@ struct AgentSession: Codable, Sendable, Equatable {
   1. 发起长耗时 Agent turn（含连续 tool call），在执行中途 `kill -9` 杀掉 Santty GUI 进程并重新启动：重开后自动接回同一会话，断开期间产生的全部输出与 tool call 完整补齐，不重复执行 prompt。
   2. 在 Santty 退出期间触发工具审批请求：重开 Santty 后审批面板自动出现，点击允许后 turn 正常继续至完成。
   3. 同时打开两个视图/客户端订阅同一 `threadID`：一边发消息或审批，另一边实时同步且无重复提交。
-  4. `herdr-core` 终端功能、共享工作区同步与既有测试全部不受影响。
+  4. 保留 `herdr-core` 终端功能和 Santty 本地工作区持久化行为。
 
 ### Phase 2：Linux 交叉编译与远端 Workspace NativeAgent（当前下一阶段）
 

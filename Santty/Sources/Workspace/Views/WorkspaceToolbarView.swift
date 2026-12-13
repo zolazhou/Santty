@@ -7,14 +7,16 @@ private final class WorkspacePickerCell: NSPopUpButtonCell {
             .applying(.init(paletteColors: [.white])))
 
     override func drawBezel(withFrame frameRect: NSRect, in controlView: NSView) {
-        let path = NSBezierPath(roundedRect: controlView.bounds.insetBy(dx: 0.5, dy: 0.5),
-                                xRadius: WorkspaceTabButtonView.cornerRadius,
-                                yRadius: WorkspaceTabButtonView.cornerRadius)
-        NSColor.white.withAlphaComponent(isHighlighted ? 0.12 : 0.06).setFill()
-        path.fill()
-        NSColor.white.withAlphaComponent(0.10).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        if AppAppearanceSettings.uiStyle == .traditional {
+            let path = NSBezierPath(roundedRect: controlView.bounds.insetBy(dx: 0.5, dy: 0.5),
+                                    xRadius: WorkspaceTabButtonView.cornerRadius,
+                                    yRadius: WorkspaceTabButtonView.cornerRadius)
+            NSColor.white.withAlphaComponent(isHighlighted ? 0.12 : 0.06).setFill()
+            path.fill()
+            NSColor.white.withAlphaComponent(0.10).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
         // AppKit normally paints the popup arrow as part of its bezel.
         guard let arrow else { return }
         let size = arrow.size
@@ -49,6 +51,7 @@ final class WorkspaceToolbarView: NSView {
     private let workspaceSwitcherBackground = AppAppearanceDefaults.makeVibrancyView(
         tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
     )
+    private var workspaceSwitcherGlass: NSView?
     var onSelectWorkspace: ((String) -> Void)?
     private var selectedWorkspaceID: String?
 
@@ -157,6 +160,7 @@ final class WorkspaceToolbarView: NSView {
             height: toolbarHeight
         )
         workspaceSwitcherBackground.frame = workspaceSwitcher.frame
+        workspaceSwitcherGlass?.frame = workspaceSwitcher.frame
         let tabX = bounds.minX + switcherWidth + (switcherWidth > 0 ? spacing : 0)
         let tabWidth = max(0, statusX - tabX - (statusWidth > 0 ? spacing : 0))
         tabStripView.frame = NSRect(
@@ -205,8 +209,15 @@ final class WorkspaceToolbarView: NSView {
         needsLayout = true
     }
 
+    private func updateSwitcherBackground() {
+        workspaceSwitcherGlass = updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
+        workspaceSwitcherGlass?.frame = workspaceSwitcher.frame
+        workspaceSwitcherBackground.isHidden = workspaceSwitcherGlass != nil || !AppAppearanceSettings.isWindowHidden
+        workspaceSwitcher.needsDisplay = true
+    }
+
     func updateAppearance() {
-        workspaceSwitcherBackground.isHidden = !AppAppearanceSettings.isWindowHidden
+        updateSwitcherBackground()
         tabStripView.updateAppearance()
         for button in detachedPaneButtons.values {
             button.updateAppearance()
@@ -246,7 +257,7 @@ final class WorkspaceToolbarView: NSView {
         workspaceSwitcherBackground.layer?.cornerRadius = WorkspaceTabButtonView.cornerRadius
         workspaceSwitcherBackground.layer?.masksToBounds = true
         addSubview(workspaceSwitcherBackground, positioned: .below, relativeTo: workspaceSwitcher)
-        workspaceSwitcherBackground.isHidden = !AppAppearanceSettings.isWindowHidden
+        updateSwitcherBackground()
         workspaceSwitcher.controlSize = .regular
         workspaceSwitcher.bezelStyle = .roundRect
         workspaceSwitcher.heightAnchor.constraint(equalToConstant: toolbarHeight).isActive = true

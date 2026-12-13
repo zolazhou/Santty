@@ -183,6 +183,8 @@ let project = Project(
             ],
             settings: .settings(base: signingSettings.merging([
                 "PRODUCT_MODULE_NAME": "SanttyDaemon",
+                // The embedded helper must resolve the runtime after the app leaves DerivedData.
+                "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
                 "SKIP_INSTALL": "YES",
                 "ENABLE_HARDENED_RUNTIME": "YES",
             ]) { _, new in new })

@@ -20,9 +20,10 @@ use the exact same `send-text` + `send-key Enter` sequence.
    santty capabilities --json
    ```
 
-   Require `inputEnabled: true`. If false, tell the user to enable CLI terminal
-   input in **Santty → Settings → General** and stop. Do not change preferences
-   or bypass checks.
+   Require `capabilities.inputEnabled` for all reviews. Check
+   `capabilities.controlEnabled` only when creating a reviewer pane. If a required
+   permission is off, point the user to **Santty → Settings → General →
+   Command Line** and stop. Do not change preferences or bypass checks.
 
 2. Discover all panes once:
 
@@ -40,14 +41,44 @@ use the exact same `send-text` + `send-key Enter` sequence.
      `agentSession` or `terminal`. If neither variable matches a live pane, ask
      the user which pane is the Editor before proceeding.
 
-4. Identify **Reviewer's pane** (`reviewer_pane_id`):
-   - **If the user did NOT explicitly specify a reviewer pane**, always ask the
-     user first—even if only one other pane exists. List candidate
-     `agentSession` and `terminal` panes (excluding Editor's own pane) with
-     their `id`, `kind`, `name`/`title`, `workspaceName`, and `cwd`.
-   - If the user did specify a pane (by UUID, pane name, or unambiguous
-     reference), verify it in `santty list --json`, ensure it is not Editor's
-     own pane, and confirm its `kind` is `agentSession` or `terminal`.
+4. Choose **Reviewer** once and reuse `reviewer_pane_id` for every round.
+   - **Existing pane** — Resolve the user's UUID, pane name or unambiguous
+     reference in `santty list --json`. Verify it is an `agentSession` or
+     `terminal` distinct from Editor.
+   - **Agent CLI name only** — For requests like `santty-review using codex`
+     or `santty-review 用 claude`, start a new reviewer as described below.
+     Skip pane selection even if a matching agent is already running.
+   - **Missing or ambiguous target** — Ask the user to name an agent CLI or
+     choose an existing pane, even if only one candidate exists. List eligible
+     panes other than Editor with `id`, `kind`, `name`/`title`, `workspaceName`
+     and `cwd`.
+
+### Start a reviewer from a CLI name
+
+1. Accept a single executable name matching `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`.
+   Ask for the name alone if given flags or shell syntax. With pane control
+   enabled, split Editor's pane once and save the returned `paneID` as
+   `reviewer_pane_id`.
+
+   ```sh
+   santty pane split "$editor_pane_id" --direction right --type terminal --json
+   ```
+
+2. Check `santty read "$reviewer_pane_id" --tail 30 --json` for an idle shell
+   prompt. Build `launch_command` as one line that changes to the absolute
+   review directory and starts the requested CLI only if that succeeds.
+   Shell-quote the path for the target shell, e.g. `cd '/path/to/my project' && codex`.
+
+   ```sh
+   santty pane send-text "$reviewer_pane_id" --text "$launch_command" --json &&
+     santty pane send-key "$reviewer_pane_id" Enter --json
+   ```
+
+3. Before each round, read the pane and **verify the agent's own input
+   prompt** before sending review text. Limit startup checks to a few short attempts.
+   If startup fails, login or trust approval is needed, or readiness is unclear,
+   stop and report the pane ID and blocker. Never paste the request into a
+   shell, approve prompts for the user, or create another pane on retry.
 
 ## 2. How to send messages between panes
 

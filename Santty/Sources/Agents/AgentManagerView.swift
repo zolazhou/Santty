@@ -126,6 +126,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
         }
         list.onCancel = { [weak popover] in popover?.close() }
         let controller = NSViewController()
+        list.installPopoverBackground()
         controller.view = list
         popover.contentViewController = controller
         popover.behavior = .transient

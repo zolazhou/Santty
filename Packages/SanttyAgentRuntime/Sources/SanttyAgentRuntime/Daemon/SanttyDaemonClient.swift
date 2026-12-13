@@ -611,6 +611,12 @@ public actor SanttyDaemonClient: AgentSessionService {
         return try await call(method: SanttyDaemonMethod.threadList, params: params)
     }
 
+    public func readThread(_ request: AgentThreadReadRequest) async throws -> AgentThreadReadResult {
+        try request.validate()
+        let params = try SanttyDaemonWireCodec.encodeValue(request)
+        return try await call(method: SanttyDaemonMethod.threadRead, params: params)
+    }
+
     public func loadThread(id: UUID) async throws -> PersistedAgentThread? {
         let params = try SanttyDaemonWireCodec.encodeValue(DaemonThreadIDParams(threadID: id))
         let raw: AgentJSONValue = try await call(method: SanttyDaemonMethod.threadGet, params: params)

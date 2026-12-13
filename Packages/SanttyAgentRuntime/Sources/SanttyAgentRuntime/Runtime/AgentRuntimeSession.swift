@@ -34,6 +34,7 @@ public actor AgentRuntimeSession {
     private var lastNotableEvent: AgentRuntimeSessionNotableEvent?
     private var lastActivityAt: Date = Date()
     private var isStopped = false
+    private let daemonSocketPath: String?
 
     public init(
         threadID: UUID,
@@ -41,12 +42,14 @@ public actor AgentRuntimeSession {
         workingDirectory: String,
         permissionMode: NativeAgentPermissionMode,
         threadStore: AgentThreadStore,
+        daemonSocketPath: String? = nil,
         adapterFactory: @escaping AdapterFactory,
         onSummaryChange: @escaping SummaryChangeHandler
     ) {
         self.threadID = threadID
         self.launchSpec = launchSpec
         self.threadStore = threadStore
+        self.daemonSocketPath = daemonSocketPath
         self.adapterFactory = adapterFactory
         self.onSummaryChange = onSummaryChange
         self.core = AgentThreadCoreState(
@@ -218,9 +221,12 @@ public actor AgentRuntimeSession {
         let effectivePermission = request.permissionMode
         _ = core.updatePermissionMode(effectivePermission)
 
-        let resolvedSpec = AgentRuntimeManager
+        var resolvedSpec = AgentRuntimeManager
             .resolvingHostManagedAdapter(for: request.launchSpec)
             .mergingExtraEnvironment(["SANTTY_THREAD_ID": threadID.uuidString], overwrite: false)
+        if let daemonSocketPath {
+            resolvedSpec = resolvedSpec.mergingExtraEnvironment([SanttyDaemonPaths.socketEnvVar: daemonSocketPath])
+        }
         let nextAdapter = adapterFactory(resolvedSpec)
         self.adapter = nextAdapter
         core.markConnecting()

@@ -123,6 +123,19 @@ public actor AgentRuntimeManager {
         )
     }
 
+    /// A read never attaches a viewer, starts an agent, or changes the replay cursor.
+    public func readThread(_ request: AgentThreadReadRequest) async throws -> AgentThreadReadResult {
+        try request.validate()
+        if let session = sessions[request.threadID] {
+            let snapshot = await session.currentSnapshot()
+            return try AgentThreadReadFormatter.response(for: snapshot, request: request)
+        }
+        guard let stored = await threadStore.loadThread(id: request.threadID) else {
+            throw ThreadReadError.notFound
+        }
+        return try AgentThreadReadFormatter.response(for: stored, request: request)
+    }
+
     public func loadThread(id: UUID) async -> PersistedAgentThread? {
         await threadStore.loadThread(id: id)
     }
@@ -603,6 +616,7 @@ public actor AgentRuntimeManager {
             workingDirectory: workingDirectory,
             permissionMode: permissionMode,
             threadStore: threadStore,
+            daemonSocketPath: socketPath,
             adapterFactory: adapterFactory,
             onSummaryChange: { [weak self] summary in
                 await self?.handleSessionSummaryChange(summary)

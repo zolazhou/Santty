@@ -638,6 +638,72 @@ final class SanttyTests: XCTestCase {
         XCTAssertTrue(workspaceView.superview === rootView)
     }
 
+    func testUIStyleSwitchesExistingControlsAndRestoresTraditionalBackgrounds() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        let previousStyle = AppAppearanceSettings.uiStyle
+        defer { AppAppearanceSettings.uiStyle = previousStyle }
+        AppAppearanceSettings.uiStyle = .traditional
+
+        let toolbar = WorkspaceToolbarView(frame: NSRect(x: 0, y: 0, width: 640, height: 32))
+        let tab = WorkspaceTabButtonView()
+        let close = try XCTUnwrap(tab.subviews.compactMap { $0 as? NSButton }.first)
+        let detached = DetachedPaneStatusButtonView()
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        let composer = host.composerView
+        host.headerView.updateGitStatus(.init(isGitRepository: true, repoRoot: "/tmp/repo", branch: "main", files: []))
+        let git = try XCTUnwrap(host.headerView.gitActionAnchorView as? NSButton)
+        let picker = AgentFloatingPanelContainerView(contentView: NSView())
+        let review = AgentTurnDiffReviewContentView(
+            summary: AgentTurnChangesSummary(files: [
+                .init(path: "File.swift", kind: .modified, addedLines: 1, removedLines: 1,
+                      unifiedPatch: "@@ -1 +1 @@\n-old\n+new")
+            ]),
+            initialFileIndex: 0, typography: .default
+        )
+        review.onCommit = { _ in }
+        let viewer = try XCTUnwrap(review.subviews.compactMap { $0 as? AgentDiffViewerView }.first)
+        let actions = review.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        XCTAssertEqual(actions.count, 4)
+        let backgrounds: [NSView] = [
+            toolbar, toolbar.agentStatusButton, tab, detached,
+            composer.outerCardAnchorView, picker,
+        ]
+        for style in [AppAppearanceSettings.UIStyle.liquidGlass, .traditional] {
+            AppAppearanceSettings.uiStyle = style
+            toolbar.updateAppearance()
+            tab.updateAppearance()
+            detached.updateAppearance()
+            host.updateAppearance()
+            toolbar.layoutSubtreeIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            review.layoutSubtreeIfNeeded()
+            let glass = style == .liquidGlass
+            for view in backgrounds {
+                let effects = view.subviews.compactMap { $0 as? NSGlassEffectView }
+                XCTAssertEqual(effects.count, glass ? 1 : 0, "\(view)")
+                if let effect = effects.first {
+                    XCTAssertEqual(effect.frame, view === toolbar ? toolbar.workspaceSwitcher.frame : view.bounds)
+                    XCTAssertNil(effect.hitTest(.zero))
+                }
+            }
+            for button in actions + viewer.reviewButtons + [git, close] {
+                XCTAssertEqual(button.isBordered, glass)
+                XCTAssertEqual(button.bezelStyle == .glass, glass)
+                XCTAssertEqual(button.borderShape, .capsule)
+                if !button.isHidden {
+                    XCTAssertGreaterThan(button.bounds.height, 0)
+                    XCTAssertEqual(button.layer?.cornerRadius, button.bounds.height / 2)
+                }
+            }
+            let vibrancy = try XCTUnwrap(composer.outerCardAnchorView.subviews.first { $0 is NSVisualEffectView })
+            XCTAssertEqual(vibrancy.isHidden, glass)
+            let inner = composer.completionAnchorView
+            XCTAssertFalse(inner.subviews.contains { $0 is NSGlassEffectView })
+            XCTAssertEqual(inner.layer?.backgroundColor, NSColor.white.withAlphaComponent(0.085).cgColor)
+            XCTAssertEqual(inner.layer?.borderWidth, 1)
+        }
+    }
+
     func testAppearanceDefaultsUseBehindWindowVibrancy() {
         XCTAssertEqual(AppAppearanceDefaults.vibrancyMaterial, .hudWindow)
         XCTAssertEqual(AppAppearanceDefaults.vibrancyBlendingMode, .behindWindow)

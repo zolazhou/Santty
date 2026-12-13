@@ -66,6 +66,10 @@ final class AgentFloatingPanelContainerView: NSView {
 
         addSubview(contentHost)
         contentHost.addSubview(embeddedView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateAppearance),
+            name: AppAppearanceSettings.didChangeNotification, object: nil
+        )
         updateAppearance()
     }
 
@@ -84,9 +88,10 @@ final class AgentFloatingPanelContainerView: NSView {
         updateAppearance()
     }
 
-    private func updateAppearance() {
+    @objc private func updateAppearance() {
+        vibrancyView.isHidden = updateGlassBackground(cornerRadius: 12) != nil
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderWidth = 1
+            layer?.borderWidth = vibrancyView.isHidden ? 0 : 1
             layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
         }
     }

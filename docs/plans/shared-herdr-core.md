@@ -1,5 +1,7 @@
 # Santty 与 herdr-app 共享 herdr-core：调查与建议
 
+> 历史记录。Santty 已移除工作区布局同步、相关设置和校验脚本。下文保留当时的协议调查和迁移记录。当前版本仅在本机保存布局，详见 [Herdr Workspaces](../herdr.md)。
+
 ## 目标补充：移动端接续工作区
 
 后续明确的目标是：在 Herdr 移动端继续 Santty 的工作环境，包括 workspace/tab/terminal 的组织，而不只是访问终端池。对这个目标，应采用下文“共享工作区方案”；仅布局独立的方案不足以满足需求。

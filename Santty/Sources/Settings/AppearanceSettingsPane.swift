@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 struct AppearanceSettingsPane: View {
+    @State private var uiStyle = AppAppearanceSettings.uiStyle
     @Binding var accentColor: Color
     @Binding var activeTabBackgroundKind: ActiveTabBackgroundKind
     @Binding var activeTabSolidColor: Color
@@ -17,6 +18,19 @@ struct AppearanceSettingsPane: View {
 
     var body: some View {
         Form {
+            if #available(macOS 26.0, *) {
+                Section {
+                    Picker("UI Style", selection: $uiStyle) {
+                        Text("Traditional").tag(AppAppearanceSettings.UIStyle.traditional)
+                        Text("Liquid Glass").tag(AppAppearanceSettings.UIStyle.liquidGlass)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: uiStyle) { _, style in
+                        AppAppearanceSettings.uiStyle = style
+                    }
+                }
+            }
+
             Section(header: Text("Colors")) {
                 LabeledContent("Accent Color") {
                     HStack {

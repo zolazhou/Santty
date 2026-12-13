@@ -151,17 +151,16 @@ If the Agent has no Santty pane ID, use a pane or workspace UUID from
 --url <url> --focus` for a separate tab that is immediately selected. A split
 without `--focus` preserves keyboard focus. `created` confirms the pane exists.
 The browser reports page loading errors. The browser runs on the Mac, so
-forward remote preview ports to the Mac first. Use a Local workspace if the
-Herdr workspace layout is shared.
+forward remote preview ports to the Mac first.
 
 ## Cross-pane agent review (`santty-review`)
 
-When the user asks to run `santty-review` or have an agent in another Santty
-pane review your changes and loop until approved, read and follow
-[santty-review.md](santty-review.md) in this skill directory. Always ask the
-user to choose/confirm the reviewer pane if they did not explicitly name one,
-and yield your turn immediately after sending a review request so the reviewer
-can wake you back up via `santty pane send-text` and `santty pane send-key Enter`.
+For `santty-review` or iterative review by another Santty agent, follow
+[santty-review.md](santty-review.md). Use the specified reviewer pane, or
+start the named agent CLI in a new terminal pane (e.g. `santty-review using
+codex`). Ask the user to choose a pane or CLI if the target is missing or
+ambiguous. Yield immediately after each review request so the reviewer can
+wake you via `santty pane send-text` and `santty pane send-key Enter`.
 
 ## Use the evidence
 

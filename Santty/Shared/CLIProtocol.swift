@@ -37,6 +37,7 @@ struct CLIRequest: Codable, Sendable, Equatable {
     var startTurn: Int?
     var endTurn: Int?
     var includeTools: Bool?
+    var openThreadOnly: Bool?
 
     static let paneCommands = ["pane.new", "pane.split", "pane.close", "pane.focus", "pane.rename",
                                "pane.move", "pane.resize", "pane.equalize", "pane.send-text", "pane.send-key"]
@@ -44,6 +45,9 @@ struct CLIRequest: Codable, Sendable, Equatable {
     var isInput: Bool { command == "pane.send-text" || command == "pane.send-key" }
 
     func validate() throws {
+        if openThreadOnly != nil, command != "thread.read" {
+            throw CLIError("--app requires thread read.")
+        }
         if isMutation {
             try validatePaneCommand()
             return

@@ -9,6 +9,12 @@ import Foundation
 ///   most recent turns backwards, preserves tool-only / image-only / interrupted turns, and emits a
 ///   `santty thread read` pointer whenever history is omitted or summarized.
 public enum AgentContextHandoffBuilder {
+    #if os(Linux)
+    private static let threadReader = "santtyd thread read"
+    #else
+    private static let threadReader = "santty thread read"
+    #endif
+
     public enum Mode: Sendable, Equatable {
         case full
         case delta(sinceTurnID: String)
@@ -117,7 +123,7 @@ public enum AgentContextHandoffBuilder {
         if let threadID, !selection.didOmitTurns, selection.hadTruncatedOrSummarizedContent {
             let firstNum = eligibleTurns.first?.number ?? 1
             let lastNum = eligibleTurns.last?.number ?? priorTurns.count
-            footerNote = "\n\nNote: Full turn text and tool outputs are available on demand via `santty thread read \(threadID.uuidString) --start-turn \(firstNum) --end-turn \(lastNum) --include-tools`."
+            footerNote = "\n\nNote: Full turn text and tool outputs are available on demand via `\(threadReader) \(threadID.uuidString) --start-turn \(firstNum) --end-turn \(lastNum) --include-tools`."
         }
 
         let header = """
@@ -349,7 +355,7 @@ public enum AgentContextHandoffBuilder {
                 : "turns \(firstOmitted)–\(lastOmitted)"
             let notice: String
             if let threadID {
-                notice = "[... \(rangeText) (\(omittedCount) earlier turn(s)) omitted for context budget. Inspect on demand: `santty thread read \(threadID.uuidString) --start-turn \(firstOmitted) --end-turn \(lastOmitted)` (add `--include-tools` for full tool outputs/diffs) ...]"
+                notice = "[... \(rangeText) (\(omittedCount) earlier turn(s)) omitted for context budget. Inspect on demand: `\(threadReader) \(threadID.uuidString) --start-turn \(firstOmitted) --end-turn \(lastOmitted)` (add `--include-tools` for full tool outputs/diffs) ...]"
             } else {
                 notice = "[... \(rangeText) (\(omittedCount) earlier turn(s)) omitted for context budget ...]"
             }

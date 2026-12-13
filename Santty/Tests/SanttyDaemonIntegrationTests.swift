@@ -208,7 +208,10 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             threadStore: store,
             isInProcess: false,
             socketPath: socketPath,
-            adapterFactory: { _ in adapter }
+            adapterFactory: { spec in
+                XCTAssertEqual(spec.extraEnvironment["SANTTY_DAEMON_SOCKET"], socketPath)
+                return adapter
+            }
         )
         let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
         try await server.start()
@@ -263,6 +266,19 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         )
         let stopsAfterDetach = await adapter.stopCount
         XCTAssertEqual(stopsAfterDetach, 0)
+
+        // A read should see the live, unsaved delta without reattaching the pane.
+        let turnID = try XCTUnwrap(agentPane.state.turns.first?.id)
+        await adapter.emit(.textDelta(turnID: turnID, itemID: "background", delta: "Detached output"))
+        var latest = ""
+        for _ in 0..<40 {
+            latest = try await client.readThread(AgentThreadReadRequest(threadID: threadID)).text
+            if latest.contains("Detached output") { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(latest.contains("Detached output"))
+        let sessions = try await client.listRuntimeSessions()
+        XCTAssertEqual(sessions.first(where: { $0.threadID == threadID })?.subscriberCount, 0)
 
         // While detached, backend emits an approval request -> Agents panel shows waitingForUser.
         let req = AgentApprovalRequest(
@@ -435,6 +451,10 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
 
+        let openRequest = CLIRequest(command: "thread.read", threadID: threadID, openThreadOnly: true)
+        let openRead = try await workspace.handleCLIReadRequest(openRequest)
+        XCTAssertTrue(try XCTUnwrap(openRead.text).contains("Run remote linux build"))
+
         // Open a second split pane so closing the remote Agent pane doesn't close the window,
         // and choose "Keep Running in Background" (.detach).
         workspace.newBrowserPane(nil)
@@ -453,6 +473,13 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             workspace.debugAgentSnapshots.contains { $0.target == expectedTarget && $0.displayState == .running },
             "Detached remote session must appear in Agents panel isolated by coreID"
         )
+
+        do {
+            _ = try await workspace.handleCLIReadRequest(openRequest)
+            XCTFail("--app must not fall back to local history when the remote pane closes")
+        } catch let error as CLIError {
+            XCTAssertEqual(error.code, "thread_not_found")
+        }
 
         // Clicking the remote daemon entry reopens a remote pane bound to that same threadID!
         workspace.navigateToAgent(expectedTarget)

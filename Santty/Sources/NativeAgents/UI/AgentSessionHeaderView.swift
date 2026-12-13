@@ -68,7 +68,6 @@ final class AgentSessionHeaderView: NSView {
         gitActionButton.isBordered = false
         gitActionButton.refusesFirstResponder = true
         gitActionButton.wantsLayer = true
-        gitActionButton.layer?.cornerRadius = 6
         gitActionButton.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Git actions")?
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
         gitActionButton.imagePosition = .imageLeading
@@ -163,13 +162,15 @@ final class AgentSessionHeaderView: NSView {
         glassView.material = .hudWindow
         glassView.state = .active
         let tintAlpha: CGFloat = 0.42
+        gitActionButton.updateGlassBezel()
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             tintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
             bottomDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
             let hasDirty = (gitStatus?.files.isEmpty == false)
-            gitActionButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(hasDirty ? 0.11 : 0.06).cgColor
-            gitActionButton.layer?.borderWidth = 0.5
+            gitActionButton.layer?.backgroundColor = gitActionButton.isBordered
+                ? nil : NSColor.white.withAlphaComponent(hasDirty ? 0.11 : 0.06).cgColor
+            gitActionButton.layer?.borderWidth = gitActionButton.isBordered ? 0 : 0.5
             gitActionButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
         }
     }
@@ -206,6 +207,7 @@ final class AgentSessionHeaderView: NSView {
         var trailingLimitX = bounds.width - trailingRightPad
         if !gitActionButton.isHidden {
             let btnH = min(max(20, ceil(22 * typography.chromeScale)), max(20, h - 8))
+            gitActionButton.layer?.cornerRadius = btnH / 2
             let textW = ceil(gitActionButton.attributedTitle.size().width)
             let btnW = min(210, max(54, textW + 28))
             let btnX = max(leadingX + 12, bounds.width - trailingRightPad - btnW)

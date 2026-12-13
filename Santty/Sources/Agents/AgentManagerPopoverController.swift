@@ -31,6 +31,7 @@ final class AgentManagerPopoverController: NSObject, NSPopoverDelegate {
         }
 
         let viewController = NSViewController()
+        managerView.installPopoverBackground()
         viewController.view = managerView
         popover.contentViewController = viewController
         popover.behavior = .transient

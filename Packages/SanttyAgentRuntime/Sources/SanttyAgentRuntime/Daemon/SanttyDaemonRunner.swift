@@ -56,10 +56,22 @@ public enum SanttyDaemonCLI {
 
     private static let defaultUpdateRepo = "zolazhou/Santty"
 
+    // Consume the proxy's display hint once. It must not leak into agents or detached daemons.
+    static let commandName: String = {
+        let fromProxy = ProcessInfo.processInfo.environment["SANTTYD_CLI_NAME"] == "santty server"
+        unsetenv("SANTTYD_CLI_NAME")
+        return fromProxy ? "santty server" : "santtyd"
+    }()
+
     public static func run(arguments: [String] = CommandLine.arguments) async -> Int32 {
+        _ = commandName
+        if arguments.dropFirst().first == "thread" {
+            signal(SIGPIPE, SIG_IGN)
+            return await runThreadCommand(Array(arguments.dropFirst(2)))
+        }
         let options = parseOptions(arguments: arguments)
         if let unknown = options.unknownArgument {
-            fputs("santtyd: unknown argument '\(unknown)' (run 'santtyd help' for usage)\n", stderr)
+            fputs("santtyd: unknown argument '\(unknown)' (run '\(commandName) help' for usage)\n", stderr)
             return 2
         }
 
@@ -250,7 +262,7 @@ public enum SanttyDaemonCLI {
         Persistent NativeAgent runtime daemon for Santty.
 
         USAGE:
-          santtyd [COMMAND] [OPTIONS]
+          \(commandName) [COMMAND] [OPTIONS]
 
         COMMANDS:
           run                Run the daemon in the foreground (default when no command is given)
@@ -260,6 +272,7 @@ public enum SanttyDaemonCLI {
           status             Show daemon status, PID, version, and active session counts
           update             Update the santtyd binary and restart the running daemon
           connect            Bridge stdin/stdout to the Unix socket daemon (alias: --connect)
+          thread read <id>   Read a Native Agent thread (see thread --help)
           version            Print binary and protocol version (alias: --version)
           help               Show this help message (alias: -h, --help)
 
@@ -428,7 +441,7 @@ public enum SanttyDaemonCLI {
         print("  socket:          \(info.socketPath ?? options.socketPath)")
         print("  active sessions: \(info.activeSessionCount) (running turns: \(info.runningTurnCount))")
         if info.binaryVersion != AgentRuntimeManager.binaryVersion {
-            print("  note:            on-disk binary is \(AgentRuntimeManager.binaryVersion); run 'santtyd restart' to switch")
+            print("  note:            on-disk binary is \(AgentRuntimeManager.binaryVersion); run '\(commandName) restart' to switch")
         }
         if let providers {
             let installed = providers.filter(\.installed).map(\.displayName)
@@ -681,7 +694,7 @@ public enum SanttyDaemonCLI {
 
         if options.noRestart {
             if wasRunningInfo != nil {
-                print("Daemon is still running the previous binary; run 'santtyd restart' when ready.")
+                print("Daemon is still running the previous binary; run '\(commandName) restart' when ready.")
             }
             return 0
         }

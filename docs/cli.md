@@ -68,6 +68,55 @@ Sparkle updates. Reinstall the link after moving the app. Installation preserves
 unrelated files and symlinks already named `~/.local/bin/santty`.
 
 
+## Native Agent server and threads
+
+The installed `santty` link also runs the adjacent `santtyd` in the app bundle.
+Only `santty` needs to be on your PATH. The GUI can be closed. These commands
+use the daemon's local Unix socket and are independent of GUI CLI Access, pane
+control and terminal input permissions. Disabling GUI CLI Access does not
+revoke access to thread history through the daemon.
+
+```sh
+santty server --help
+santty server status --providers --json
+santty server start
+santty thread read <thread-id> --start-turn 2 --end-turn 4 --include-tools --json
+santty server stop --drain
+```
+
+`santty server` runs the daemon in the foreground. Arguments after `server`
+go directly to `santtyd`, preserving stdin, stdout, stderr and exit status.
+For example, `status` exits 1 when stopped, and `--connect` runs the stdio
+bridge. Use Santty's Check for Updates on macOS. An explicit `update --from`
+can replace the signed helper inside the app bundle.
+
+`santty thread read` is shorthand for `santty server thread read`. It reads
+the latest live session snapshot, including detached turns, or saved history
+on the same host. It never starts or restarts the daemon or attaches a viewer.
+Start the daemon first if stopped. After upgrading an older daemon without
+thread reads, restart it when idle. Find a thread UUID in `santty list --json`
+for an open Native Agent pane, or use `$SANTTY_THREAD_ID` inside the agent.
+
+Turn numbers are 1-based and inclusive. Supply at most 1,000 turns when
+specifying both bounds. Tool output and diffs require `--include-tools`.
+Text is capped at 256 KiB. JSON includes `threadID`, `title`, `totalTurns`,
+the returned `startTurn` and `endTurn` for nonempty results, `text` and
+`truncated`. Errors exit 1 with `error` and `errorCode` in JSON.
+
+- `--socket PATH` selects the daemon, overriding `SANTTY_DAEMON_SOCKET`
+  (default `~/.santty/run/santtyd.sock`). An inherited `SANTTY_CONTROL_SOCKET`
+  does not redirect daemon reads.
+- On Linux use `santtyd thread read <thread-id>` on the host owning the thread.
+  The CLI does not search other machines when a thread is missing.
+- To read an open remote pane through a running GUI, use
+  `santty thread read <thread-id> --app`. This requires GUI CLI Access and
+  uses the app socket. It fails if the pane is closed or multiple hosts match.
+  Existing callers specifying a GUI socket such as
+  `--socket /tmp/santty-<uid>/<pid>.sock` retain the original app routing.
+  Without an open pane, this legacy path reads saved local history directly
+  from the existing database without starting or draining a daemon.
+  To explicitly select a daemon at such a path, use `santty server thread read`.
+
 ## Pane control
 
 Restart Santty after updating. In **Settings → General → Command Line**, enable
@@ -141,9 +190,8 @@ browser shows loading and any page errors. Without `--focus`, keyboard focus
 stays where it was. Only pane-control permission is required.
 
 The browser loads the URL on the Mac running Santty. Forward a remote preview
-server's port to that Mac before opening its loopback URL. Open previews in a
-Local workspace when using Herdr workspace sharing, which supports terminal-only
-layouts. Check `supportsBrowserURL` in `santty capabilities --json` for support.
+server's port to that Mac before opening its loopback URL.
+Check `supportsBrowserURL` in `santty capabilities --json` for support.
 
 ## Terminal input
 
@@ -186,7 +234,7 @@ happened.
 
 ## Results, retries and compatibility
 
-All commands accept `--json` and `--socket PATH`. Errors exit 1. JSON errors include
+All app commands accept `--json` and `--socket PATH`. Errors exit 1. JSON errors include
 `error`, `errorCode` and, when available, `requestID`. Common codes include
 `permission_denied`, `pane_not_found`, `workspace_not_found`, `input_unavailable`,
 `unsupported_layout`, `confirmation_required`, `busy` and `persistence_failed`.

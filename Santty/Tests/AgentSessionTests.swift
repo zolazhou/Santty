@@ -401,6 +401,14 @@ final class AgentSessionTests: XCTestCase {
         let trigger = try XCTUnwrap(descendants(manager).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier().hasPrefix("agent.messages.") })
         try key(124, in: manager)
         let messages = try XCTUnwrap(managers().first { $0 !== manager })
+        let previousStyle = AppAppearanceSettings.uiStyle
+        defer { AppAppearanceSettings.uiStyle = previousStyle }
+        if #available(macOS 26.0, *) {
+            AppAppearanceSettings.uiStyle = .liquidGlass
+            for view in [manager, messages] {
+                XCTAssertTrue(view.subviews.contains { $0 is NSGlassEffectView })
+            }
+        }
         if NSApp.isActive { XCTAssertTrue(messages.window?.isKeyWindow == true) }
         XCTAssertTrue(messages.window?.firstResponder === messages)
         XCTAssertTrue(parent.isShown, "Opening messages must keep the containing Agents popover open")

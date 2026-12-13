@@ -817,14 +817,14 @@ final class AgentTurnPreviewCardView: NSView {
         if let isFloating {
             isFloatingPane = isFloating
         }
-        glassView.blendingMode = .withinWindow
-        glassView.material = .popover
-        glassView.state = .active
+        let glass = surfaceContainer.updateGlassBackground(cornerRadius: Self.cornerRadius) != nil
+        glassView.isHidden = glass
+        tintView.isHidden = glass
 
         let tintAlpha: CGFloat = 0.56
         effectiveAppearance.performAsCurrentDrawingAppearance {
             tintView.layer?.backgroundColor = NSColor(white: 0.14, alpha: tintAlpha).cgColor
-            surfaceContainer.layer?.borderWidth = 1
+            surfaceContainer.layer?.borderWidth = glass ? 0 : 1
             surfaceContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
 
             layer?.shadowColor = NSColor.black.cgColor

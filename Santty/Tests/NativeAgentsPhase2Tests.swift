@@ -329,9 +329,9 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         XCTAssertEqual(kwColor, MarkdownColorScheme.gruvboxDark.codeKeyword)
     }
 
-    // MARK: - SavedWorkspace Validation & Herdr Projection
+    // MARK: - SavedWorkspace Validation
 
-    func testSavedWorkspaceAllowsAgentSessionInLocalHerdrAndRejectsRemoteHerdr() throws {
+    func testSavedWorkspaceAllowsAgentSessionInLocalAndRemoteHerdr() throws {
         let tabID = UUID()
         let paneID = UUID()
         let agentPane = SavedWorkspace.Pane(
@@ -360,17 +360,6 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         localHerdr.workspaceKind = .herdr
         localHerdr.herdrRemote = nil
         XCTAssertNoThrow(try localHerdr.validate())
-
-        // Herdr shared workspace export must skip/reject workspaces containing non-terminal panes
-        let exportable = SavedWorkspace.LocalWorkspace(
-            id: UUID(),
-            name: "Local Herdr",
-            kind: .herdr,
-            herdrRemote: nil,
-            selectedTabID: tabID,
-            tabs: [tab]
-        )
-        XCTAssertThrowsError(try HerdrWorkspaceProjection.export(exportable, coreID: "core-1"))
 
         // Remote Herdr workspace (herdrRemote != nil) -> MUST now succeed for remote Linux santtyd panes
         var remoteHerdr = SavedWorkspace(selectedTabID: tabID, tabs: [tab])

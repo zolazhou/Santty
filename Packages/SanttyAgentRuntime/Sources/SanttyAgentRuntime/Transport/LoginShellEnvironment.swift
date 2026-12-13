@@ -87,7 +87,7 @@ public enum LoginShellEnvironment {
     }
 
     /// Exposes the local Santty CLI control socket to local native-agent child processes when
-    /// CLI access is enabled, enabling on-demand `santty thread read` lookups after handoffs.
+    /// GUI CLI access is enabled. Thread reads use the daemon socket independently.
     public static func applyingLocalCLIContext(
         to environment: [String: String],
         cliEnabled: Bool? = nil,

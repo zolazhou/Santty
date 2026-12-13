@@ -672,6 +672,7 @@ final class AgentDiffViewerView: NSView {
         headerBar.addSubview(rawToggleButton)
 
         copyButton.isBordered = false
+        copyButton.wantsLayer = presentationStyle == .reviewPane
         copyButton.refusesFirstResponder = true
         copyButton.target = self
         copyButton.action = #selector(copyTapped)
@@ -885,6 +886,8 @@ final class AgentDiffViewerView: NSView {
         updateRawButtonAppearance()
     }
 
+    var reviewButtons: [NSButton] { [rawToggleButton, copyButton] }
+
     private func updateRawButtonAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if isShowingRaw {
@@ -908,6 +911,11 @@ final class AgentDiffViewerView: NSView {
 
         // Header right buttons
         let btnH = max(18, ceil(headerH - 8))
+        if presentationStyle == .reviewPane {
+            for button in reviewButtons {
+                button.layer?.cornerRadius = btnH / 2
+            }
+        }
         let copyW = ceil(48 * typography.chromeScale)
         var rightCursor = bounds.width - 8 - copyW
         copyButton.frame = NSRect(x: rightCursor, y: floor((headerH - btnH) / 2), width: copyW, height: btnH)

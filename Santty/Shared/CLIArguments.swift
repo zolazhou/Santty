@@ -6,7 +6,6 @@ struct CLIInvocation {
       santty list [--json]
       santty read <pane-id> [--tail N | --start-line N --end-line M] [--json]
       santty search <pane-id> <text> [--ignore-case] [--limit N] [--json]
-      santty thread read <thread-id> [--start-turn N] [--end-turn M] [--include-tools] [--json]
       santty capabilities [--json]
       santty pane new --workspace <workspace-id> [--type terminal|browser|agents|workspaces] [--url URL] [--focus]
       santty pane split <pane-id> --direction left|right|up|down [--type TYPE] [--url URL] [--focus]
@@ -19,7 +18,12 @@ struct CLIInvocation {
       santty pane send-text <pane-id> (--text TEXT | --stdin)
       santty pane send-key <pane-id> <key>
 
-    All commands accept --socket PATH and --json. Pane commands require opt-in
+    Native Agent daemon (independent of the GUI):
+      santty server [COMMAND] [OPTIONS]   See santty server --help
+      santty thread read <thread-id> [--start-turn N] [--end-turn M] [--include-tools] [--json]
+      Thread reads use the daemon socket by default. Use --app for an open remote pane.
+
+    App commands accept --socket PATH and --json. Pane commands require opt-in
     control/input permissions in Settings → General. No implicit focus or Enter.
     --url requires --type browser and a full HTTP or HTTPS URL.
     Pane commands accept --request-id TOKEN to recover a result within 10 minutes
@@ -62,6 +66,7 @@ struct CLIInvocation {
             let flag = args.removeFirst()
             guard seen.insert(flag).inserted else { throw CLIError("Duplicate option: \(flag)") }
             switch flag {
+            case "--app" where command == "thread.read": result.request.openThreadOnly = true
             case "--json": result.json = true
             case "--socket": result.socket = try take("socket path")
             case "--request-id": result.request.requestID = try take("request ID")

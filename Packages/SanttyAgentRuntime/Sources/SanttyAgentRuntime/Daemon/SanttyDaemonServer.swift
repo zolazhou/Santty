@@ -188,6 +188,11 @@ private actor ClientSession {
                 let resultValue = try await self.dispatch(method: request.method, params: request.params)
                 let response = SanttyDaemonRPCResponse(id: request.id, result: resultValue, error: nil)
                 await self.sendResponse(response)
+            } catch let error as ThreadReadError {
+                await self.sendResponse(SanttyDaemonRPCResponse(
+                    id: request.id, result: nil,
+                    error: SanttyDaemonRPCError(code: error.rpcCode, message: error.localizedDescription)
+                ))
             } catch let transportError as AgentTransportError {
                 let response = SanttyDaemonRPCResponse(
                     id: request.id,
@@ -227,6 +232,10 @@ private actor ClientSession {
                 query: p.query
             )
             return try SanttyDaemonWireCodec.encodeValue(list)
+
+        case SanttyDaemonMethod.threadRead:
+            let request = try SanttyDaemonWireCodec.decodeValue(AgentThreadReadRequest.self, from: params)
+            return try SanttyDaemonWireCodec.encodeValue(await manager.readThread(request))
 
         case SanttyDaemonMethod.threadGet:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)

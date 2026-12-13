@@ -31,17 +31,19 @@ public final class SQLiteDatabase {
     private var handle: OpaquePointer?
     public let fileURL: URL
 
-    public init(fileURL: URL) throws {
+    public init(fileURL: URL, readOnly: Bool = false) throws {
         self.fileURL = fileURL
-        let dir = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: dir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
+        if !readOnly {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
 
         var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let mode = readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        let flags = mode | SQLITE_OPEN_FULLMUTEX
         let rc = sqlite3_open_v2(fileURL.path, &db, flags, nil)
         guard rc == SQLITE_OK, let db else {
             let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "Unable to open database"
@@ -52,6 +54,7 @@ public final class SQLiteDatabase {
 
         do {
             try execute("PRAGMA busy_timeout = \(Self.busyTimeoutMilliseconds);")
+            if readOnly { return }
             if try queryScalarInt("PRAGMA page_count;") == 0 {
                 try execute("PRAGMA auto_vacuum = INCREMENTAL;")
             }

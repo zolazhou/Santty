@@ -260,6 +260,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     private let copyAllButton = NSButton(title: "Copy Patch", target: nil, action: nil)
     private let commitButton = NSButton(title: "Commit…", target: nil, action: nil)
     private let closeButton = NSButton(title: "", target: nil, action: nil)
+    private var topBarButtons: [NSButton] { [openFileButton, copyAllButton, commitButton, closeButton] }
 
     private let sidebarBackgroundView = NSView()
     private let sidebarScrollView = NSScrollView()
@@ -310,6 +311,10 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         layer?.masksToBounds = true
 
         configureSubviews()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateAppearance),
+            name: AppAppearanceSettings.didChangeNotification, object: nil
+        )
         updateHeaderSummary()
         updateAppearance()
         selectFile(at: clamped)
@@ -370,7 +375,6 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         closeButton.isBordered = false
         closeButton.refusesFirstResponder = true
         closeButton.wantsLayer = true
-        closeButton.layer?.cornerRadius = 7
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close review")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
         closeButton.imageScaling = .scaleProportionallyDown
@@ -433,7 +437,6 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         button.isBordered = false
         button.refusesFirstResponder = true
         button.wantsLayer = true
-        button.layer?.cornerRadius = 6
         button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         button.contentTintColor = ListPaneStyle.primaryTextColor
         button.target = self
@@ -582,7 +585,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         updateAppearance()
     }
 
-    private func updateAppearance() {
+    @objc private func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.borderWidth = 1
             layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
@@ -592,9 +595,10 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
             sidebarBackgroundView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.02).cgColor
             verticalDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
 
-            for button in [openFileButton, copyAllButton, commitButton, closeButton] {
-                button.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.07).cgColor
-                button.layer?.borderWidth = 1
+            for button in topBarButtons + diffViewer.reviewButtons {
+                button.updateGlassBezel()
+                button.layer?.backgroundColor = button.isBordered ? nil : NSColor.white.withAlphaComponent(0.07).cgColor
+                button.layer?.borderWidth = button.isBordered ? 0 : 1
                 button.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
             }
         }
@@ -611,6 +615,9 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
 
         // Top bar right controls
         let btnH: CGFloat = 26
+        for button in topBarButtons {
+            button.layer?.cornerRadius = btnH / 2
+        }
         let btnY = floor((headerH - btnH) / 2)
         var rightCursor = bounds.width - 12
 

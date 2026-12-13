@@ -670,6 +670,9 @@ final class WorkspaceViewControllerTests: XCTestCase {
 
     @MainActor
     func testWorkspaceSwitcherHasItsOwnBackgroundInHiddenWindowMode() throws {
+        let previousStyle = AppAppearanceSettings.uiStyle
+        defer { AppAppearanceSettings.uiStyle = previousStyle }
+        AppAppearanceSettings.uiStyle = .traditional
         let previousValue = AppAppearanceSettings.isWindowHidden
         defer { AppAppearanceSettings.isWindowHidden = previousValue }
         AppAppearanceSettings.isWindowHidden = true
@@ -806,6 +809,9 @@ final class WorkspaceViewControllerTests: XCTestCase {
 
     func testHideWindowSettingControlsPaneAndTabVibrancy() async throws {
         try await MainActor.run {
+            let previousStyle = AppAppearanceSettings.uiStyle
+            defer { AppAppearanceSettings.uiStyle = previousStyle }
+            AppAppearanceSettings.uiStyle = .traditional
             AppAppearanceSettings.resetWindowHidden()
             let controller = Self.makeController()
             let focusedPaneID = try XCTUnwrap(controller.debugFocusedPaneID)
