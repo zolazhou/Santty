@@ -387,6 +387,9 @@ public struct DaemonGitCancelParams: Codable, Sendable {
 }
 
 public enum SanttyDaemonWireCodec {
+    // Live snapshots include full tool output that is shortened in persisted history.
+    static let maxResponseBytes = 128 * 1024 * 1024
+
     public static func encodeValue<T: Encodable>(_ value: T) throws -> AgentJSONValue {
         let data = try JSONEncoder().encode(value)
         return try JSONDecoder().decode(AgentJSONValue.self, from: data)

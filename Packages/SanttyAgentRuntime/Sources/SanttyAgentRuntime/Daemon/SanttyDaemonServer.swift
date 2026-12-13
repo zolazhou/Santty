@@ -216,7 +216,12 @@ private actor ClientSession {
 
     private func dispatch(_ request: SanttyDaemonRPCRequest) async throws -> Data {
         func reply<T: Codable>(_ result: T) throws -> Data {
-            try encoder.encode(SanttyDaemonRPCSuccess(jsonrpc: "2.0", id: request.id, result: result))
+            let data = try encoder.encode(SanttyDaemonRPCSuccess(jsonrpc: "2.0", id: request.id, result: result))
+            let limit = SanttyDaemonWireCodec.maxResponseBytes
+            guard data.count <= limit else {
+                throw AgentTransportError("santtyd response for '\(request.method)' exceeds the \(limit / 1_048_576) MiB limit.")
+            }
+            return data
         }
         let params = request.params
         switch request.method {
@@ -343,7 +348,12 @@ private actor ClientSession {
         case SanttyDaemonMethod.sessionSubscribe:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonSubscribeSessionParams.self, from: params)
             let payload = try await subscribeToThread(threadID: p.threadID, epoch: p.epoch, afterSeq: p.afterSeq)
-            return try reply(payload)
+            do {
+                return try reply(payload)
+            } catch {
+                await unsubscribeFromThread(threadID: p.threadID)
+                throw error
+            }
 
         case SanttyDaemonMethod.sessionUnsubscribe:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)

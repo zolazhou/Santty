@@ -311,7 +311,11 @@ public final class UnixSocketLineConnection: SanttyDaemonLineStream, @unchecked 
     private let lock = NSLock()
     private var isClosed = false
 
-    public init(fd: Int32, labelPrefix: String = "Santty.daemon.conn") {
+    public init(
+        fd: Int32,
+        labelPrefix: String = "Santty.daemon.conn",
+        maxLineBytes: Int = UnixSocketSupport.maxLineBytes
+    ) {
         self.fd = fd
         UnixSocketSupport.configureSocket(fd)
         let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
@@ -319,7 +323,7 @@ public final class UnixSocketLineConnection: SanttyDaemonLineStream, @unchecked 
         self.continuation = continuation
         self.readerQueue = DispatchQueue(label: "\(labelPrefix).reader", qos: .userInitiated)
         self.writerQueue = DispatchQueue(label: "\(labelPrefix).writer", qos: .userInitiated)
-        startReader()
+        startReader(maxLineBytes: maxLineBytes)
     }
 
     public func sendLine(_ line: Data) async throws {
@@ -384,10 +388,10 @@ public final class UnixSocketLineConnection: SanttyDaemonLineStream, @unchecked 
         }
     }
 
-    private func startReader() {
+    private func startReader(maxLineBytes: Int) {
         readerQueue.async { [weak self] in
             guard let self else { return }
-            PlatformPOSIX.readLines(fd: self.fd, maxLineBytes: UnixSocketSupport.maxLineBytes, into: self.continuation)
+            PlatformPOSIX.readLines(fd: self.fd, maxLineBytes: maxLineBytes, into: self.continuation)
             self.close()
         }
     }

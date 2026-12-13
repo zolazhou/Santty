@@ -264,8 +264,9 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
 
         var history = AgentThreadCoreState(providerID: .codex, workingDirectory: tempDir.path)
         history.beginUserTurn(turnID: "previous", text: "test")
-        let text = String(repeating: "x", count: 11 * 1024 * 1024)
-        _ = history.apply(.textDelta(turnID: "previous", itemID: nil, delta: text))
+        // Live snapshots can exceed 40 MiB. Keep the large item out of the assistant preview.
+        _ = history.apply(.notice(String(repeating: "x", count: 56 * 1024 * 1024)))
+        _ = history.apply(.textDelta(turnID: "previous", itemID: nil, delta: "done"))
         _ = history.apply(.turnCompleted(turnID: "previous", stopReason: .endTurn, usage: nil))
         let spec = try XCTUnwrap(AgentProviderLaunchSpec.builtIn(for: .codex))
         let id = history.threadID
@@ -293,6 +294,14 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
             _ = restored.apply(envelope.event)
         }
         XCTAssertEqual(restored.turns.map(\.id), ["previous", "next"])
+        do {
+            try await client.saveThread(history.snapshotForPersistence())
+            XCTFail("Oversized requests must be rejected before writing to the shared socket")
+        } catch let error as AgentTransportError {
+            XCTAssertEqual(error.kind, .protocolError)
+        }
+        let sessions = try await client.listRuntimeSessions()
+        XCTAssertEqual(sessions.first { $0.threadID == id }?.subscriberCount, 1)
         await subscription.unsubscribe()
         await adapter.finishTurn("next")
     }

@@ -171,10 +171,11 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     private func establishConnection() async throws -> any SanttyDaemonLineStream {
+        let maxLineBytes = SanttyDaemonWireCodec.maxResponseBytes
         switch transportMode {
         case let .unixSocket(targetSocket, dataDirectoryPath, autoLaunch, daemonExecutableProvider):
             if let fd = try? await Task.detached(operation: { try UnixSocketSupport.connectSocket(to: targetSocket) }).value {
-                let conn = UnixSocketLineConnection(fd: fd, labelPrefix: "Santty.daemon.client")
+                let conn = UnixSocketLineConnection(fd: fd, labelPrefix: "Santty.daemon.client", maxLineBytes: maxLineBytes)
                 return try await installAndVerifyConnection(conn, helloTimeout: .seconds(5), remoteLabel: nil, sshTarget: nil)
             }
 
@@ -202,7 +203,7 @@ public actor SanttyDaemonClient: AgentSessionService {
                 }
                 do {
                     let fd = try await Task.detached { try UnixSocketSupport.connectSocket(to: targetSocket) }.value
-                    let conn = UnixSocketLineConnection(fd: fd, labelPrefix: "Santty.daemon.client")
+                    let conn = UnixSocketLineConnection(fd: fd, labelPrefix: "Santty.daemon.client", maxLineBytes: maxLineBytes)
                     return try await installAndVerifyConnection(conn, helloTimeout: .seconds(5), remoteLabel: nil, sshTarget: nil)
                 } catch {
                     lastError = error
@@ -229,7 +230,8 @@ public actor SanttyDaemonClient: AgentSessionService {
                 executableURL: URL(fileURLWithPath: sshExecutablePath),
                 arguments: sshArgs,
                 workingDirectoryURL: FileManager.default.homeDirectoryForCurrentUser,
-                environment: ProcessInfo.processInfo.environment
+                environment: ProcessInfo.processInfo.environment,
+                maxLineBytes: maxLineBytes
             )
             let conn = try ProcessStdioDaemonConnection(configuration: config)
             return try await installAndVerifyConnection(
@@ -244,7 +246,8 @@ public actor SanttyDaemonClient: AgentSessionService {
                 executableURL: URL(fileURLWithPath: executablePath),
                 arguments: arguments,
                 workingDirectoryURL: FileManager.default.homeDirectoryForCurrentUser,
-                environment: environment ?? ProcessInfo.processInfo.environment
+                environment: environment ?? ProcessInfo.processInfo.environment,
+                maxLineBytes: maxLineBytes
             )
             let conn = try ProcessStdioDaemonConnection(configuration: config)
             return try await installAndVerifyConnection(
@@ -571,6 +574,10 @@ public actor SanttyDaemonClient: AgentSessionService {
         let reqID = nextRequestID
         let req = SanttyDaemonRPCRequest(id: reqID, method: method, params: params)
         let data = try encoder.encode(req)
+        let limit = UnixSocketSupport.maxLineBytes
+        guard data.count <= limit else {
+            throw AgentTransportError("santtyd request '\(method)' exceeds the \(limit / 1_048_576) MiB limit.")
+        }
 
         let rawResult: Data = try await withCheckedThrowingContinuation { cont in
             pendingRequests[reqID] = cont
