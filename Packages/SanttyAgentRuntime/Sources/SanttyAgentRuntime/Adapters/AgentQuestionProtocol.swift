@@ -394,7 +394,8 @@ public enum AgentQuestionProtocol {
     public static func parsePiUIQuestion(
         requestID: String,
         method: String,
-        payload: AgentJSONValue
+        payload: AgentJSONValue,
+        expiresAt: Date? = nil
     ) -> AgentQuestionRequest? {
         switch method {
         case "select":
@@ -419,7 +420,7 @@ public enum AgentQuestionProtocol {
                 inputKind: .singleSelect,
                 options: options
             )
-            return AgentQuestionRequest(id: requestID, questions: [item])
+            return AgentQuestionRequest(id: requestID, questions: [item], expiresAt: expiresAt)
 
         case "input", "editor":
             let title = trimmedNonEmpty(payload["title"]?.stringValue) ?? "Input required"
@@ -433,7 +434,7 @@ public enum AgentQuestionProtocol {
                 placeholder: placeholder,
                 defaultValue: prefill
             )
-            return AgentQuestionRequest(id: requestID, questions: [item])
+            return AgentQuestionRequest(id: requestID, questions: [item], expiresAt: expiresAt)
 
         default:
             return nil

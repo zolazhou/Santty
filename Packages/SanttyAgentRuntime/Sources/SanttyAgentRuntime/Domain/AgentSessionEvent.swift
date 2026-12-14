@@ -156,6 +156,7 @@ public struct AgentApprovalRequest: Codable, Sendable, Equatable, Identifiable {
     public let detail: String?
     public let kind: AgentToolCallKind
     public let options: [AgentApprovalOption]
+    public let expiresAt: Date?
     public let diffs: [AgentFileDiff]
 
     public init(
@@ -166,7 +167,8 @@ public struct AgentApprovalRequest: Codable, Sendable, Equatable, Identifiable {
         detail: String?,
         kind: AgentToolCallKind,
         options: [AgentApprovalOption],
-        diffs: [AgentFileDiff] = []
+        diffs: [AgentFileDiff] = [],
+        expiresAt: Date? = nil
     ) {
         self.id = id
         self.toolCallID = toolCallID
@@ -175,6 +177,7 @@ public struct AgentApprovalRequest: Codable, Sendable, Equatable, Identifiable {
         self.detail = detail
         self.kind = kind
         self.options = options
+        self.expiresAt = expiresAt
         self.diffs = diffs
     }
 }
@@ -239,17 +242,20 @@ public struct AgentQuestionRequest: Codable, Sendable, Equatable, Identifiable {
     public let toolCallID: String?
     public let title: String?
     public let questions: [AgentQuestionItem]
+    public let expiresAt: Date?
 
     public init(
         id: String,
         toolCallID: String? = nil,
         title: String? = nil,
-        questions: [AgentQuestionItem]
+        questions: [AgentQuestionItem],
+        expiresAt: Date? = nil
     ) {
         self.id = id
         self.toolCallID = toolCallID
         self.title = title
         self.questions = questions
+        self.expiresAt = expiresAt
     }
 }
 
@@ -512,9 +518,9 @@ public enum AgentSessionEvent: Codable, Sendable, Equatable {
     )
     case approvalRequested(AgentApprovalRequest)
     case approvalAutoApproved(AgentApprovalRequest, decision: AgentApprovalDecision)
-    case approvalResolved(requestID: String, decision: AgentApprovalDecision)
+    case approvalResolved(requestID: String, decision: AgentApprovalDecision, timedOut: Bool? = nil)
     case questionRequested(AgentQuestionRequest)
-    case questionResolved(requestID: String, resolution: AgentQuestionResolution)
+    case questionResolved(requestID: String, resolution: AgentQuestionResolution, timedOut: Bool? = nil)
     case planUpdated(turnID: String?, entries: [AgentPlanEntry])
     case turnCompleted(turnID: String?, stopReason: AgentStopReason, usage: AgentTokenUsage?)
     case turnChangesSummaryUpdated(turnID: String, summary: AgentTurnChangesSummary?)

@@ -1,5 +1,45 @@
 import AppKit
 
+@MainActor
+final class AgentDialogCountdown: NSTextField {
+    private var tick: Task<Void, Never>?
+    var expiresAt: Date? {
+        didSet { if expiresAt != oldValue { refresh() } }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refresh()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        tick?.cancel()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refresh()
+    }
+
+    private func refresh() {
+        tick?.cancel()
+        guard let expiresAt else {
+            stringValue = ""
+            return
+        }
+        let remaining = max(0, expiresAt.timeIntervalSinceNow)
+        let seconds = ceil(remaining)
+        stringValue = String(format: "%.0fs", seconds)
+        textColor = seconds <= 10 ? .systemOrange : ListPaneStyle.secondaryTextColor
+        guard remaining > 0, window != nil, !isHiddenOrHasHiddenAncestor else { return }
+        tick = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(remaining - seconds + 1)) } catch { return }
+            self?.refresh()
+        }
+    }
+}
+
 /// Interactive approval card supporting both standalone docked presentation and embedded rendering
 /// inside `AgentComposerView`'s darker outer frosted-glass shell.
 /// Features an attention-badged header, optional safety/reason subtitle, syntax-highlighted command preview,
@@ -22,6 +62,7 @@ final class AgentApprovalPanelView: NSView {
     private let iconView = NSImageView()
     private let attentionDotView = NSView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    let countdown = AgentDialogCountdown(labelWithString: "")
     private let queueBadgeLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let detailBox = FlippedContainerView()
@@ -115,6 +156,9 @@ final class AgentApprovalPanelView: NSView {
         queueBadgeLabel.textColor = ListPaneStyle.tertiaryTextColor
         queueBadgeLabel.alignment = .right
         cardView.addSubview(queueBadgeLabel)
+        countdown.font = queueBadgeLabel.font
+        countdown.alignment = .right
+        cardView.addSubview(countdown)
 
         subtitleLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
         subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
@@ -175,6 +219,7 @@ final class AgentApprovalPanelView: NSView {
         titleLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
         subtitleLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
         queueBadgeLabel.font = typography.codeFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
+        countdown.font = queueBadgeLabel.font
         skipButton.applyTypography(typography)
         submitButton.applyTypography(typography)
         if let request = currentRequest {
@@ -196,6 +241,7 @@ final class AgentApprovalPanelView: NSView {
     func update(pendingApprovals: [AgentApprovalRequest]) {
         queueCount = pendingApprovals.count
         let next = pendingApprovals.first
+        countdown.expiresAt = next?.expiresAt
         let hadFocusedDescendant: Bool = {
             guard next == nil, let view = window?.firstResponder as? NSView else { return false }
             return view.isDescendant(of: self)
@@ -400,6 +446,7 @@ final class AgentApprovalPanelView: NSView {
         )
 
         titleLabel.frame = plan.titleFrame
+        countdown.frame = plan.countdownFrame
         if !queueBadgeLabel.isHidden {
             queueBadgeLabel.frame = plan.badgeFrame
         }
@@ -551,6 +598,7 @@ final class AgentApprovalPanelView: NSView {
         let iconFrame: NSRect
         let titleFrame: NSRect
         let badgeFrame: NSRect
+        let countdownFrame: NSRect
         let subtitleFrame: NSRect
         let diffBoxFrame: NSRect?
         let detailBoxFrame: NSRect?
@@ -576,11 +624,12 @@ final class AgentApprovalPanelView: NSView {
         // 1. Header row
         let iconSize = ceil(17 * typography.chromeScale)
         let iconGap: CGFloat = 8
+        let countdownW: CGFloat = request.expiresAt == nil ? 0 : ceil(58 * typography.chromeScale)
         let hasBadge = queueCount > 1
         let badgeH = max(16, ceil(typography.approvalBadgeFontSize + 5))
         let badgeW: CGFloat = hasBadge ? ceil(46 * typography.chromeScale) : 0
         let titleX = padX + iconSize + iconGap
-        let titleW = max(40, cardWidth - padX - badgeW - (hasBadge ? 6 : 0) - titleX)
+        let titleW = max(40, cardWidth - padX - countdownW - badgeW - (hasBadge ? 6 : 0) - titleX)
         let formattedTitle = Self.formattedTitle(request.title)
         let titleFont = typography.bodyFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
         let singleLineTitleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 3)
@@ -598,7 +647,7 @@ final class AgentApprovalPanelView: NSView {
         )
         let titleFrame = NSRect(x: titleX, y: padTop, width: titleW, height: titleH)
         let badgeFrame = NSRect(
-            x: cardWidth - padX - badgeW,
+            x: cardWidth - padX - countdownW - badgeW,
             y: padTop + floor((singleLineTitleH - badgeH) / 2),
             width: badgeW,
             height: badgeH
@@ -729,6 +778,7 @@ final class AgentApprovalPanelView: NSView {
             iconFrame: iconFrame,
             titleFrame: titleFrame,
             badgeFrame: badgeFrame,
+            countdownFrame: NSRect(x: badgeFrame.maxX, y: badgeFrame.minY, width: countdownW, height: badgeH),
             subtitleFrame: subtitleFrame,
             diffBoxFrame: diffBoxFrame,
             detailBoxFrame: detailBoxFrame,

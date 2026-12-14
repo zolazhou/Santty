@@ -22,6 +22,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     private let cardView = FlippedContainerView()
     private let glassBackgroundView = NSVisualEffectView()
     private let glassTintView = NSView()
+    let countdown = AgentDialogCountdown(labelWithString: "")
     private let eyebrowLabel = NSTextField(labelWithString: "")
     private let promptLabel = NSTextField(wrappingLabelWithString: "")
     private let hintLabel = NSTextField(labelWithString: "")
@@ -110,6 +111,9 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         eyebrowLabel.maximumNumberOfLines = 1
         eyebrowLabel.isHidden = true
         cardView.addSubview(eyebrowLabel)
+        countdown.font = typography.codeFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
+        countdown.alignment = .right
+        cardView.addSubview(countdown)
 
         promptLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize + 1, weight: .semibold)
         promptLabel.textColor = ListPaneStyle.primaryTextColor
@@ -168,6 +172,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         promptLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize + 1, weight: .semibold)
         hintLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
         textInputField?.font = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .regular)
+        countdown.font = typography.codeFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
         progressView.applyTypography(typography)
         skipButton.applyTypography(typography)
         primaryButton.applyTypography(typography)
@@ -180,6 +185,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     func update(pendingQuestions: [AgentQuestionRequest]) {
         queueCount = pendingQuestions.count
         let next = pendingQuestions.first
+        countdown.expiresAt = next?.expiresAt
         let hadFocusedDescendant: Bool = {
             guard next == nil, let view = window?.firstResponder as? NSView else { return false }
             return view.isDescendant(of: self)
@@ -460,6 +466,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
             eyebrowLabel.frame = plan.eyebrowFrame
         }
         promptLabel.frame = plan.promptFrame
+        countdown.frame = plan.countdownFrame
         if !hintLabel.isHidden {
             hintLabel.frame = plan.hintFrame
         }
@@ -858,6 +865,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     private struct LayoutPlan {
         let cardHeight: CGFloat
         let eyebrowFrame: NSRect
+        let countdownFrame: NSRect
         let promptFrame: NSRect
         let hintFrame: NSRect
         let bodyFrame: NSRect
@@ -885,25 +893,31 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
 
         var y = padTop
 
+        let countdownW: CGFloat = request.expiresAt == nil ? 0 : ceil(58 * typography.chromeScale)
+        let countdownFrame = NSRect(
+            x: cardWidth - padX - countdownW, y: y, width: countdownW, height: ceil(typography.approvalBadgeFontSize + 5)
+        )
+
         // 1. Optional eyebrow
         var eyebrowFrame = NSRect.zero
         if !eyebrowLabel.isHidden {
             let font = typography.bodyFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
             let h = ceil(font.ascender - font.descender + font.leading + 2)
-            eyebrowFrame = NSRect(x: padX, y: y, width: innerW, height: h)
+            eyebrowFrame = NSRect(x: padX, y: y, width: innerW - countdownW, height: h)
             y += h + 4
         }
 
-        // 2. Bold question prompt (full width, no close button)
+        // 2. Reserve space for the countdown on the first visible line.
+        let promptW = eyebrowLabel.isHidden ? innerW - countdownW : innerW
         let promptFont = typography.bodyFont(ofSize: typography.approvalTitleFontSize + 1, weight: .semibold)
         let promptH = AgentQuestionLabelMetrics.measureHeight(
             text: question.prompt,
             font: promptFont,
-            width: innerW,
+            width: promptW,
             maximumNumberOfLines: 4,
             minLineExtra: 3
         )
-        let promptFrame = NSRect(x: padX, y: y, width: innerW, height: promptH)
+        let promptFrame = NSRect(x: padX, y: y, width: promptW, height: promptH)
         y += promptH
 
         // 3. Optional multi-select hint
@@ -992,6 +1006,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         return LayoutPlan(
             cardHeight: cardHeight,
             eyebrowFrame: eyebrowFrame,
+            countdownFrame: countdownFrame,
             promptFrame: promptFrame,
             hintFrame: hintFrame,
             bodyFrame: bodyFrame,

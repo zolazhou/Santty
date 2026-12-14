@@ -658,12 +658,14 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             revision &+= 1
             return (true, nil)
 
-        case let .approvalResolved(requestID, decision):
+        case let .approvalResolved(requestID, decision, timedOut):
             pendingApprovals.removeAll { $0.id == requestID }
             for turnIdx in turns.indices.reversed() {
                 if let itemIdx = turns[turnIdx].items.firstIndex(where: { $0.id == "approval:\(requestID)" }),
                    case let .approval(request, _) = turns[turnIdx].items[itemIdx] {
-                    turns[turnIdx].items[itemIdx] = .approval(request: request, resolution: decision)
+                    turns[turnIdx].items[itemIdx] = timedOut == true
+                        ? .notice(id: "approval:\(requestID)", text: "Timed out · \(request.title)")
+                        : .approval(request: request, resolution: decision)
                     break
                 }
             }
@@ -690,13 +692,18 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             revision &+= 1
             return (true, .waitingQuestion(request: request))
 
-        case let .questionResolved(requestID, resolution):
+        case let .questionResolved(requestID, resolution, timedOut):
             pendingQuestions.removeAll { $0.id == requestID }
             for turnIdx in turns.indices.reversed() {
                 if let itemIdx = turns[turnIdx].items.firstIndex(where: { $0.id == "question:\(requestID)" }),
                    case let .question(request, _) = turns[turnIdx].items[itemIdx] {
-                    let sanitized = resolution.sanitizedForDisplay(using: request)
-                    turns[turnIdx].items[itemIdx] = .question(request: request, resolution: sanitized)
+                    if timedOut == true {
+                        let prompt = request.title ?? request.questions.first?.prompt ?? "Question"
+                        turns[turnIdx].items[itemIdx] = .notice(id: "question:\(requestID)", text: "Timed out · \(prompt)")
+                    } else {
+                        let sanitized = resolution.sanitizedForDisplay(using: request)
+                        turns[turnIdx].items[itemIdx] = .question(request: request, resolution: sanitized)
+                    }
                     break
                 }
             }
@@ -980,7 +987,8 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             detail: request.detail,
             kind: request.kind,
             options: request.options,
-            diffs: call.diffs
+            diffs: call.diffs,
+            expiresAt: request.expiresAt
         )
     }
 

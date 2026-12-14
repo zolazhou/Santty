@@ -570,16 +570,17 @@ public actor AgentRuntimeSession {
         if resolvedApprovalIDs.contains(requestID) {
             return .alreadyResolved
         }
-        guard core.pendingApprovals.contains(where: { $0.id == requestID }) else {
+        guard let request = core.pendingApprovals.first(where: { $0.id == requestID }) else {
             return .notFound
         }
+        if let expiry = request.expiresAt, expiry <= Date() { return .alreadyResolved }
         guard let activeAdapter = adapter else {
             throw AgentTransportError("Agent is not connected.", kind: .closed)
         }
         resolvedApprovalIDs.insert(requestID)
         try await activeAdapter.respondToApproval(requestID: requestID, decision: decision)
-        // If an adapter did not emit `approvalResolved` synchronously, ensure state reflects it.
-        if core.pendingApprovals.contains(where: { $0.id == requestID }) {
+        // For timed requests only the adapter knows whether the answer beat the deadline.
+        if request.expiresAt == nil, core.pendingApprovals.contains(where: { $0.id == requestID }) {
             await recordAndBroadcast(.approvalResolved(requestID: requestID, decision: decision))
         }
         return .applied
@@ -593,15 +594,16 @@ public actor AgentRuntimeSession {
         if resolvedQuestionIDs.contains(requestID) {
             return .alreadyResolved
         }
-        guard core.pendingQuestions.contains(where: { $0.id == requestID }) else {
+        guard let request = core.pendingQuestions.first(where: { $0.id == requestID }) else {
             return .notFound
         }
+        if let expiry = request.expiresAt, expiry <= Date() { return .alreadyResolved }
         guard let activeAdapter = adapter else {
             throw AgentTransportError("Agent is not connected.", kind: .closed)
         }
         resolvedQuestionIDs.insert(requestID)
         try await activeAdapter.respondToQuestion(requestID: requestID, resolution: resolution)
-        if core.pendingQuestions.contains(where: { $0.id == requestID }) {
+        if request.expiresAt == nil, core.pendingQuestions.contains(where: { $0.id == requestID }) {
             await recordAndBroadcast(.questionResolved(requestID: requestID, resolution: resolution))
         }
         return .applied
@@ -725,9 +727,9 @@ public actor AgentRuntimeSession {
 
         // Track resolved IDs so multi-client duplicate submissions stay idempotent.
         switch event {
-        case let .approvalResolved(requestID, _):
+        case let .approvalResolved(requestID, _, _):
             resolvedApprovalIDs.insert(requestID)
-        case let .questionResolved(requestID, _):
+        case let .questionResolved(requestID, _, _):
             resolvedQuestionIDs.insert(requestID)
         default:
             break

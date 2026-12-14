@@ -309,6 +309,33 @@ public enum CodexAppServerProtocol {
         return usage.hasMeaningfulData ? usage : nil
     }
 
+    static func parseMCPToolApproval(requestID: String, params: AgentJSONValue?) -> AgentApprovalRequest? {
+        guard let params, params["mode"] == "form",
+              let meta = params["_meta"], meta["codex_approval_kind"] == "mcp_tool_call",
+              let schema = params["requestedSchema"], schema["type"] == "object",
+              schema["properties"]?.objectValue?.isEmpty == true,
+              schema["required"] == nil || schema["required"] == .array([]),
+              let server = params["serverName"]?.stringValue, !server.isEmpty,
+              let tool = meta["tool_name"]?.stringValue, !tool.isEmpty else { return nil }
+
+        let arguments = meta["tool_params_display"]?.arrayValue?.compactMap { field -> String? in
+            guard let name = field["display_name"]?.stringValue ?? field["name"]?.stringValue,
+                  let value = field["value"] else { return nil }
+            return "\(name): \(value.prettyPrintedString())"
+        }.joined(separator: "\n")
+        return AgentApprovalRequest(
+            id: requestID,
+            toolCallID: params["itemId"]?.stringValue,
+            title: "Allow \(server)/\(tool)?",
+            detail: arguments?.isEmpty == false ? arguments : nil,
+            kind: .mcp,
+            options: [
+                AgentApprovalOption(id: "accept", label: "Allow once", kind: .allowOnce),
+                AgentApprovalOption(id: "decline", label: "Decline", kind: .rejectOnce),
+            ]
+        )
+    }
+
     public static func parseApprovalRequest(
         requestID: String,
         method: String,

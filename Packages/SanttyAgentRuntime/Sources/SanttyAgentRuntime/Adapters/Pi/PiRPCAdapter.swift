@@ -17,8 +17,14 @@ public actor PiRPCAdapter: AgentProviderAdapter {
     private var readerTask: Task<Void, Never>?
     private var nextCommandID: UInt64 = 0
     private var pendingCommands: [String: CheckedContinuation<AgentJSONValue, Error>] = [:]
-    private var pendingUIRequests: [String: CheckedContinuation<AgentApprovalDecision, Never>] = [:]
-    private var pendingQuestionRequests: [String: CheckedContinuation<AgentQuestionResolution, Never>] = [:]
+    private enum DialogKind { case approval, question }
+    private struct Dialog {
+        let kind: DialogKind
+        let deadline: ContinuousClock.Instant?
+        var timer: Task<Void, Never>?
+    }
+    private var dialogs: [String: Dialog] = [:]
+    private var lastDialogEnd: ContinuousClock.Instant?
     private var knownModels: [PiRPCProtocol.ModelEntry] = []
     private var activeContextWindow: Int?
     private var contextStatsTask: Task<Void, Never>?
@@ -193,13 +199,17 @@ public actor PiRPCAdapter: AgentProviderAdapter {
         continuation.yield(.turnStarted(turnID: request.turnID))
 
         do {
-            _ = try await sendCommand(
+            let result = try await sendCommand(
                 type: "prompt",
                 extra: ["message": .string(request.text)],
                 timeout: .seconds(30)
             )
 
-            // Wait for `agent_end` event to signal turn completion.
+            // Extension commands can handle the entire prompt without starting an agent turn.
+            if result["disposition"] == "handled", activeTurnID == request.turnID {
+                finishAgentTurn(usage: nil)
+                return
+            }
             if activeTurnID == request.turnID {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                     if activeTurnID != request.turnID {
@@ -212,6 +222,7 @@ public actor PiRPCAdapter: AgentProviderAdapter {
                 }
             }
         } catch {
+            cancelAllPendingUIRequests()
             activeTurnID = nil
             finishTurnWaiter(with: .success(()))
             if let transportError = error as? AgentTransportError, transportError.kind == .closed {
@@ -225,20 +236,31 @@ public actor PiRPCAdapter: AgentProviderAdapter {
 
     public func cancelTurn() async throws {
         guard transport != nil else { return }
-        cancelAllPendingUIRequests()
+        let cancelled = cancelAllPendingUIRequests()
+        for id in cancelled {
+            try? await sendUIResponse(["type": "extension_ui_response", "id": .string(id), "cancelled": true])
+        }
         _ = try? await sendCommand(type: "abort", extra: [:], timeout: .seconds(10))
     }
 
     public func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {
-        guard let waiting = pendingUIRequests.removeValue(forKey: requestID) else { return }
+        guard takeDialog(requestID, respondingTo: .approval) else { return }
         continuation.yield(.approvalResolved(requestID: requestID, decision: decision))
-        waiting.resume(returning: decision)
+        try await sendUIResponse([
+            "type": "extension_ui_response", "id": .string(requestID),
+            "confirmed": .bool(decision == .selected(optionID: "confirm")),
+        ])
     }
 
     public func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
-        guard let waiting = pendingQuestionRequests.removeValue(forKey: requestID) else { return }
+        guard takeDialog(requestID, respondingTo: .question) else { return }
         continuation.yield(.questionResolved(requestID: requestID, resolution: resolution))
-        waiting.resume(returning: resolution)
+        try await sendUIResponse(AgentQuestionProtocol.encodePiUIResponse(requestID: requestID, resolution: resolution))
+    }
+
+    private func sendUIResponse(_ reply: AgentJSONValue) async throws {
+        guard let transport, !isStopped else { return }
+        try await transport.sendLine(encoder.encode(reply))
     }
 
     public func setModel(_ modelID: String, reasoningEffort: String?) async throws {
@@ -328,9 +350,21 @@ public actor PiRPCAdapter: AgentProviderAdapter {
 
         let data = try encoder.encode(AgentJSONValue.object(payload))
 
-        let timeoutTask = Task { [weak self] in
-            do { try await Task.sleep(for: timeout) } catch { return }
-            await self?.failPendingCommand(
+        let timeoutTask = Task {
+            // Pi may only acknowledge a prompt after the last dialog closes.
+            var remaining = timeout
+            repeat {
+                do { try await Task.sleep(for: remaining) } catch { return }
+                guard type == "prompt" else { break }
+                if !dialogs.isEmpty {
+                    remaining = timeout
+                } else if let lastDialogEnd {
+                    remaining = ContinuousClock.now.duration(to: lastDialogEnd + timeout)
+                } else {
+                    break
+                }
+            } while remaining > .zero
+            failPendingCommand(
                 id: commandID,
                 error: AgentTransportError("Pi RPC command '\(type)' timed out", kind: .timeout)
             )
@@ -475,95 +509,100 @@ public actor PiRPCAdapter: AgentProviderAdapter {
             scheduleContextUsageRefresh()
 
         case "agent_end":
-            let completedTurnID = activeTurnID
-            let usage = PiRPCProtocol.extractUsage(from: obj)
-            activeToolCalls.removeAll()
-            activeTurnID = nil
-            continuation.yield(.turnCompleted(turnID: completedTurnID, stopReason: .endTurn, usage: usage))
-            finishTurnWaiter(with: .success(()))
-            scheduleContextUsageRefresh()
+            finishAgentTurn(usage: PiRPCProtocol.extractUsage(from: obj))
 
         case "extension_ui_request":
-            let requestID = obj["id"]?.stringValue ?? UUID().uuidString
-            let method = obj["method"]?.stringValue ?? ""
-            if method == "confirm" {
-                let title = obj["title"]?.stringValue ?? "Confirmation required"
-                let message = obj["message"]?.stringValue
-                Task { [weak self] in
-                    await self?.handleConfirmUIRequest(requestID: requestID, title: title, detail: message)
-                }
-            } else if let questionRequest = AgentQuestionProtocol.parsePiUIQuestion(
-                requestID: requestID,
-                method: method,
-                payload: obj
-            ) {
-                Task { [weak self] in
-                    await self?.handleQuestionUIRequest(questionRequest)
-                }
-            } else if method == "notify", let msg = obj["message"]?.stringValue {
-                continuation.yield(.notice(msg))
-            }
+            handleUIRequest(obj)
 
         default:
             break
         }
     }
 
-    private func handleConfirmUIRequest(requestID: String, title: String, detail: String?) async {
-        let approval = AgentApprovalRequest(
-            id: requestID,
-            toolCallID: nil,
-            title: title,
-            detail: detail,
-            kind: .other,
-            options: [
-                AgentApprovalOption(id: "confirm", label: "Allow", kind: .allowOnce),
-                AgentApprovalOption(id: "cancel", label: "Cancel", kind: .rejectOnce),
-            ]
-        )
-        continuation.yield(.approvalRequested(approval))
-
-        let decision = await withCheckedContinuation { (cont: CheckedContinuation<AgentApprovalDecision, Never>) in
-            if isStopped {
-                cont.resume(returning: .cancelled)
-            } else {
-                pendingUIRequests[requestID] = cont
-            }
-        }
-
-        guard let transport, !isStopped else { return }
-        let confirmed: Bool
-        if case let .selected(optionID) = decision, optionID == "confirm" {
-            confirmed = true
-        } else {
-            confirmed = false
-        }
-        let reply: AgentJSONValue = .object([
-            "type": .string("extension_ui_response"),
-            "id": .string(requestID),
-            "confirmed": .bool(confirmed),
-        ])
-        if let data = try? encoder.encode(reply) {
-            try? await transport.sendLine(data)
-        }
+    private func finishAgentTurn(usage: AgentTokenUsage?) {
+        cancelAllPendingUIRequests()
+        let completedTurnID = activeTurnID
+        activeToolCalls.removeAll()
+        activeTurnID = nil
+        continuation.yield(.turnCompleted(turnID: completedTurnID, stopReason: .endTurn, usage: usage))
+        finishTurnWaiter(with: .success(()))
+        scheduleContextUsageRefresh()
     }
 
-    private func handleQuestionUIRequest(_ request: AgentQuestionRequest) async {
-        continuation.yield(.questionRequested(request))
+    private func handleUIRequest(_ obj: AgentJSONValue) {
+        guard !isStopped, let method = obj["method"]?.stringValue else { return }
+        if method == "notify", let message = obj["message"]?.stringValue {
+            continuation.yield(.notice(message))
+            return
+        }
+        guard let id = obj["id"]?.stringValue, !id.isEmpty, dialogs[id] == nil else { return }
 
-        let resolution = await withCheckedContinuation { (cont: CheckedContinuation<AgentQuestionResolution, Never>) in
-            if isStopped {
-                cont.resume(returning: .cancelled)
-            } else {
-                pendingQuestionRequests[request.id] = cont
+        // Pi uses Node timers in milliseconds. Only the display deadline crosses the daemon boundary.
+        var deadline: ContinuousClock.Instant?
+        var expiresAt: Date?
+        if let raw = obj["timeout"]?.doubleValue, raw != 0 {
+            let ms = (1...Double(Int32.max)).contains(raw) ? Int(raw) : 1
+            deadline = .now + .milliseconds(ms)
+            expiresAt = Date().addingTimeInterval(Double(ms) / 1000)
+        }
+
+        let kind: DialogKind
+        let event: AgentSessionEvent
+        if method == "confirm" {
+            kind = .approval
+            event = .approvalRequested(AgentApprovalRequest(
+                id: id, toolCallID: nil,
+                title: obj["title"]?.stringValue ?? "Confirmation required",
+                detail: obj["message"]?.stringValue,
+                kind: .other,
+                options: [
+                    AgentApprovalOption(id: "confirm", label: "Allow", kind: .allowOnce),
+                    AgentApprovalOption(id: "cancel", label: "Cancel", kind: .rejectOnce),
+                ],
+                expiresAt: expiresAt
+            ))
+        } else if let question = AgentQuestionProtocol.parsePiUIQuestion(
+            requestID: id, method: method, payload: obj, expiresAt: expiresAt
+        ) {
+            kind = .question
+            event = .questionRequested(question)
+        } else {
+            return
+        }
+
+        var dialog = Dialog(kind: kind, deadline: deadline)
+        if let deadline {
+            dialog.timer = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                await self?.expireDialog(id, deadline: deadline)
             }
         }
+        dialogs[id] = dialog
+        continuation.yield(event)
+    }
 
-        guard let transport, !isStopped else { return }
-        let reply = AgentQuestionProtocol.encodePiUIResponse(requestID: request.id, resolution: resolution)
-        if let data = try? encoder.encode(reply) {
-            try? await transport.sendLine(data)
+    private func expireDialog(_ id: String, deadline: ContinuousClock.Instant) {
+        guard dialogs[id]?.deadline == deadline else { return }
+        _ = takeDialog(id)
+    }
+
+    private func takeDialog(_ id: String, respondingTo kind: DialogKind? = nil) -> Bool {
+        guard let dialog = dialogs[id], kind == nil || kind == dialog.kind else { return false }
+        dialogs[id] = nil
+        dialog.timer?.cancel()
+        let now = ContinuousClock.now
+        lastDialogEnd = now
+        let expired = dialog.deadline.map { $0 <= now } ?? false
+        if kind != nil, !expired { return true }
+
+        // Pi has already resolved an expired dialog locally and ignores later replies.
+        switch dialog.kind {
+        case .approval:
+            continuation.yield(.approvalResolved(requestID: id, decision: .cancelled, timedOut: expired))
+        case .question:
+            continuation.yield(.questionResolved(requestID: id, resolution: .cancelled, timedOut: expired))
         }
+        return !expired
     }
 
     private func scheduleContextUsageRefresh() {
@@ -597,12 +636,12 @@ public actor PiRPCAdapter: AgentProviderAdapter {
     private func handleTransportEOF() async {
         guard !isStopped else { return }
         isStopped = true
+        cancelAllPendingUIRequests()
         contextStatsTask?.cancel()
         contextStatsTask = nil
         let stderr = (await transport?.recentStderr() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let message = stderr.isEmpty ? "pi process exited unexpectedly." : "pi exited: \(stderr.suffix(400))"
         let error = AgentTransportError(message, kind: .closed)
-        cancelAllPendingUIRequests()
         failAllPendingCommands(with: error)
         finishTurnWaiter(with: .failure(error))
         activeTurnID = nil
@@ -621,19 +660,9 @@ public actor PiRPCAdapter: AgentProviderAdapter {
         for cont in all { cont.resume(throwing: error) }
     }
 
-    private func cancelAllPendingUIRequests() {
-        let all = pendingUIRequests
-        pendingUIRequests.removeAll()
-        for (id, cont) in all {
-            continuation.yield(.approvalResolved(requestID: id, decision: .cancelled))
-            cont.resume(returning: .cancelled)
-        }
-        let allQuestions = pendingQuestionRequests
-        pendingQuestionRequests.removeAll()
-        for (id, cont) in allQuestions {
-            continuation.yield(.questionResolved(requestID: id, resolution: .cancelled))
-            cont.resume(returning: .cancelled)
-        }
+    @discardableResult
+    private func cancelAllPendingUIRequests() -> [String] {
+        dialogs.keys.filter { takeDialog($0) }
     }
 
     private func finishTurnWaiter(with result: Result<Void, Error>) {

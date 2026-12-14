@@ -510,6 +510,17 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
     private func handleMCPElicitationRequest(params: AgentJSONValue?) async -> Result<AgentJSONValue, JSONRPCErrorObject> {
         questionCounter &+= 1
         let requestID = "codex-elicit-\(UUID().uuidString.prefix(8))-\(questionCounter)"
+        if let approval = CodexAppServerProtocol.parseMCPToolApproval(requestID: requestID, params: params) {
+            // Codex explicitly requested user confirmation, even in Full Access mode.
+            switch await awaitApprovalDecision(for: approval) {
+            case .selected(optionID: "accept"):
+                return .success(["action": "accept", "content": .object([:])])
+            case .selected(optionID: "decline"):
+                return .success(["action": "decline"])
+            default:
+                return .success(["action": "cancel"])
+            }
+        }
         guard let parsed = AgentQuestionProtocol.parseFormElicitation(requestID: requestID, params: params) else {
             return .failure(JSONRPCErrorObject(code: -32602, message: "Unsupported or malformed MCP elicitation request"))
         }
@@ -548,8 +559,13 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
             return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: autoDecision, method: method))
         }
 
+        let decision = await awaitApprovalDecision(for: approval)
+        return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: decision, method: method))
+    }
+
+    private func awaitApprovalDecision(for approval: AgentApprovalRequest) async -> AgentApprovalDecision {
         continuation.yield(.approvalRequested(approval))
-        let decision = await withTaskCancellationHandler {
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<AgentApprovalDecision, Never>) in
                 if isStopped {
                     cont.resume(returning: .cancelled)
@@ -562,7 +578,6 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
                 await self?.cancelPendingApproval(requestID: approval.id)
             }
         }
-        return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: decision, method: method))
     }
 
     private func automaticDecision(for request: AgentApprovalRequest) -> AgentApprovalDecision? {

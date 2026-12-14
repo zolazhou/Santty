@@ -1213,7 +1213,7 @@ final class NativeAgentsPhase1Tests: XCTestCase {
                     }
                 case let .approvalAutoApproved(req, _):
                     captured.withLock { $0.autoApproved.append(req) }
-                case let .approvalResolved(reqID, decision):
+                case let .approvalResolved(reqID, decision, _):
                     captured.withLock { $0.resolved.append((reqID, decision)) }
                 default:
                     break

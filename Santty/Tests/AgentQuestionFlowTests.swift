@@ -187,6 +187,84 @@ final class AgentQuestionFlowTests: XCTestCase {
         await adapter.stop()
     }
 
+    @MainActor
+    func testCodexMCPToolApprovalRequiresUserDecisionEvenWithFullAccess() async throws {
+        let transport = QuestionMockLineTransport()
+        let adapter = CodexAppServerAdapter { _ in transport }
+        transport.setOnSend { [weak transport] data in
+            guard let call = try? JSONDecoder().decode(AgentJSONValue.self, from: data),
+                  let id = call["id"]?.intValue else { return }
+            let result = call["method"] == "thread/start" ? ["thread": ["id": "thr-mcp"]] : [:]
+            try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": result])
+        }
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo", permissionMode: .fullAccess))
+
+        let cases: [(AgentApprovalDecision, AgentJSONValue)] = [
+            (.selected(optionID: "accept"), ["action": "accept", "content": .object([:])]),
+            (.selected(optionID: "decline"), ["action": "decline"]),
+            (.cancelled, ["action": "cancel"]),
+        ]
+        let collector = Task { @MainActor in
+            var decisions = cases.makeIterator()
+            for await event in adapter.events {
+                switch event {
+                case .approvalRequested(let request):
+                    XCTAssertEqual(request.kind, .mcp)
+                    XCTAssertTrue(request.title.contains("Cape"))
+                    XCTAssertTrue(request.title.contains("write_frame"))
+                    XCTAssertEqual(request.options.map(\.kind), [.allowOnce, .rejectOnce])
+                    XCTAssertTrue(request.detail?.contains("Santty") == true)
+                    XCTAssertFalse(request.detail?.contains("raw-only") == true)
+                    let decision = try XCTUnwrap(decisions.next()).0
+                    try await adapter.respondToApproval(requestID: request.id, decision: decision)
+                case .questionRequested(let request):
+                    XCTAssertEqual(request.questions.map(\.id), ["comment"])
+                    try await adapter.respondToQuestion(requestID: request.id, resolution: .cancelled)
+                case .approvalAutoApproved:
+                    XCTFail("MCP tool approvals must reach the user")
+                default: break
+                }
+            }
+        }
+        defer { collector.cancel() }
+
+        var params: [String: Any] = [
+            "threadId": "thr-mcp", "serverName": "Cape", "mode": "form",
+            "message": "Allow the Cape MCP server to run tool \"write_frame\"?",
+            "_meta": [
+                "codex_approval_kind": "mcp_tool_call", "tool_name": "write_frame",
+                "tool_params": ["html": "raw-only"],
+                "tool_params_display": [["name": "project", "display_name": "Project", "value": "Santty"]],
+            ] as [String: Any],
+            "requestedSchema": ["type": "object", "properties": [:]] as [String: Any],
+        ]
+        func send(_ id: Int) async throws -> AgentJSONValue {
+            let replied = expectation(description: "MCP response \(id)")
+            transport.setOnSend { data in
+                let reply = try? JSONDecoder().decode(AgentJSONValue.self, from: data)
+                if reply?["id"]?.intValue == id { replied.fulfill() }
+            }
+            try transport.pushIncoming([
+                "jsonrpc": "2.0", "id": id, "method": "mcpServer/elicitation/request", "params": params,
+            ])
+            await fulfillment(of: [replied], timeout: 3)
+            let reply = try XCTUnwrap(transport.recordedSentJSON().first { ($0["id"] as? Int) == id })
+            return try JSONDecoder().decode(AgentJSONValue.self, from: JSONSerialization.data(withJSONObject: reply))
+        }
+        for (index, test) in cases.enumerated() {
+            let reply = try await send(900 + index)
+            XCTAssertEqual(reply["result"], test.1)
+        }
+        params["_meta"] = nil
+        let invalid = try await send(903)
+        XCTAssertEqual(invalid["error"]?["code"]?.intValue, -32602)
+        params["requestedSchema"] = ["type": "object", "properties": ["comment": ["type": "string"]]] as [String: Any]
+        let form = try await send(904)
+        XCTAssertEqual(form["result"], ["action": "cancel"])
+        await adapter.stop()
+        try await collector.value
+    }
+
     // MARK: - ACP `elicitation/create`
 
     @MainActor
@@ -492,6 +570,129 @@ final class AgentQuestionFlowTests: XCTestCase {
     }
 
     // MARK: - Pi RPC `extension_ui_request` (`select` & `input`)
+
+    @MainActor
+    func testPiDialogDeadlinesSurviveReconnectAndRejectLateReplies() async throws {
+        let transport = QuestionMockLineTransport()
+        let adapter = PiRPCAdapter { _ in transport }
+        transport.setOnSend { [weak transport] data in
+            guard let command = try? JSONDecoder().decode(AgentJSONValue.self, from: data),
+                  command["type"] != "extension_ui_response", let id = command["id"]?.stringValue else { return }
+            try? transport?.pushIncoming(["type": "response", "id": id, "success": true, "data": [:]])
+        }
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo"))
+        let state = AgentThreadState(providerID: .pi, workingDirectory: "/tmp/repo")
+        state.beginUserTurn(turnID: "pi-dialogs", text: "test")
+        let arrived = expectation(description: "Dialogs arrived")
+        arrived.expectedFulfillmentCount = 5
+        let expired = expectation(description: "Only unanswered timed dialogs expire")
+        expired.expectedFulfillmentCount = 3
+        let cancelled = expectation(description: "Turn cancellation clears untimed dialog")
+        let collector = Task { @MainActor in
+            for await event in adapter.events {
+                let wire = try SanttyDaemonWireCodec.encodeValue(event)
+                state.apply(try SanttyDaemonWireCodec.decodeValue(AgentSessionEvent.self, from: wire))
+                switch event {
+                case .approvalRequested, .questionRequested: arrived.fulfill()
+                case .approvalResolved(_, _, true), .questionResolved(_, _, true): expired.fulfill()
+                case .questionResolved("untimed", .cancelled, _): cancelled.fulfill()
+                default: break
+                }
+            }
+        }
+        defer { collector.cancel() }
+        for method in ["confirm", "select", "input", "early", "untimed"] {
+            var obj: [String: Any] = [
+                "type": "extension_ui_request", "id": method, "title": method,
+                "method": method == "early" ? "confirm" : method == "untimed" ? "input" : method,
+                "options": ["A", "B"],
+            ]
+            if method != "untimed" { obj["timeout"] = 500 }
+            try transport.pushIncoming(obj)
+        }
+        await fulfillment(of: [arrived], timeout: 3)
+        let snapshot = try SanttyDaemonWireCodec.encodeValue(state.core)
+        let restored = try SanttyDaemonWireCodec.decodeValue(AgentThreadCoreState.self, from: snapshot)
+        XCTAssertEqual(restored.pendingApprovals, state.pendingApprovals)
+        XCTAssertEqual(restored.pendingQuestions, state.pendingQuestions)
+        XCTAssertNotNil(restored.pendingApprovals.first?.expiresAt)
+        XCTAssertNotNil(restored.pendingQuestions.first?.expiresAt)
+        XCTAssertNil(restored.pendingQuestions.last?.expiresAt)
+        try await adapter.respondToApproval(requestID: "early", decision: .selected(optionID: "confirm"))
+        await fulfillment(of: [expired], timeout: 3)
+        XCTAssertTrue(state.pendingApprovals.isEmpty)
+        XCTAssertEqual(state.pendingQuestions.map(\.id), ["untimed"])
+        try await adapter.respondToApproval(requestID: "confirm", decision: .selected(optionID: "confirm"))
+        try await adapter.respondToQuestion(requestID: "input", resolution: .cancelled)
+        let replies = transport.recordedSentJSON().filter { $0["type"] as? String == "extension_ui_response" }
+        XCTAssertEqual(replies.compactMap { $0["id"] as? String }, ["early"])
+        XCTAssertEqual(replies.first?["confirmed"] as? Bool, true)
+        try await adapter.cancelTurn()
+        await fulfillment(of: [cancelled], timeout: 3)
+        XCTAssertTrue(state.pendingQuestions.isEmpty)
+        let saved = state.snapshotForPersistence()
+        state.restore(from: saved)
+        let notices = state.turns.flatMap(\.items).compactMap { item -> String? in
+            if case let .notice(_, text) = item { return text }
+            return nil
+        }
+        XCTAssertEqual(Set(notices), ["Timed out · confirm", "Timed out · select", "Timed out · input"])
+        await adapter.stop()
+        try await collector.value
+    }
+
+    @MainActor
+    func testPiHandledPromptClosesDialogsWithoutAgentEnd() async throws {
+        let transport = QuestionMockLineTransport()
+        let adapter = PiRPCAdapter { _ in transport }
+        transport.setOnSend { [weak transport] data in
+            guard let command = try? JSONDecoder().decode(AgentJSONValue.self, from: data),
+                  let id = command["id"]?.stringValue else { return }
+            if command["type"] == "prompt" {
+                try? transport?.pushIncoming([
+                    "type": "extension_ui_request", "method": "confirm", "id": "dialog", "timeout": 60000,
+                ])
+            }
+            try? transport?.pushIncoming(["type": "response", "id": id, "success": true, "data": ["disposition": "handled"]])
+        }
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo"))
+        let closed = expectation(description: "Pending dialog cancelled")
+        let completed = expectation(description: "Handled prompt completed")
+        let collector = Task { @MainActor in
+            for await event in adapter.events {
+                if case .approvalResolved("dialog", .cancelled, false) = event { closed.fulfill() }
+                if case .turnCompleted("extension", .endTurn, _) = event { completed.fulfill() }
+            }
+        }
+        let prompt = Task { try await adapter.sendPrompt(.init(turnID: "extension", text: "/extension")) }
+        await fulfillment(of: [closed, completed], timeout: 3, enforceOrder: true)
+        await adapter.stop()
+        try await prompt.value
+        await collector.value
+    }
+
+    @MainActor
+    func testPiCountdownInApprovalAndQuestionHeaders() {
+        let approval = AgentApprovalPanelView()
+        let question = AgentQuestionPanelView()
+        let deadline = Date().addingTimeInterval(9.9)
+        approval.update(pendingApprovals: [.init(
+            id: "a", toolCallID: nil, title: "Confirm", detail: nil, kind: .other,
+            options: [.init(id: "confirm", label: "Allow", kind: .allowOnce)], expiresAt: deadline
+        )])
+        question.update(pendingQuestions: [.init(
+            id: "q", questions: [.init(id: "input", prompt: "Name", inputKind: .text)],
+            expiresAt: Date().addingTimeInterval(27.9)
+        )])
+        XCTAssertEqual(approval.countdown.stringValue, "10s")
+        XCTAssertEqual(approval.countdown.textColor, .systemOrange)
+        XCTAssertEqual(question.countdown.stringValue, "28s")
+        XCTAssertNotEqual(question.countdown.textColor, .systemOrange)
+        approval.update(pendingApprovals: [])
+        question.update(pendingQuestions: [])
+        XCTAssertEqual(approval.countdown.stringValue, "")
+        XCTAssertEqual(question.countdown.stringValue, "")
+    }
 
     @MainActor
     func testPiRPCSelectAndInputQuestions() async throws {
