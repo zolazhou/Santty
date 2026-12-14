@@ -307,11 +307,19 @@ public struct PersistedAgentTurn: Codable, Sendable, Equatable {
     }
 }
 
+public struct AgentThreadForkOrigin: Codable, Sendable, Equatable {
+    public let threadID: UUID
+    public let turnID: String
+    public let title: String
+    public let turnNumber: Int
+}
+
 /// Complete durable representation of one Santty-owned Agent Thread (`<threadID>.json`).
 public struct PersistedAgentThread: Codable, Sendable, Equatable {
     public static let currentVersion = 1
 
     public var version: Int = Self.currentVersion
+    public var forkOrigin: AgentThreadForkOrigin?
     public var summary: AgentThreadSummary
     public var providerBindings: [String: ProviderSessionBinding]
     public var turns: [PersistedAgentTurn]
@@ -319,8 +327,10 @@ public struct PersistedAgentThread: Codable, Sendable, Equatable {
     public init(
         summary: AgentThreadSummary,
         providerBindings: [String: ProviderSessionBinding],
-        turns: [PersistedAgentTurn]
+        turns: [PersistedAgentTurn],
+        forkOrigin: AgentThreadForkOrigin? = nil
     ) {
+        self.forkOrigin = forkOrigin
         self.summary = summary
         self.providerBindings = providerBindings
         self.turns = turns

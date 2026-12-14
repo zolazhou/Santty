@@ -699,7 +699,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 guard let self else { return }
                 for tab in self.paneOwnerTabs {
                     for case let pane as AgentSessionPaneController in tab.paneControllers.values {
-                        if pane.remote?.id == targetRemote?.id, pane.state.threadID == deletedThreadID, !pane.state.isBusy {
+                        guard pane.remote?.id == targetRemote?.id else { continue }
+                        if pane.state.core.forkOrigin?.threadID == deletedThreadID { pane.refreshForkOrigin() }
+                        if pane.state.threadID == deletedThreadID, !pane.state.isBusy {
                             await pane.startNewSessionAsync(saveCurrent: false)
                         }
                     }
@@ -784,6 +786,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
+        focusOrSplitAgentSession(summary: summary, remote: targetRemote)
+    }
+
+    private func focusOrSplitAgentSession(summary: AgentThreadSummary, remote targetRemote: HerdrRemote?) {
         // 3. If the session is already open in a pane in the active workspace/sidebar, focus it.
         for tab in [selectedTabState, sidebar.tab].compactMap({ $0 }) {
             for case let pane as AgentSessionPaneController in tab.paneControllers.values {
@@ -1498,6 +1504,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             sessionService: resolvedService,
             adapterFactory: adapterFactory ?? (remote == nil ? nativeAgentAdapterFactoryForTesting : nil)
         )
+        pane.canOpenFork = { [weak self, weak pane] in
+            guard let self, let pane else { return false }
+            return self.focusedPaneController?.id == pane.id && self.canCreateNativeAgentPane
+        }
+        pane.onOpenRelatedThread = { [weak self, weak pane] summary in
+            guard let self, let pane, self.focusedPaneController?.id == pane.id else { return }
+            self.focusOrSplitAgentSession(summary: summary, remote: pane.remote)
+        }
         pane.isSessionSharedWithOtherPane = { [weak self, weak pane] in
             guard let self, let pane else { return false }
             let targetThreadID = pane.state.threadID

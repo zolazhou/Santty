@@ -183,6 +183,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
         try await originalStore.saveThread(thread)
         try await originalStore.renameThread(id: threadID, title: "Replacement title")
         let db = try SQLiteDatabase(fileURL: originalStore.databaseURL)
+        try db.execute("ALTER TABLE threads DROP COLUMN fork_origin_json; ALTER TABLE turns DROP COLUMN changes_summary_json;")
         try db.execute("DROP TABLE thread_store_maintenance; PRAGMA user_version = 1;")
         try db.execute("PRAGMA auto_vacuum = NONE; VACUUM;")
         XCTAssertEqual(try db.queryScalarInt("PRAGMA auto_vacuum;"), 0)
@@ -888,6 +889,78 @@ final class NativeAgentsHistoryTests: XCTestCase {
     }
 
     // MARK: - Same-Provider Restore & Fallback Handoff
+
+    @MainActor
+    func testForkRestoresOnlyPrefixWithIndependentHandoffAndAttachments() async throws {
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        let image = try XCTUnwrap(store.imageAttachmentStore.archiveImageData(Data([1, 2]), filename: "photo.png"))
+        var parent = AgentThreadCoreState(providerID: .codex, workingDirectory: tempDir.path)
+        parent.title = "Original"
+        parent.isPinned = true
+        parent.updateModelSelection(modelID: "m1", reasoningEffort: "high")
+        parent.providerBindings[.codex] = ProviderSessionBinding(
+            providerID: .codex, nativeSessionID: "parent-session", lastSyncedTurnID: "three"
+        )
+        parent.turns = [
+            AgentTurn(id: "one", userText: "first prompt", userImages: [image.path], status: .completed(.endTurn)),
+            AgentTurn(id: "two", userText: "choose", status: .completed(.endTurn), items: [
+                .assistantText(id: "reply", text: "Option A or B", isStreaming: false),
+                .handoff(id: "switch", fromProvider: .antigravity, toProvider: .codex),
+            ], changesSummary: AgentTurnChangesSummary(files: [
+                AgentTurnFileChange(path: "A.swift", kind: .modified, addedLines: 1, removedLines: 0)
+            ], repoRootPath: tempDir.path)),
+            AgentTurn(id: "three", userText: "futureonly", status: .completed(.endTurn)),
+        ]
+        try await store.saveThread(parent.snapshotForPersistence())
+        let service = InProcessAgentSessionService(threadStore: store)
+        let fork = try await service.forkThread(threadID: parent.threadID, throughTurnID: "two")
+        XCTAssertNotEqual(fork.id, parent.threadID)
+        XCTAssertEqual(fork.turnCount, 2)
+        XCTAssertEqual(fork.lastPreview, "Option A or B")
+        XCTAssertEqual(fork.activeReasoningEffort, "high")
+        XCTAssertFalse(fork.isPinned)
+        let matches = await store.listSummaries(query: "futureonly")
+        XCTAssertEqual(matches.map(\.id), [parent.threadID])
+        try await store.deleteThread(id: parent.threadID)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+        let loaded = await store.loadSavedThreadReadOnly(id: fork.id)
+        let saved = try XCTUnwrap(loaded)
+        XCTAssertTrue(saved.providerBindings.isEmpty)
+        XCTAssertEqual(saved.forkOrigin?.turnID, "two")
+        XCTAssertEqual(saved.turns.last?.items.count, 1)
+        XCTAssertEqual(saved.turns.last?.changesSummary, parent.turns[1].changesSummary)
+        let nested = try await service.forkThread(threadID: fork.id, throughTurnID: "one")
+        let nestedThread = await store.loadThread(id: nested.id)
+        XCTAssertEqual(nestedThread?.forkOrigin?.threadID, fork.id)
+        try await store.deleteThread(id: nested.id)
+
+        let adapter = HistoryMockAdapter(providerID: .codex, sessionID: "child-session")
+        let pane = AgentSessionPaneController(
+            providerID: .codex, workingDirectory: tempDir.path, threadID: fork.id,
+            threadStore: store, adapterFactory: { _ in adapter }
+        )
+        pane.startIfNeeded()
+        try await waitUntil { pane.state.sessionID == "child-session" }
+        let starts = await adapter.startedRequests
+        XCTAssertNil(starts.first?.resumeSessionID)
+        XCTAssertEqual(pane.state.turns.map(\.id), ["one", "two"])
+        pane.sendUserMessage("Explore B")
+        try await waitUntil { pane.state.turns.count == 3 && !pane.state.isBusy }
+        pane.sendUserMessage("Continue")
+        try await waitUntil { pane.state.turns.count == 4 && !pane.state.isBusy }
+        let prompts = await adapter.sentPrompts
+        XCTAssertEqual(prompts.count, 2)
+        let first = try XCTUnwrap(prompts.first?.text)
+        XCTAssertTrue(first.contains("first prompt"))
+        XCTAssertTrue(first.contains("Option A or B"))
+        XCTAssertFalse(first.contains("futureonly"))
+        XCTAssertEqual(prompts.last?.text, "Continue")
+        try await closeController(pane)
+        let reopened = await store.loadThread(id: fork.id)
+        XCTAssertEqual(reopened?.forkOrigin, saved.forkOrigin)
+        try await store.deleteThread(id: fork.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+    }
 
     @MainActor
     func testRestoringSavedThreadResumesNativelyWithoutHandoffAndSuppressesReplay() async throws {

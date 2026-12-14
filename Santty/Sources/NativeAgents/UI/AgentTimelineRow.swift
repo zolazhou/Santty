@@ -83,7 +83,8 @@ enum AgentTimelineRow: Equatable {
     case handoff(id: String, fromProvider: NativeAgentProviderID, toProvider: NativeAgentProviderID)
     case notice(id: String, text: String, isError: Bool, indentLevel: Int = 0)
     case turnStatus(id: String, status: AgentTurnStatus)
-    case turnFooter(id: String, turnID: String, copyText: String, timestamp: Date)
+    case turnFooter(id: String, turnID: String, copyText: String, timestamp: Date, canFork: Bool)
+    case forkOrigin(AgentThreadForkOrigin, available: Bool)
     case turnChangesSummary(id: String, turnID: String, summary: AgentTurnChangesSummary)
 
     var id: String {
@@ -104,7 +105,8 @@ enum AgentTimelineRow: Equatable {
         case let .handoff(id, _, _): id
         case let .notice(id, _, _, _): id
         case let .turnStatus(id, _): id
-        case let .turnFooter(id, _, _, _): id
+        case let .turnFooter(id, _, _, _, _): id
+        case let .forkOrigin(origin, _): "fork:\(origin.threadID)"
         case let .turnChangesSummary(id, _, _): id
         }
     }
@@ -131,7 +133,9 @@ enum AgentTimelineRow: Equatable {
 
     static func flattenWithTurnAnchors(
         turns: [AgentTurn],
-        expandedRowIDs: Set<String>
+        expandedRowIDs: Set<String>,
+        forkOrigin: AgentThreadForkOrigin? = nil,
+        originAvailable: Bool = false
     ) -> (rows: [AgentTimelineRow], turnAnchors: [AgentTimelineTurnAnchor]) {
         var rows: [AgentTimelineRow] = []
         rows.reserveCapacity(turns.count * 4)
@@ -207,17 +211,21 @@ enum AgentTimelineRow: Equatable {
             }
             if !turn.status.isActive {
                 let copyText = Self.copyableAssistantText(for: turn)
-                if !copyText.isEmpty {
+                if !copyText.isEmpty || turn.canFork {
                     rows.append(.turnFooter(
                         id: "footer:\(turn.id)",
                         turnID: turn.id,
                         copyText: copyText,
-                        timestamp: turn.finishedAt ?? turn.startedAt
+                        timestamp: turn.finishedAt ?? turn.startedAt,
+                        canFork: turn.canFork
                     ))
                 }
             }
             if !turn.status.isActive, let changesSummary = turn.changesSummary, !changesSummary.isEmpty {
                 rows.append(.turnChangesSummary(id: "changes:\(turn.id)", turnID: turn.id, summary: changesSummary))
+            }
+            if let forkOrigin, forkOrigin.turnID == turn.id {
+                rows.append(.forkOrigin(forkOrigin, available: originAvailable))
             }
         }
 

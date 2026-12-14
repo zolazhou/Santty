@@ -61,6 +61,11 @@ public struct AgentTurn: Codable, Sendable, Equatable, Identifiable {
     public let userText: String
     public var userImages: [String]
     public var status: AgentTurnStatus
+    public var canFork: Bool {
+        guard case let .completed(reason) = status else { return false }
+        return reason != .cancelled
+    }
+
     public var items: [AgentTimelineItem]
     public var usage: AgentTokenUsage?
     public var changesSummary: AgentTurnChangesSummary?
@@ -130,6 +135,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     public var createdAt: Date
     public var updatedAt: Date
     public var isPinned: Bool = false
+    public var forkOrigin: AgentThreadForkOrigin?
 
     public var providerID: NativeAgentProviderID
     public var workingDirectory: String
@@ -374,6 +380,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     }
 
     public mutating func restore(from persisted: PersistedAgentThread) {
+        forkOrigin = persisted.forkOrigin
         threadID = persisted.summary.id
         title = persisted.summary.title
         createdAt = persisted.summary.createdAt
@@ -405,6 +412,26 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         providerBindings = restoredBindings
         pendingHandoff = handoffRequirement(for: providerID, from: turns.last?.providerID ?? providerID)
         revision &+= 1
+    }
+
+    func fork(throughTurnID: String) throws -> PersistedAgentThread {
+        guard let index = turns.firstIndex(where: { $0.id == throughTurnID }), turns[index].canFork else {
+            throw AgentTransportError("Choose a completed turn to fork.", kind: .protocolError)
+        }
+        var child = AgentThreadCoreState(providerID: providerID, workingDirectory: workingDirectory)
+        child.forkOrigin = AgentThreadForkOrigin(
+            threadID: threadID, turnID: throughTurnID, title: title, turnNumber: index + 1
+        )
+        child.title = "Fork · \(title)"
+        child.selectedModelID = selectedModelID
+        child.selectedReasoningEffort = selectedReasoningEffort
+        child.turns = Array(turns[...index])
+        // Provider switches after completion are appended to the preceding turn.
+        child.turns[index].items.removeAll {
+            if case .handoff = $0 { return true }
+            return false
+        }
+        return child.snapshotForPersistence()
     }
 
     public func snapshotForPersistence() -> PersistedAgentThread {
@@ -449,7 +476,8 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         return PersistedAgentThread(
             summary: summary,
             providerBindings: rawBindings,
-            turns: turns.map { PersistedAgentTurn(from: $0) }
+            turns: turns.map { PersistedAgentTurn(from: $0) },
+            forkOrigin: forkOrigin
         )
     }
 
@@ -461,6 +489,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
 
     public mutating func resetForNewThread() {
         threadID = UUID()
+        forkOrigin = nil
         title = "New Chat"
         let now = Date()
         createdAt = now

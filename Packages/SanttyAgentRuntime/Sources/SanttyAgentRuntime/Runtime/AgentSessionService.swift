@@ -394,6 +394,7 @@ public protocol AgentSessionService: AnyObject, Sendable {
         query: String
     ) async throws -> [AgentThreadSummary]
     func loadThread(id: UUID) async throws -> PersistedAgentThread?
+    func forkThread(threadID: UUID, throughTurnID: String) async throws -> AgentThreadSummary
     func saveThread(_ thread: PersistedAgentThread) async throws
     func deleteThread(id: UUID) async throws
     func togglePinThread(id: UUID) async throws

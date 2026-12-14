@@ -82,6 +82,19 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private var cachedHeights: [HeightCacheKey: (
         typography: AgentPaneTypography, isRaw: Bool, row: AgentTimelineRow, size: NSSize, previous: NSSize?
     )] = [:]
+    private var forkOrigin: AgentThreadForkOrigin?
+    var originAvailable = false {
+        didSet { if oldValue != originAvailable { applyFlattenedRows() } }
+    }
+    var isForking = false {
+        didSet {
+            tableView.enumerateAvailableRowViews { row, _ in
+                (row.view(atColumn: 0) as? AgentTurnFooterCellView)?.isForking = self.isForking
+            }
+        }
+    }
+    var onFork: ((String) -> Void)?
+    var onOpenOrigin: (() -> Void)?
     private var lastRenderedTurns: [AgentTurn] = []
     private var workingDirectory: String?
     private var isPinnedToBottom = true
@@ -433,7 +446,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                     continue
                 }
                 assistantRowTurnIDs[rowIdx] = anchor.turnID
-                if case let .turnFooter(_, turnID, _, _) = rows[rowIdx] {
+                if case let .turnFooter(_, turnID, _, _, _) = rows[rowIdx] {
                     footerIndexes[turnID] = rowIdx
                 }
             }
@@ -581,6 +594,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     func update(state: AgentThreadState, immediate: Bool = false) {
         workingDirectory = state.workingDirectory
         updateEmptyState(state: state)
+        forkOrigin = state.core.forkOrigin
         lastRenderedTurns = state.turns
 
         if immediate {
@@ -749,7 +763,9 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let oldRowTurnIDs = rowTurnIDs
         let flattened = AgentTimelineRow.flattenWithTurnAnchors(
             turns: lastRenderedTurns,
-            expandedRowIDs: expandedRowIDs
+            expandedRowIDs: expandedRowIDs,
+            forkOrigin: forkOrigin,
+            originAvailable: originAvailable
         )
         let newRows = flattened.rows
         rows = newRows
@@ -1523,7 +1539,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 typography: typography,
                 indentLevel: indentLevel
             )
-        case .handoff:
+        case .handoff, .forkOrigin:
             height = AgentHandoffCellView.requiredHeight(typography: typography)
         case let .notice(_, text, _, indentLevel):
             height = AgentNoticeCellView.requiredHeight(
@@ -1767,10 +1783,19 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             )
             return cell
 
-        case let .turnFooter(_, turnID, copyText, timestamp):
+        case let .forkOrigin(origin, available):
+            let cell = (tableView.makeView(withIdentifier: AgentHandoffCellView.reuseID, owner: self) as? AgentHandoffCellView)
+                ?? AgentHandoffCellView()
+            cell.identifier = AgentHandoffCellView.reuseID
+            cell.configure(origin: origin, typography: typography, onOpen: available ? onOpenOrigin : nil)
+            return cell
+
+        case let .turnFooter(_, turnID, copyText, timestamp, canFork):
             let cell = (tableView.makeView(withIdentifier: AgentTurnFooterCellView.reuseID, owner: self) as? AgentTurnFooterCellView)
                 ?? AgentTurnFooterCellView()
             cell.identifier = AgentTurnFooterCellView.reuseID
+            cell.onFork = canFork ? onFork : nil
+            cell.isForking = isForking
             cell.onFocusClick = onFocusRequest
             cell.onReturnFocusToComposer = onReturnFocusToComposer
             cell.configure(

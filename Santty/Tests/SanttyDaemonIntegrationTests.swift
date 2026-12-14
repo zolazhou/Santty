@@ -125,6 +125,75 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testForkWhileParentRunsOpensOneIndependentPaneOverDaemon() async throws {
+        let socket = tempDir.appendingPathComponent("fork.sock").path
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        let adapter = ControlledIntegrationAdapter()
+        var history = AgentThreadCoreState(providerID: .codex, workingDirectory: tempDir.path)
+        history.turns = [AgentTurn(id: "one", userText: "first", status: .completed(.endTurn))]
+        try await store.saveThread(history.snapshotForPersistence())
+        let id = history.threadID
+        let manager = AgentRuntimeManager(threadStore: store, adapterFactory: { spec in
+            spec.extraEnvironment["SANTTY_THREAD_ID"] == id.uuidString ? adapter : ControlledIntegrationAdapter()
+        })
+        let server = SanttyDaemonServer(socketPath: socket, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let client = SanttyDaemonClient(socketPath: socket, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = HerdrCoreClient()
+        workspace.nativeAgentSessionServiceForTesting = client
+        workspace.debugLoadForTesting()
+        workspace.view.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+        workspace.openAgentSession(summary: history.snapshotForPersistence().summary)
+        let parent = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        parent.startIfNeeded()
+        for _ in 0..<80 {
+            if case .ready = parent.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        parent.sendUserMessage("keep running")
+        for _ in 0..<80 {
+            if await adapter.promptCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let activeID = try XCTUnwrap(parent.state.turns.last?.id)
+        do {
+            _ = try await client.forkThread(threadID: id, throughTurnID: activeID)
+            XCTFail("An active turn cannot be forked")
+        } catch {}
+        parent.forkThread(throughTurnID: "one")
+        parent.forkThread(throughTurnID: "one")
+        for _ in 0..<80 {
+            if workspace.debugFocusedAgentSessionPaneController?.id != parent.id { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let child = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertNotEqual(parent.id, child.id)
+        XCTAssertTrue(parent.hasActiveTurn)
+        await adapter.finishTurn(activeID)
+        child.startIfNeeded()
+        for _ in 0..<80 {
+            if case .ready = child.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(child.state.turns.map(\.id), ["one"])
+        XCTAssertEqual(child.state.core.forkOrigin?.threadID, id)
+        let summaries = await store.listSummaries()
+        XCTAssertEqual(summaries.count, 2)
+        let timeline = try XCTUnwrap((child.hostView as? AgentSessionHostView)?.timelineView)
+        for _ in 0..<80 {
+            if timeline.originAvailable { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(timeline.originAvailable)
+        timeline.onOpenOrigin?()
+        XCTAssertEqual(workspace.debugFocusedAgentSessionPaneController?.id, parent.id)
+        try await child.closeHandle.finish(.detach)
+        try await parent.closeHandle.finish(.detach)
+    }
+
     func testReopeningLiveThreadDoesNotDisplayStaleSavedTurns() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir)
         let adapter = ControlledIntegrationAdapter()
@@ -522,6 +591,27 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let reopened = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
         XCTAssertEqual(reopened.remote, remote)
         XCTAssertEqual(reopened.state.threadID, threadID)
+
+        reopened.startIfNeeded()
+        let turnID = try XCTUnwrap(remotePane.state.turns.last?.id)
+        await remoteAdapter.finishTurn(turnID)
+        for _ in 0..<80 {
+            if reopened.state.turns.last?.canFork == true { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        reopened.forkThread(throughTurnID: turnID)
+        for _ in 0..<80 {
+            if workspace.debugFocusedAgentSessionPaneController?.id != reopened.id { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let fork = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertNotEqual(fork.id, reopened.id)
+        XCTAssertEqual(fork.remote, remote)
+        let childID = fork.state.threadID
+        let remoteHistory = await remoteStore.loadThread(id: childID)
+        let localHistory = await localStore.loadThread(id: childID)
+        XCTAssertEqual(remoteHistory?.forkOrigin?.threadID, threadID)
+        XCTAssertNil(localHistory)
     }
 
     func testRemotePaneAutoSelectsInstalledProviderOrShowsGuidanceWhenNoneInstalled() async throws {

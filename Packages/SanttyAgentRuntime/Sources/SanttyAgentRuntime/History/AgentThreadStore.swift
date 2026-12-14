@@ -30,7 +30,7 @@ public actor AgentThreadStore {
         }
         return AgentThreadStore()
     }()
-    public static let currentSchemaVersion: Int = 4
+    public static let currentSchemaVersion: Int = 5
     public static let maxTurnItemsBytes = 512 * 1024
     public static let maxFTSBodyChars = 256_000
     private static let indexMergeInterval: TimeInterval = 6 * 60 * 60
@@ -171,27 +171,31 @@ public actor AgentThreadStore {
             // Keep the summary, bindings and turns in one snapshot while a live daemon saves.
             try db.execute("BEGIN DEFERRED")
             defer { try? db.execute("ROLLBACK") }
-            return loadThread(id: id, from: db)
+            let version = try db.queryScalarInt("PRAGMA user_version;") ?? 0
+            return loadThread(id: id, from: db, hasForkColumns: version >= 5)
         } catch {
             return nil
         }
     }
 
-    private func loadThread(id: UUID, from db: SQLiteDatabase) -> PersistedAgentThread? {
+    private func loadThread(id: UUID, from db: SQLiteDatabase, hasForkColumns: Bool = true) -> PersistedAgentThread? {
         let idStr = id.uuidString
+        let decoder = self.decoder
 
         let summarySQL = """
         SELECT
             id, title, working_directory, active_provider_id,
             active_model_id, active_reasoning_effort, turn_count,
-            last_preview, created_at, updated_at, is_pinned, is_archived
+            last_preview, created_at, updated_at, is_pinned, is_archived,
+            \(hasForkColumns ? "fork_origin_json" : "NULL")
         FROM threads
         WHERE id = ?
         LIMIT 1;
         """
-        guard let summary = (try? db.query(summarySQL, bindings: [.text(idStr)], mapRow: Self.mapSummaryRow))?.first else {
-            return nil
-        }
+        guard let (summary, originJSON) = try? db.query(summarySQL, bindings: [.text(idStr)], mapRow: { row in
+            (try Self.mapSummaryRow(row), row.optionalString(12))
+        }).first else { return nil }
+        let origin = originJSON.flatMap { try? decoder.decode(AgentThreadForkOrigin.self, from: Data($0.utf8)) }
 
         let bindingsSQL = """
         SELECT provider_id, native_session_id, last_synced_turn_id, updated_at
@@ -212,12 +216,12 @@ public actor AgentThreadStore {
         }
 
         let turnsSQL = """
-        SELECT turn_id, provider_id, model_id, user_text, user_images_json, status_json, items_json, usage_json, started_at, finished_at
+        SELECT turn_id, provider_id, model_id, user_text, user_images_json, status_json, items_json, usage_json, started_at, finished_at,
+               \(hasForkColumns ? "changes_summary_json" : "NULL")
         FROM turns
         WHERE thread_id = ?
         ORDER BY turn_index ASC;
         """
-        let decoder = self.decoder
         let turns = (try? db.query(turnsSQL, bindings: [.text(idStr)]) { row -> PersistedAgentTurn in
             let turnID = row.string(0)
             let providerID = row.optionalString(1).map { NativeAgentProviderID(rawValue: $0) }
@@ -245,6 +249,9 @@ public actor AgentThreadStore {
                     status: status.toDomain(),
                     items: items.map { $0.toDomain(defaultProviderID: summary.activeProviderID) },
                     usage: usage?.toDomain(),
+                    changesSummary: row.optionalString(10).flatMap {
+                        try? decoder.decode(AgentTurnChangesSummary.self, from: Data($0.utf8))
+                    },
                     startedAt: startedAt,
                     finishedAt: finishedAt
                 )
@@ -254,11 +261,30 @@ public actor AgentThreadStore {
         return PersistedAgentThread(
             summary: summary,
             providerBindings: bindingsMap,
-            turns: turns
+            turns: turns,
+            forkOrigin: origin
         )
     }
 
     // MARK: - Mutations
+
+    func forkThread(id: UUID, live: AgentThreadCoreState?, throughTurnID: String) throws -> AgentThreadSummary {
+        let source: AgentThreadCoreState
+        if let live, !live.turns.isEmpty {
+            source = live
+        } else if let saved = loadThread(id: id) {
+            var state = AgentThreadCoreState(
+                providerID: saved.summary.activeProviderID, workingDirectory: saved.summary.workingDirectory
+            )
+            state.restore(from: saved)
+            source = state
+        } else {
+            throw ThreadReadError.notFound
+        }
+        let child = try source.fork(throughTurnID: throughTurnID)
+        try saveThread(child)
+        return child.summary
+    }
 
     public func saveThread(_ thread: PersistedAgentThread) throws {
         let db = try openDatabaseIfNeeded()
@@ -518,8 +544,8 @@ public actor AgentThreadStore {
             INSERT INTO threads (
                 id, title, working_directory, normalized_cwd,
                 active_provider_id, active_model_id, active_reasoning_effort,
-                turn_count, last_preview, created_at, updated_at, is_pinned, is_archived
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                turn_count, last_preview, created_at, updated_at, is_pinned, is_archived, fork_origin_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 working_directory = excluded.working_directory,
@@ -547,6 +573,7 @@ public actor AgentThreadStore {
                 .real(summary.updatedAt.timeIntervalSince1970),
                 .integer(summary.isPinned ? 1 : 0),
                 .integer(summary.isArchived ? 1 : 0),
+                try thread.forkOrigin.map { .text(try encodeJSONString($0)) } ?? .null,
             ]
         )
 
@@ -597,8 +624,8 @@ public actor AgentThreadStore {
                 INSERT INTO turns (
                     thread_id, turn_index, turn_id, provider_id, model_id,
                     user_text, user_images_json, status_json, items_json, usage_json,
-                    searchable_text, started_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    searchable_text, started_at, finished_at, changes_summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(thread_id, turn_id) DO UPDATE SET
                     turn_index = excluded.turn_index,
                     provider_id = excluded.provider_id,
@@ -610,7 +637,8 @@ public actor AgentThreadStore {
                     usage_json = excluded.usage_json,
                     searchable_text = excluded.searchable_text,
                     started_at = excluded.started_at,
-                    finished_at = excluded.finished_at;
+                    finished_at = excluded.finished_at,
+                    changes_summary_json = excluded.changes_summary_json;
                 """,
                 bindings: [
                     .text(threadID),
@@ -626,6 +654,7 @@ public actor AgentThreadStore {
                     .text(searchable),
                     .real(turn.startedAt.timeIntervalSince1970),
                     turn.finishedAt.map { .real($0.timeIntervalSince1970) } ?? .null,
+                    try turn.changesSummary.map { .text(try encodeJSONString($0)) } ?? .null,
                 ]
             )
         }
@@ -805,6 +834,13 @@ public actor AgentThreadStore {
             let turnColumns = Set(try db.query("PRAGMA table_info(turns);") { $0.string(1) })
             if !turnColumns.contains("user_images_json") {
                 try db.execute("ALTER TABLE turns ADD COLUMN user_images_json TEXT;")
+            }
+            if !turnColumns.contains("changes_summary_json") {
+                try db.execute("ALTER TABLE turns ADD COLUMN changes_summary_json TEXT;")
+            }
+            let threadColumns = try db.query("PRAGMA table_info(threads);") { $0.string(1) }
+            if !threadColumns.contains("fork_origin_json") {
+                try db.execute("ALTER TABLE threads ADD COLUMN fork_origin_json TEXT;")
             }
             try db.execute("PRAGMA user_version = \(Self.currentSchemaVersion);")
         }

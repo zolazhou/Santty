@@ -47,6 +47,7 @@ public enum SanttyDaemonMethod {
     public static let threadList = "thread.list"
     public static let threadRead = "thread.read"
     public static let threadGet = "thread.get"
+    public static let threadFork = "thread.fork"
     public static let threadSave = "thread.save"
     public static let threadDelete = "thread.delete"
     public static let threadTogglePin = "thread.togglePin"
@@ -160,6 +161,11 @@ public struct DaemonThreadListParams: Codable, Sendable {
         self.includeAllDirectories = includeAllDirectories
         self.query = query
     }
+}
+
+struct DaemonThreadForkParams: Codable, Sendable {
+    let threadID: UUID
+    let throughTurnID: String
 }
 
 public struct DaemonThreadIDParams: Codable, Sendable {

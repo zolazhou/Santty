@@ -47,6 +47,10 @@ public final class InProcessAgentSessionService: AgentSessionService, Sendable {
         await manager.loadThread(id: id)
     }
 
+    public func forkThread(threadID: UUID, throughTurnID: String) async throws -> AgentThreadSummary {
+        try await manager.forkThread(threadID: threadID, throughTurnID: throughTurnID)
+    }
+
     public func saveThread(_ thread: PersistedAgentThread) async throws {
         try await manager.saveThread(thread)
     }

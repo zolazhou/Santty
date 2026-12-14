@@ -636,9 +636,10 @@ private final class AgentUserImageThumbnailTile: NSView {
 // MARK: - User Message Cell (Optional Image Thumbnails Above Right-Aligned Dark Pill + Hover Footer)
 
 @MainActor
-private final class TimelineCopyIconButton: NSButton {
+private final class TimelineActionButton: NSButton {
     private var trackingArea: NSTrackingArea?
     private var isPointerHovered = false
+    var isFork = false
     private var isShowingCopied = false
     private var iconPointSize: CGFloat = 12
 
@@ -718,10 +719,10 @@ private final class TimelineCopyIconButton: NSButton {
     }
 
     func refreshAppearance() {
-        let symbolName = isShowingCopied ? "checkmark" : "square.on.square"
+        let symbolName = isFork ? "arrow.triangle.branch" : (isShowingCopied ? "checkmark" : "square.on.square")
         let weight: NSFont.Weight = isShowingCopied ? .medium : .regular
         let config = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: weight)
-        image = NSImage(systemSymbolName: symbolName, accessibilityDescription: isShowingCopied ? "Copied" : "Copy")?
+        image = NSImage(systemSymbolName: symbolName, accessibilityDescription: toolTip)?
             .withSymbolConfiguration(config)
 
         if isShowingCopied {
@@ -749,7 +750,7 @@ final class AgentUserMessageCellView: NSTableCellView {
     private let textView = SelectableDisplayTextView()
     private let footerView = FlippedContainerView()
     private let timestampLabel = NSTextField(labelWithString: "")
-    private let copyButton = TimelineCopyIconButton()
+    private let copyButton = TimelineActionButton()
     private var currentText = ""
     private var currentImagePaths: [String] = []
     private var currentTimestamp: Date?
@@ -1220,7 +1221,13 @@ final class AgentTurnFooterCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentTurnFooterCell")
 
     private let footerView = FlippedContainerView()
-    private let copyButton = TimelineCopyIconButton()
+    private let copyButton = TimelineActionButton()
+    private let forkButton = TimelineActionButton()
+    var onFork: ((String) -> Void)?
+    var isForking = false {
+        didSet { forkButton.isEnabled = !isForking }
+    }
+
     private let timestampLabel = NSTextField(labelWithString: "")
     private var currentTurnID = ""
     private var currentCopyText = ""
@@ -1253,6 +1260,13 @@ final class AgentTurnFooterCellView: NSTableCellView {
         copyButton.action = #selector(copyReply)
         footerView.addSubview(copyButton)
 
+        forkButton.isFork = true
+        forkButton.toolTip = "Fork from this response"
+        forkButton.setAccessibilityLabel("Fork from this response")
+        forkButton.target = self
+        forkButton.action = #selector(forkReply)
+        footerView.addSubview(forkButton)
+
         timestampLabel.font = typography.monospacedDigitFont(ofSize: typography.chromeScaled(11), weight: .regular)
         timestampLabel.textColor = ListPaneStyle.secondaryTextColor
         timestampLabel.lineBreakMode = .byClipping
@@ -1276,6 +1290,8 @@ final class AgentTurnFooterCellView: NSTableCellView {
         currentTimestamp = nil
         copyButton.setCopied(false)
         copyButton.resetHoverState()
+        forkButton.resetHoverState()
+        onFork = nil
         updateFooterVisibility(animated: false)
     }
 
@@ -1298,6 +1314,8 @@ final class AgentTurnFooterCellView: NSTableCellView {
         timestampLabel.toolTip = AgentUserMessageCellView.fullTimestampString(for: timestamp)
         copyButton.applyTypography(typography)
         copyButton.isHidden = copyText.isEmpty
+        forkButton.applyTypography(typography)
+        forkButton.isHidden = onFork == nil
 
         if contentChanged {
             copiedResetWorkItem?.cancel()
@@ -1315,6 +1333,12 @@ final class AgentTurnFooterCellView: NSTableCellView {
         guard isHovered != hovered else { return }
         isHovered = hovered
         updateFooterVisibility(animated: animated)
+    }
+
+    @objc func forkReply() {
+        guard !isForking, !currentTurnID.isEmpty else { return }
+        onFocusClick?()
+        onFork?(currentTurnID)
     }
 
     @objc func copyReply() {
@@ -1369,30 +1393,15 @@ final class AgentTurnFooterCellView: NSTableCellView {
         let footerH = Self.footerHeight(for: typography)
         let buttonSize = footerH
         let itemGap: CGFloat = 8
-        let hasCopy = !copyButton.isHidden
-        let timeSize = timestampLabel.attributedStringValue.size()
-        let timeW = ceil(timeSize.width)
-        let timeH = ceil(timeSize.height)
-        let footerW = (hasCopy ? (buttonSize + itemGap) : 0) + timeW
-
-        footerView.frame = NSRect(x: col.x, y: Self.topPadding, width: footerW, height: footerH)
-        if hasCopy {
-            copyButton.frame = NSRect(x: 0, y: 0, width: buttonSize, height: footerH)
-            timestampLabel.frame = NSRect(
-                x: buttonSize + itemGap,
-                y: floor((footerH - timeH) / 2),
-                width: timeW,
-                height: timeH
-            )
-        } else {
-            copyButton.frame = .zero
-            timestampLabel.frame = NSRect(
-                x: 0,
-                y: floor((footerH - timeH) / 2),
-                width: timeW,
-                height: timeH
-            )
+        var x: CGFloat = 0
+        for button in [copyButton, forkButton] where !button.isHidden {
+            button.frame = NSRect(x: x, y: 0, width: buttonSize, height: footerH)
+            x += buttonSize + itemGap
         }
+        let timeSize = timestampLabel.attributedStringValue.size()
+        let timeH = ceil(timeSize.height)
+        timestampLabel.frame = NSRect(x: x, y: floor((footerH - timeH) / 2), width: ceil(timeSize.width), height: timeH)
+        footerView.frame = NSRect(x: col.x, y: Self.topPadding, width: timestampLabel.frame.maxX, height: footerH)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -3025,6 +3034,8 @@ final class AgentHandoffCellView: NSTableCellView {
     private let rightLine = NSView()
     private let pillView = FlippedContainerView()
     private let label = NSTextField(labelWithString: "")
+    private let originButton = NSButton()
+    private var onOpenOrigin: (() -> Void)?
     private var typography: AgentPaneTypography = .default
 
     override var isFlipped: Bool { true }
@@ -3046,6 +3057,11 @@ final class AgentHandoffCellView: NSTableCellView {
         label.alignment = .center
         label.lineBreakMode = .byTruncatingTail
         pillView.addSubview(label)
+        originButton.isBordered = false
+        originButton.title = ""
+        originButton.target = self
+        originButton.action = #selector(openOrigin)
+        pillView.addSubview(originButton)
 
         updateColors()
     }
@@ -3060,10 +3076,28 @@ final class AgentHandoffCellView: NSTableCellView {
     ) {
         self.typography = typography
         label.font = typography.bodyFont(ofSize: typography.handoffFontSize, weight: .medium)
+        originButton.isHidden = true
+        onOpenOrigin = nil
         let fromName = NativeAgentSettingsStore.shared.descriptor(for: fromProvider)?.displayName ?? fromProvider.rawValue
         let toName = NativeAgentSettingsStore.shared.descriptor(for: toProvider)?.displayName ?? toProvider.rawValue
         label.stringValue = "Switched from \(fromName) to \(toName) · Context carried over"
         needsLayout = true
+    }
+
+    func configure(origin: AgentThreadForkOrigin, typography: AgentPaneTypography, onOpen: (() -> Void)?) {
+        self.typography = typography
+        onOpenOrigin = onOpen
+        label.font = typography.bodyFont(ofSize: typography.handoffFontSize, weight: .medium)
+        label.stringValue = "Forked from \(origin.title) · Turn \(origin.turnNumber)"
+        originButton.isHidden = false
+        originButton.isEnabled = onOpen != nil
+        originButton.toolTip = onOpen == nil ? "Original thread unavailable" : "Open \(origin.title)"
+        originButton.setAccessibilityLabel(label.stringValue)
+        needsLayout = true
+    }
+
+    @objc private func openOrigin() {
+        onOpenOrigin?()
     }
 
     override func layout() {
@@ -3080,6 +3114,8 @@ final class AgentHandoffCellView: NSTableCellView {
         pillView.layer?.cornerRadius = pillH / 2
         pillView.frame = NSRect(x: pillX, y: floor((bounds.height - pillH) / 2), width: pillW, height: pillH)
         label.frame = NSRect(x: 10, y: floor((pillH - labelH) / 2), width: max(20, pillW - 20), height: labelH)
+
+        originButton.frame = pillView.bounds
 
         let lineGap: CGFloat = 10
         let leftW = max(0, pillX - lineGap - col.x)

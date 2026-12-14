@@ -486,6 +486,10 @@ final class AgentSessionPaneController: PaneControlling {
     var onOpenFileLink: ((PaneID, WorkspaceFileLink) -> Void)?
     var onResolveRemoteNeovimHints: ((PaneID, String) -> [(paneID: PaneID, pid: Int32)])?
     var onFocusRemotePane: ((PaneID) -> Void)?
+    var canOpenFork: (() -> Bool)?
+    var onOpenRelatedThread: ((AgentThreadSummary) -> Void)?
+    private var originID: UUID?
+    private var originSummary: AgentThreadSummary?
     var makeSessionsPalettePage: ((PaneID) -> CommandPalettePage)?
 
     var hasPresentedFloatingPicker: Bool {
@@ -1500,6 +1504,7 @@ final class AgentSessionPaneController: PaneControlling {
                 self?.loadThread(id: summary.id)
             },
             onDeleteThread: { [weak self] deletedThreadID in
+                if self?.originID == deletedThreadID { self?.refreshForkOrigin() }
                 guard let self, self.state.threadID == deletedThreadID, !self.state.isBusy else { return }
                 await self.startNewSessionAsync(saveCurrent: false)
             }
@@ -1665,6 +1670,49 @@ final class AgentSessionPaneController: PaneControlling {
         connect()
         if let task = connectTask {
             await task.value
+        }
+    }
+
+    func forkThread(throughTurnID turnID: String) {
+        guard !isClosed, !closeHandle.hasBegun, !container.timelineView.isForking,
+              state.turns.contains(where: { $0.id == turnID && $0.canFork }) else { return }
+        guard canOpenFork?() == true else {
+            NSSound.beep()
+            return
+        }
+        let threadID = state.threadID
+        container.timelineView.isForking = true
+        Task { [weak self, sessionService] in
+            defer { self?.container.timelineView.isForking = false }
+            do {
+                let summary = try await sessionService.forkThread(threadID: threadID, throughTurnID: turnID)
+                guard let self, !isClosed, !closeHandle.hasBegun, state.threadID == threadID else { return }
+                onOpenRelatedThread?(summary)
+            } catch {
+                guard let self, !isClosed, state.threadID == threadID, let window = container.window else { return }
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t fork this thread"
+                alert.informativeText = (error as? AgentTransportError)?.kind == .unsupported
+                    ? "Update santtyd on this host to enable conversation forks."
+                    : error.localizedDescription
+                await alert.beginSheetModal(for: window)
+            }
+        }
+    }
+
+    func refreshForkOrigin() {
+        let id = state.core.forkOrigin?.threadID
+        originID = id
+        originSummary = nil
+        container.timelineView.originAvailable = false
+        guard let id else { return }
+        Task { [weak self, sessionService] in
+            let summaries = try? await sessionService.listThreads(
+                workingDirectory: nil, includeAllDirectories: true, query: ""
+            )
+            guard let self, !isClosed, originID == id else { return }
+            originSummary = summaries?.first { $0.id == id }
+            container.timelineView.originAvailable = originSummary != nil
         }
     }
 
@@ -2189,7 +2237,8 @@ final class AgentSessionPaneController: PaneControlling {
                 return PersistedAgentThread(
                     summary: full.summary,
                     providerBindings: full.providerBindings,
-                    turns: full.turns.filter { settledIDs.contains($0.id) }
+                    turns: full.turns.filter { settledIDs.contains($0.id) },
+                    forkOrigin: full.forkOrigin
                 )
             }()
             let ensureRequest = AgentSessionEnsureRequest(
@@ -2490,6 +2539,14 @@ final class AgentSessionPaneController: PaneControlling {
             self.onStatePersistChange?(self.id)
         }
 
+        container.timelineView.onFork = { [weak self] turnID in
+            self?.forkThread(throughTurnID: turnID)
+        }
+        container.timelineView.onOpenOrigin = { [weak self] in
+            guard let self, let originSummary else { return }
+            onFocusRequest?(id)
+            onOpenRelatedThread?(originSummary)
+        }
         container.timelineView.onFocusRequest = { [weak self] in
             guard let self else { return }
             self.onFocusRequest?(self.id)
@@ -2768,6 +2825,7 @@ final class AgentSessionPaneController: PaneControlling {
                 contextUsagePopover.close(restoreFocus: false)
             }
         }
+        if originID != state.core.forkOrigin?.threadID { refreshForkOrigin() }
         container.timelineView.update(state: state, immediate: immediate)
         if immediate {
             container.needsLayout = true

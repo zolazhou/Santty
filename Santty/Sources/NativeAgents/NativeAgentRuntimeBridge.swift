@@ -144,6 +144,7 @@ final class UnavailableRemoteAgentSessionService: AgentSessionService, Sendable 
     func listAvailableProviders() async throws -> [AgentProviderAvailability] { [] }
     func listThreads(workingDirectory: String?, includeAllDirectories: Bool, query: String) async throws -> [AgentThreadSummary] { [] }
     func loadThread(id: UUID) async throws -> PersistedAgentThread? { nil }
+    func forkThread(threadID: UUID, throughTurnID: String) async throws -> AgentThreadSummary { throw unavailableError() }
     func saveThread(_ thread: PersistedAgentThread) async throws { throw unavailableError() }
     func deleteThread(id: UUID) async throws { throw unavailableError() }
     func togglePinThread(id: UUID) async throws { throw unavailableError() }

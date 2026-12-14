@@ -250,6 +250,10 @@ private actor ClientSession {
             let thread = await manager.loadThread(id: p.threadID)
             return try reply(thread)
 
+        case SanttyDaemonMethod.threadFork:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadForkParams.self, from: params)
+            return try reply(await manager.forkThread(threadID: p.threadID, throughTurnID: p.throughTurnID))
+
         case SanttyDaemonMethod.threadSave:
             let thread = try SanttyDaemonWireCodec.decodeValue(PersistedAgentThread.self, from: params)
             try await manager.saveThread(thread)

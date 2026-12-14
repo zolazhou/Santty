@@ -4,7 +4,7 @@ import Foundation
 /// SQLite instance, idle session reaping, draining support, and global session list broadcasts.
 public actor AgentRuntimeManager {
     public static let protocolVersion = 2
-    public static let binaryVersion = "1.4.1"
+    public static let binaryVersion = "1.5.0"
 
     public let daemonID: String
     public let threadStore: AgentThreadStore
@@ -138,6 +138,11 @@ public actor AgentRuntimeManager {
 
     public func loadThread(id: UUID) async -> PersistedAgentThread? {
         await threadStore.loadThread(id: id)
+    }
+
+    public func forkThread(threadID: UUID, throughTurnID: String) async throws -> AgentThreadSummary {
+        let live = await sessions[threadID]?.currentSnapshot()
+        return try await threadStore.forkThread(id: threadID, live: live, throughTurnID: throughTurnID)
     }
 
     public func saveThread(_ thread: PersistedAgentThread) async throws {

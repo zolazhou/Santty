@@ -322,7 +322,7 @@ final class AgentActivityTimelineTests: XCTestCase {
         }
         XCTAssertEqual(finalSource, "已按 Admin 风格重构了用户登录后的管理界面。")
         XCTAssertEqual(finalIndent, 0)
-        guard case let .turnFooter(_, footerTurnID, footerCopyText, footerTime) = collapsed[3] else {
+        guard case let .turnFooter(_, footerTurnID, footerCopyText, footerTime, _) = collapsed[3] else {
             return XCTFail("Expected turnFooter after final reply, got \(collapsed[3])")
         }
         XCTAssertEqual(footerTurnID, "turn-multi")
@@ -386,7 +386,7 @@ final class AgentActivityTimelineTests: XCTestCase {
         guard case let .activityGroupHeader(groupID, title, false, isExpanded, indentLevel) = rows[1] else {
             return XCTFail("Expected single merged activityGroupHeader")
         }
-        guard case let .turnFooter(_, "turn-single", singleCopyText, singleTime) = rows[3] else {
+        guard case let .turnFooter(_, "turn-single", singleCopyText, singleTime, _) = rows[3] else {
             return XCTFail("Expected turnFooter as final row")
         }
         XCTAssertEqual(singleCopyText, "Looks good.")
@@ -423,7 +423,7 @@ final class AgentActivityTimelineTests: XCTestCase {
             return XCTFail("Expected standalone thinking row, got \(rows[1])")
         }
         XCTAssertEqual(duration, 3)
-        guard case .turnFooter(_, "turn-thought-only", "4", _) = rows[3] else {
+        guard case .turnFooter(_, "turn-thought-only", "4", _, _) = rows[3] else {
             return XCTFail("Expected turnFooter copying only final answer without thinking")
         }
     }
@@ -686,7 +686,10 @@ final class AgentActivityTimelineTests: XCTestCase {
         // Flatten handles image-only turn without dropping userMessage row
         let imageOnlyTurn = AgentTurn(id: "t-only-img", userText: "", userImages: [imgURL.path], status: .completed(.endTurn))
         let rows = AgentTimelineRow.flatten(turns: [imageOnlyTurn], expandedRowIDs: [])
-        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.count, 2)
+        guard case .turnFooter(_, "t-only-img", "", _, true) = rows.last else {
+            return XCTFail("Image-only turns can fork without offering empty reply text to copy")
+        }
         if case let .userMessage(_, text, paths, _) = rows[0] {
             XCTAssertEqual(text, "")
             XCTAssertEqual(paths, [imgURL.path])
@@ -1901,6 +1904,8 @@ final class AgentActivityTimelineTests: XCTestCase {
         hostWindow.contentView = host
 
         let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        var forked: [String] = []
+        host.timelineView.onFork = { forked.append($0) }
         state.beginUserTurn(turnID: "t-reply", text: "Run tests and summarize")
         state.apply(.thinkingDelta(turnID: "t-reply", itemID: "th-1", delta: "Internal reasoning chain that must not be copied"))
         state.apply(.toolCallStarted(
@@ -1978,6 +1983,12 @@ final class AgentActivityTimelineTests: XCTestCase {
         host.timelineView.hoverTimelineRowForTesting(footerRowIndex, animated: false)
         XCTAssertEqual(host.timelineView.hoveredAssistantTurnIDForTesting, "t-reply")
         XCTAssertEqual(footerCell.footerAlphaValue, 1, accuracy: 0.001)
+
+        footerCell.forkReply()
+        host.timelineView.isForking = true
+        footerCell.forkReply()
+        XCTAssertEqual(forked, ["t-reply"])
+        host.timelineView.isForking = false
 
         // Triggering copy writes only assistant text to pasteboard and keeps footer visible during feedback
         let previousPasteboard = NSPasteboard.general.string(forType: .string)

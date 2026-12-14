@@ -653,6 +653,13 @@ public actor SanttyDaemonClient: AgentSessionService {
         return try await call(method: SanttyDaemonMethod.threadGet, params: params)
     }
 
+    public func forkThread(threadID: UUID, throughTurnID: String) async throws -> AgentThreadSummary {
+        let params = try SanttyDaemonWireCodec.encodeValue(
+            DaemonThreadForkParams(threadID: threadID, throughTurnID: throughTurnID)
+        )
+        return try await call(method: SanttyDaemonMethod.threadFork, params: params)
+    }
+
     public func saveThread(_ thread: PersistedAgentThread) async throws {
         let params = try SanttyDaemonWireCodec.encodeValue(thread)
         let _: DaemonEmptyResult = try await call(method: SanttyDaemonMethod.threadSave, params: params)
