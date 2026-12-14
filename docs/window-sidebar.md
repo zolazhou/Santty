@@ -26,4 +26,4 @@ Hiding the sidebar preserves its content. Closing its final pane hides it;
 opening an empty sidebar creates a fresh local terminal. Position, preferred
 width, pane layout and Browser URLs restore with the window. Restored local
 terminals ask you to start a new shell, just like those in the main workspace.
-Customize the Toggle Sidebar shortcut in **Settings → Keybindings**.
+Customize the Toggle Sidebar shortcut in **Settings → Shortcuts → Application**.

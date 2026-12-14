@@ -5,144 +5,180 @@ import SwiftUI
 struct HerdrSettingsPane: View {
     @ObservedObject var client: HerdrCoreClient = .shared
     var createWorkspace: ((HerdrRemote) -> Bool)?
+    @Binding var detail: SettingsDetail?
+    @State private var useCustomPath = false
     @State private var executablePath = HerdrSettings.shared.executablePath ?? ""
     @State private var historyLines = HerdrSettings.shared.historyLines
-    @State private var shareWorkspaces = HerdrSettings.shared.shareWorkspaces
     @State private var isBusy = false
     @State private var message: String?
     @State private var copiedDiagnostics = false
 
     private var normalizedPath: String? {
+        guard useCustomPath else { return nil }
         let path = executablePath.trimmingCharacters(in: .whitespacesAndNewlines)
         return path.isEmpty ? nil : path
     }
 
     var body: some View {
         Form {
-            Section {
-                TextField("hc Path", text: $executablePath, prompt: Text("Automatic detection"))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("herdr.executablePath")
-                HStack {
-                    Button("Choose…", action: chooseExecutable)
-                    Button("Automatic") { executablePath = "" }
-                    Spacer()
-                    Button("Apply and Reconnect") {
-                        perform { try await client.applyExecutablePath(normalizedPath) }
-                    }
-                    .disabled(normalizedPath == client.configuredExecutablePath)
-                }
-                LabeledContent("Status", value: client.details == nil ? "Disconnected" : "Connected")
-                if let details = client.details {
-                    LabeledContent("Version", value: details.version ?? "Unknown")
-                    DisclosureGroup("Connection Details") {
-                        detail("Executable", details.executablePath)
-                        detail("Core", details.coreName)
-                        detail("Core ID", details.coreID)
-                        detail("Session", details.session)
-                    }
-                }
-                HStack {
-                    Button("Check Connection") { perform { _ = try await client.configuredMachines() } }
-                    Button("Reconnect") { perform { try await client.reconnect() } }
-                    if isBusy || client.isReconnecting { ProgressView().controlSize(.small) }
-                }
-                if let message {
-                    Text(message).foregroundStyle(.red).textSelection(.enabled)
-                } else if let error = client.lastError {
-                    Text("Last connection error: " + error.localizedDescription).foregroundStyle(.red).textSelection(.enabled)
-                }
-            } header: {
-                Text("herdr-core")
-            } footer: {
-                Text("Leave the path empty to find hc automatically. Applying a path checks compatibility before replacing Santty’s connection. Reconnecting keeps terminal processes and saved bindings.")
-            }
-            .disabled(isBusy || client.isReconnecting)
-
-            Section {
-                Stepper("\(historyLines) lines", value: $historyLines, in: HerdrSettings.historyRange, step: 500)
-                    .accessibilityLabel("History Lines to Restore")
-                    .onChange(of: historyLines) { _, value in client.settings.historyLines = value }
-                Button("Reset to 2000 Lines") { historyLines = HerdrSettings.defaultHistoryLines }
-            } header: {
-                Text("History to Restore")
-            } footer: {
-                Text("Applies the next time a terminal is attached. This does not change how much history core retains. Zero restores only the current screen.")
-            }
-
-            Section {
-                Toggle("Share workspaces with Herdr", isOn: $shareWorkspaces)
-                    .accessibilityIdentifier("herdr.shareWorkspaces")
-                    .onChange(of: shareWorkspaces) { _, value in client.settings.shareWorkspaces = value }
-            } header: {
-                Text("Shared Workspaces")
-            } footer: {
-                Text("Keeps each Herdr workspace's tabs and splits in the core document, so the Herdr app and phone show the same structure. Enabling it adopts the shared structure: tabs or panes only the document has become read-only viewers, and panes removed there leave this window without ending their programs. Only structure is shared; focus, zoom, floating panes and window size stay on this Mac.")
-            }
-
-            Section {
-                if client.machines.isEmpty {
-                    Text(client.details == nil ? "Check the connection to load machines." : "No machines configured. Add one with hc machine add.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(client.machines, id: \.id) { machine in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Label(machine.name, systemImage: "network")
-                            Spacer()
-                            Button("Create Workspace") {
-                                if createWorkspace?(machine.reference) != true {
-                                    message = "A workspace could not be created. Close a workspace or finish the current close operation, then retry."
-                                }
-                            }
-                            .disabled(createWorkspace == nil || isBusy || client.details == nil || client.isReconnecting)
-                            .accessibilityLabel("Create Workspace on \(machine.name)")
-                        }
-                        Text(machine.destination + " · hc " + (machine.version ?? "Unknown"))
-                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        Text(machine.status)
-                            .font(.caption).foregroundStyle(machine.state == "connected" ? Color.secondary : Color.orange)
-                            .textSelection(.enabled)
-                    }
-                    .padding(.vertical, 4)
-                }
-                Button("Refresh Machines") { perform { _ = try await client.configuredMachines() } }
-                    .disabled(isBusy || client.isReconnecting)
-            } header: {
-                Text("Remote Machines")
-            } footer: {
-                Text("Machines are shared with other herdr-core clients. Configure machines, SSH login and hc updates with hc machine.")
-            }
-
-            Section {
-                Button(copiedDiagnostics ? "Diagnostics Copied" : "Copy Diagnostics") {
-                    NSPasteboard.general.clearContents()
-                    copiedDiagnostics = NSPasteboard.general.setString(client.diagnosticText, forType: .string)
-                }
-                Text("Includes connection identity, versions, machine states and the recent error category. Excludes terminal contents, environment variables, connection commands and raw error text.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } header: {
-                Text("Diagnostics")
-            }
-
-            Section {
-                Text("Quitting Santty keeps Herdr terminals running. Closing a pane, tab or workspace ends its terminals.")
-                Text("Remote reconnects rebuild the screen and exit the previous Scroll Mode. Input typed while disconnected is never replayed.")
-                Text("Fonts, themes and input sources use Terminal settings.")
-            } header: {
-                Text("Terminal Behavior")
+            if detail == .connection {
+                connection
+            } else {
+                overview
             }
         }
-        .formStyle(.grouped)
         .task {
             executablePath = client.configuredExecutablePath ?? ""
+            useCustomPath = client.configuredExecutablePath != nil
             historyLines = client.settings.historyLines
-            shareWorkspaces = client.settings.shareWorkspaces
             perform { _ = try await client.configuredMachines() }
         }
     }
 
-    private func detail(_ label: String, _ value: String) -> some View {
+    private var busy: Bool { isBusy || client.isReconnecting }
+
+    private var status: some View {
+        HStack(spacing: 6) {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Circle().fill(client.details == nil ? Color.secondary : .green).frame(width: 8, height: 8)
+            }
+            Text(client.details == nil ? "Disconnected" : "Connected")
+        }
+    }
+
+    @ViewBuilder
+    private var errorMessage: some View {
+        if let error = message ?? client.lastError?.localizedDescription {
+            Text(error).foregroundStyle(.red).textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private var connection: some View {
+        Section("hc Executable") {
+            Picker("Locate hc", selection: $useCustomPath) {
+                Text("Automatic").tag(false)
+                Text("Custom path").tag(true)
+            }
+            if useCustomPath {
+                HStack {
+                    TextField("Path", text: $executablePath, prompt: Text("/opt/homebrew/bin/hc"))
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("herdr.executablePath")
+                    Button("Choose…", action: chooseExecutable)
+                }
+            }
+            LabeledContent("Connection") {
+                Button("Apply and Reconnect") {
+                    let path = normalizedPath
+                    perform { try await client.applyExecutablePath(path) }
+                }
+                .disabled((useCustomPath && normalizedPath == nil) || normalizedPath == client.configuredExecutablePath)
+            }
+            errorMessage
+        }
+        .disabled(busy)
+        Section("Current Connection") {
+            LabeledContent("Status") { status }
+            if let details = client.details {
+                connectionValue("Executable", details.executablePath)
+                connectionValue("Core", details.coreName)
+                connectionValue("Core ID", details.coreID)
+                connectionValue("Session", details.session)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var overview: some View {
+        Section {
+            HStack(spacing: 12) {
+                if let icon = BrandIcon.herdr.image(size: 38) { Image(nsImage: icon) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("herdr-core").font(.headline)
+                    if let version = client.details?.version {
+                        Text("Version \(version)").foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                status
+            }
+            SettingsLink(page: .connection, detail: $detail, symbol: "terminal",
+                         value: client.configuredExecutablePath ?? "Automatic")
+            HStack {
+                Spacer()
+                Button("Check Connection") { perform { _ = try await client.configuredMachines() } }
+                Button("Reconnect") { perform { try await client.reconnect() } }
+            }
+            .disabled(busy)
+            errorMessage
+        }
+        Section {
+            LabeledContent("Lines to restore on attach") {
+                Stepper("\(historyLines)", value: $historyLines, in: HerdrSettings.historyRange, step: 500)
+                    .accessibilityLabel("History lines to restore")
+                    .onChange(of: historyLines) { client.settings.historyLines = historyLines }
+            }
+            .settingsTarget("Lines to restore on attach")
+        } header: {
+            HStack {
+                Text("Terminal History")
+                Spacer()
+                Button("Reset") { historyLines = HerdrSettings.defaultHistoryLines }
+            }
+        }
+        Section {
+            if client.machines.isEmpty {
+                Text(client.details == nil ? "Check the connection to load machines." : "No machines configured. Add one with hc machine add.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(client.machines, id: \.id) { machine in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label(machine.name, systemImage: "network")
+                        Spacer()
+                        Button("Create Workspace") {
+                            if createWorkspace?(machine.reference) != true {
+                                message = "A workspace could not be created. Close a workspace or finish the current close operation, then retry."
+                            }
+                        }
+                        .disabled(createWorkspace == nil || isBusy || client.details == nil || client.isReconnecting)
+                        .accessibilityLabel("Create Workspace on \(machine.name)")
+                    }
+                    Text(machine.destination + " · hc " + (machine.version ?? "Unknown"))
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(machine.status)
+                        .font(.caption).foregroundStyle(machine.state == "connected" ? Color.secondary : Color.orange)
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            HStack {
+                Text("Remote Machines")
+                Spacer()
+                Button("Refresh") { perform { _ = try await client.configuredMachines() } }
+                    .disabled(busy)
+            }
+            .settingsTarget("Remote Machines")
+        } footer: {
+            Text("Manage machines with hc machine.")
+        }
+        Section {
+            LabeledContent("Diagnostics") {
+                Button(copiedDiagnostics ? "Diagnostics Copied" : "Copy Diagnostics") {
+                    NSPasteboard.general.clearContents()
+                    copiedDiagnostics = NSPasteboard.general.setString(client.diagnosticText, forType: .string)
+                }
+                .help("Copies connection identity, versions, machine states and the latest error category.")
+            }
+            .settingsTarget("Diagnostics")
+        }
+    }
+
+    private func connectionValue(_ label: String, _ value: String) -> some View {
         LabeledContent(label) {
             Text(value).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
         }

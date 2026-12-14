@@ -1,325 +1,223 @@
-import AppKit
 import SwiftUI
 
-@MainActor
 struct AppearanceSettingsPane: View {
-    @Binding var accentColor: Color
-    @Binding var activeTabBackgroundKind: ActiveTabBackgroundKind
-    @Binding var activeTabSolidColor: Color
-    @Binding var activeTabGradientStartColor: Color
-    @Binding var activeTabGradientEndColor: Color
-    @Binding var activePaneBorderWidth: Double
-    @Binding var paneCornerRadius: Double
-    @Binding var workspaceEdgePadding: Double
-    @Binding var workspaceDividerThickness: Double
-    @Binding var isWindowHidden: Bool
-    @Binding var windowCornerRadius: Double
+    private typealias Appearance = AppAppearanceSettings
+    @State private var style = Appearance.uiStyle
+    @State private var accent = Color(nsColor: Appearance.accentColor)
+    @State private var tabKind: ActiveTabBackgroundKind = .solid
+    @State private var solid = Color(nsColor: Appearance.accentColor)
+    @State private var start = Color(nsColor: Appearance.accentColor)
+    @State private var end = Color(nsColor: Appearance.accentColor.withSystemEffect(.pressed))
+    @State private var border = Appearance.activePaneBorderWidth
+    @State private var radius = Appearance.paneCornerRadius
+    @State private var padding = Appearance.workspaceEdgePadding
+    @State private var divider = Appearance.workspaceDividerThickness
+    @State private var hidden = Appearance.isWindowHidden
+    @State private var windowRadius = Appearance.windowCornerRadius
+    @State private var showingInfo = false
 
     var body: some View {
         Form {
-            Section(header: Text("Colors")) {
-                LabeledContent("Accent Color") {
+            Section {
+                if #available(macOS 26, *) {
                     HStack {
-                        ColorPicker(
-                            "Accent Color",
-                            selection: Binding(
-                                get: { accentColor },
-                                set: { newValue in
-                                    accentColor = newValue
-                                    AppAppearanceSettings.accentColor = NSColor(newValue)
-                                }
-                            ),
-                            supportsOpacity: true
-                        )
-                        .labelsHidden()
-
-                        Button("Reset") {
-                            AppAppearanceSettings.resetAccentColor()
-                            accentColor = Color(nsColor: AppAppearanceSettings.accentColor)
+                        Text("Interface style")
+                        Spacer()
+                        HStack(spacing: 16) {
+                            styleButton(.traditional, "Traditional")
+                            styleButton(.liquidGlass, "Liquid Glass")
                         }
+                        .padding(.vertical, 6)
+                    }
+                    .settingsTarget("Interface style")
+                }
+                LabeledContent("Accent color") {
+                    accentPalette
+                }
+                .contextMenu { Button("Reset to Default") { Appearance.resetAccentColor() } }
+                .settingsTarget("Accent color")
+                LabeledContent("Active tab") {
+                    HStack {
+                        if tabKind == .solid {
+                            ColorPicker("Tab color", selection: tabColor($solid)).labelsHidden()
+                        } else {
+                            ColorPicker("Start", selection: tabColor($start)).labelsHidden()
+                            Image(systemName: "chevron.right").font(.caption2)
+                            ColorPicker("End", selection: tabColor($end)).labelsHidden()
+                        }
+                        Picker("Active tab", selection: Binding(get: { tabKind }, set: {
+                            tabKind = $0
+                            saveTab()
+                        })) {
+                            ForEach(ActiveTabBackgroundKind.allCases) { kind in Text(kind.label).tag(kind) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
                     }
                 }
-
-                LabeledContent("Active Tab Background") {
+                .contextMenu { Button("Reset to Default") { Appearance.resetActiveTabBackground() } }
+                .settingsTarget("Active tab")
+            }
+            Section("Panes") {
+                SettingsSlider(title: "Active border width", value: $border, range: Appearance.activePaneBorderWidthRange,
+                               reset: Appearance.resetActivePaneBorderWidth)
+                    .onChange(of: border) { if border != Appearance.activePaneBorderWidth { Appearance.activePaneBorderWidth = border } }
+                    .settingsTarget("Active border width")
+                SettingsSlider(title: "Corner radius", value: $radius, range: Appearance.paneCornerRadiusRange,
+                               reset: Appearance.resetPaneCornerRadius)
+                    .onChange(of: radius) { if radius != Appearance.paneCornerRadius { Appearance.paneCornerRadius = radius } }
+                    .settingsTarget("Pane corner radius")
+                SettingsSlider(title: "Edge padding", value: $padding, range: Appearance.workspaceEdgePaddingRange,
+                               reset: Appearance.resetWorkspaceEdgePadding)
+                    .onChange(of: padding) { if padding != Appearance.workspaceEdgePadding { Appearance.workspaceEdgePadding = padding } }
+                    .settingsTarget("Edge padding")
+                SettingsSlider(title: "Divider thickness", value: $divider, range: Appearance.workspaceDividerThicknessRange,
+                               reset: Appearance.resetWorkspaceDividerThickness)
+                    .onChange(of: divider) { if divider != Appearance.workspaceDividerThickness { Appearance.workspaceDividerThickness = divider } }
+                    .settingsTarget("Divider thickness")
+            }
+            Section("Window") {
+                Toggle(isOn: $hidden) {
                     HStack {
-                        Picker(
-                            "Active Tab Background",
-                            selection: Binding(
-                                get: { activeTabBackgroundKind },
-                                set: { newValue in
-                                    activeTabBackgroundKind = newValue
-                                    persistActiveTabBackground()
-                                }
-                            )
-                        ) {
-                            ForEach(ActiveTabBackgroundKind.allCases) { kind in
-                                Text(kind.label).tag(kind)
+                        Text("Hide window frame")
+                        Button("Window frame information", systemImage: "info.circle") { showingInfo.toggle() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .popover(isPresented: $showingInfo) {
+                                Text("Makes the terminal window transparent and hides the title bar controls.")
+                                    .frame(width: 230).padding(16)
                             }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 160)
-
-                        Button("Reset") {
-                            AppAppearanceSettings.resetActiveTabBackground()
-                            syncActiveTabBackgroundState()
-                        }
                     }
                 }
-
-                activeTabColorRows
-            }
-
-            Section(header: Text("Pane")) {
-                LabeledContent("Active Border Width") {
-                    pixelSlider(
-                        value: $activePaneBorderWidth,
-                        range: activePaneBorderWidthRange,
-                        persist: { AppAppearanceSettings.activePaneBorderWidth = $0 },
-                        reset: {
-                            AppAppearanceSettings.resetActivePaneBorderWidth()
-                            return AppAppearanceSettings.activePaneBorderWidth
-                        }
-                    )
-                }
-
-                LabeledContent("Corner Radius") {
-                    pixelSlider(
-                        value: $paneCornerRadius,
-                        range: paneCornerRadiusRange,
-                        persist: { AppAppearanceSettings.paneCornerRadius = $0 },
-                        reset: {
-                            AppAppearanceSettings.resetPaneCornerRadius()
-                            return AppAppearanceSettings.paneCornerRadius
-                        }
-                    )
-                }
-
-                LabeledContent("Workspace Edge Padding") {
-                    pixelSlider(
-                        value: $workspaceEdgePadding,
-                        range: workspaceEdgePaddingRange,
-                        persist: { AppAppearanceSettings.workspaceEdgePadding = $0 },
-                        reset: {
-                            AppAppearanceSettings.resetWorkspaceEdgePadding()
-                            return AppAppearanceSettings.workspaceEdgePadding
-                        }
-                    )
-                }
-
-                LabeledContent("Divider Thickness") {
-                    pixelSlider(
-                        value: $workspaceDividerThickness,
-                        range: workspaceDividerThicknessRange,
-                        persist: { AppAppearanceSettings.workspaceDividerThickness = $0 },
-                        reset: {
-                            AppAppearanceSettings.resetWorkspaceDividerThickness()
-                            return AppAppearanceSettings.workspaceDividerThickness
-                        }
-                    )
-                }
-            }
-
-            Section(header: Text("Window")) {
-                Toggle(
-                    "Hide Window",
-                    isOn: Binding(
-                        get: { isWindowHidden },
-                        set: { newValue in
-                            isWindowHidden = newValue
-                            AppAppearanceSettings.isWindowHidden = newValue
-                        }
-                    )
-                )
-
-                Text(
-                    "Makes the terminal window transparent and hides the standard titlebar controls."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-                LabeledContent("Corner Radius") {
-                    pixelSlider(
-                        value: $windowCornerRadius,
-                        range: windowCornerRadiusRange,
-                        persist: { AppAppearanceSettings.windowCornerRadius = $0 },
-                        reset: {
-                            AppAppearanceSettings.resetWindowCornerRadius()
-                            return AppAppearanceSettings.windowCornerRadius
-                        }
-                    )
-                }
-                .disabled(!isWindowHidden)
+                .onChange(of: hidden) { if hidden != Appearance.isWindowHidden { Appearance.isWindowHidden = hidden } }
+                .settingsTarget("Hide window frame")
+                SettingsSlider(title: "Corner radius", value: $windowRadius, range: Appearance.windowCornerRadiusRange,
+                               reset: Appearance.resetWindowCornerRadius)
+                    .onChange(of: windowRadius) { if windowRadius != Appearance.windowCornerRadius { Appearance.windowCornerRadius = windowRadius } }
+                    .disabled(!hidden)
+                    .settingsTarget("Window corner radius")
             }
         }
-        .formStyle(.grouped)
-    }
-
-    @ViewBuilder
-    private var activeTabColorRows: some View {
-        switch activeTabBackgroundKind {
-        case .solid:
-            LabeledContent("Tab Color") {
-                ColorPicker(
-                    "Tab Color",
-                    selection: Binding(
-                        get: { activeTabSolidColor },
-                        set: { newValue in
-                            activeTabSolidColor = newValue
-                            persistActiveTabBackground()
-                        }
-                    ),
-                    supportsOpacity: true
-                )
-                .labelsHidden()
-            }
-        case .gradient:
-            LabeledContent("Gradient") {
-                ColorPicker(
-                    "Start",
-                    selection: Binding(
-                        get: { activeTabGradientStartColor },
-                        set: { newValue in
-                            activeTabGradientStartColor = newValue
-                            persistActiveTabBackground()
-                        }
-                    ),
-                    supportsOpacity: true
-                )
-
-                ColorPicker(
-                    "End",
-                    selection: Binding(
-                        get: { activeTabGradientEndColor },
-                        set: { newValue in
-                            activeTabGradientEndColor = newValue
-                            persistActiveTabBackground()
-                        }
-                    ),
-                    supportsOpacity: true
-                )
-            }
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: Appearance.didChangeNotification)) { _ in refresh() }
+        .settingsReset("appearance") {
+            if #available(macOS 26, *) { Appearance.uiStyle = .traditional }
+            Appearance.resetAccentColor()
+            Appearance.resetActiveTabBackground()
+            Appearance.resetActivePaneBorderWidth()
+            Appearance.resetPaneCornerRadius()
+            Appearance.resetWorkspaceEdgePadding()
+            Appearance.resetWorkspaceDividerThickness()
+            Appearance.resetWindowHidden()
+            Appearance.resetWindowCornerRadius()
         }
     }
 
-    private var activePaneBorderWidthRange: ClosedRange<Double> {
-        let range = AppAppearanceSettings.activePaneBorderWidthRange
-        return Double(range.lowerBound)...Double(range.upperBound)
-    }
-
-    private var paneCornerRadiusRange: ClosedRange<Double> {
-        let range = AppAppearanceSettings.paneCornerRadiusRange
-        return Double(range.lowerBound)...Double(range.upperBound)
-    }
-
-    private var workspaceEdgePaddingRange: ClosedRange<Double> {
-        let range = AppAppearanceSettings.workspaceEdgePaddingRange
-        return Double(range.lowerBound)...Double(range.upperBound)
-    }
-
-    private var workspaceDividerThicknessRange: ClosedRange<Double> {
-        let range = AppAppearanceSettings.workspaceDividerThicknessRange
-        return Double(range.lowerBound)...Double(range.upperBound)
-    }
-
-    private var windowCornerRadiusRange: ClosedRange<Double> {
-        let range = AppAppearanceSettings.windowCornerRadiusRange
-        return Double(range.lowerBound)...Double(range.upperBound)
-    }
-
-    private func pixelSlider(
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        persist: @escaping (CGFloat) -> Void,
-        reset: @escaping () -> CGFloat
-    ) -> some View {
-        HStack {
-            Slider(
-                value: Binding(
-                    get: { value.wrappedValue },
-                    set: { newValue in
-                        value.wrappedValue = newValue.rounded()
-                        persist(CGFloat(value.wrappedValue))
-                    }
-                ),
-                in: range,
-                step: 1
-            )
-
-            Text("\(Int(value.wrappedValue)) px")
-                .monospacedDigit()
-                .frame(width: 48, alignment: .trailing)
-
-            Button("Reset") {
-                value.wrappedValue = Double(reset())
-            }
-        }
-    }
-
-    private func persistActiveTabBackground() {
-        switch activeTabBackgroundKind {
-        case .solid:
-            AppAppearanceSettings.activeTabBackground = .solid(NSColor(activeTabSolidColor))
-        case .gradient:
-            AppAppearanceSettings.activeTabBackground = .gradient(
-                NSColor(activeTabGradientStartColor),
-                NSColor(activeTabGradientEndColor)
-            )
-        }
-    }
-
-    private func syncActiveTabBackgroundState() {
-        switch AppAppearanceSettings.activeTabBackground {
+    private func refresh() {
+        style = Appearance.uiStyle
+        accent = Color(nsColor: Appearance.accentColor)
+        border = Appearance.activePaneBorderWidth
+        radius = Appearance.paneCornerRadius
+        padding = Appearance.workspaceEdgePadding
+        divider = Appearance.workspaceDividerThickness
+        hidden = Appearance.isWindowHidden
+        windowRadius = Appearance.windowCornerRadius
+        switch Appearance.activeTabBackground {
         case .solid(let color):
-            activeTabBackgroundKind = .solid
-            activeTabSolidColor = Color(nsColor: color)
-        case .gradient(let startColor, let endColor):
-            activeTabBackgroundKind = .gradient
-            activeTabGradientStartColor = Color(nsColor: startColor)
-            activeTabGradientEndColor = Color(nsColor: endColor)
+            tabKind = .solid
+            solid = Color(nsColor: color)
+        case .gradient(let first, let last):
+            tabKind = .gradient
+            start = Color(nsColor: first)
+            end = Color(nsColor: last)
         }
+    }
+
+    private func tabColor(_ color: Binding<Color>) -> Binding<Color> {
+        Binding(get: { color.wrappedValue }, set: {
+            color.wrappedValue = $0
+            saveTab()
+        })
+    }
+
+    private func saveTab() {
+        Appearance.activeTabBackground = tabKind == .solid
+            ? .solid(NSColor(solid)) : .gradient(NSColor(start), NSColor(end))
+    }
+
+    private var accentPalette: some View {
+        let choices: [(String, NSColor)] = [
+            ("Blue", .systemBlue), ("Purple", .systemPurple), ("Pink", .systemPink), ("Red", .systemRed),
+            ("Orange", .systemOrange), ("Yellow", .systemYellow), ("Green", .systemGreen), ("Gray", .systemGray),
+        ]
+        return HStack(spacing: 10) {
+            ForEach(choices, id: \.0) { name, color in
+                let selected = NSColor(accent).isClose(to: color)
+                Button { Appearance.accentColor = color } label: {
+                    Circle().fill(Color(nsColor: color)).frame(width: 18, height: 18)
+                        .overlay { if selected { Circle().stroke(.primary, lineWidth: 2).padding(-3) } }
+                }
+                .buttonStyle(.plain)
+                .help(name)
+                .accessibilityLabel(name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            ColorPicker("Custom accent color", selection: Binding(get: { accent }, set: {
+                Appearance.accentColor = NSColor($0)
+            })).labelsHidden()
+        }
+    }
+
+    private func styleButton(_ choice: Appearance.UIStyle, _ name: String) -> some View {
+        let glass = choice == .liquidGlass
+        return Button { Appearance.uiStyle = choice } label: {
+            VStack(spacing: 8) {
+                VStack(spacing: 4) {
+                    HStack(spacing: 3) {
+                        ForEach([Color.red, .yellow, .green], id: \.self) { color in
+                            Circle().fill(color).frame(width: 4, height: 4)
+                        }
+                        Capsule().fill(accent)
+                        Capsule().fill(.white.opacity(0.25))
+                    }
+                    .frame(height: 6)
+                    HStack(spacing: 4) {
+                        ForEach(0..<2) { index in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Image(systemName: "chevron.right").font(.system(size: 6, weight: .bold))
+                                if index == 0 {
+                                    Capsule().fill(.cyan).frame(width: 25, height: 2)
+                                    Capsule().fill(.white).frame(width: 16, height: 2)
+                                }
+                            }
+                            .padding(5)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .background(.black.opacity(glass ? 0.34 : 0.75), in: .rect(cornerRadius: glass ? 8 : 3))
+                            .overlay { if index == 0 { RoundedRectangle(cornerRadius: glass ? 8 : 3).stroke(accent, lineWidth: 1.5) } }
+                        }
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(5)
+                .background(.black.opacity(glass ? 0.15 : 0.72), in: .rect(cornerRadius: glass ? 12 : 6))
+                .padding(7)
+                .frame(width: 104, height: 66)
+                .background(LinearGradient(colors: [.purple, .indigo, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: .rect(cornerRadius: 8))
+                .overlay { if choice == style { RoundedRectangle(cornerRadius: 11).stroke(Color.accentColor, lineWidth: 3).padding(-3) } }
+                Text(name).font(.caption)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(choice == style ? .isSelected : [])
     }
 }
 
-#Preview("Appearance Settings") {
-    AppearanceSettingsPanePreview()
-        .padding(24)
-        .frame(width: 620)
-        .background(Color(nsColor: .windowBackgroundColor))
-}
-
-@MainActor
-private struct AppearanceSettingsPanePreview: View {
-    @State private var accentColor = Color(nsColor: AppAppearanceSettings.accentColor)
-    @State private var activeTabBackgroundKind = ActiveTabBackgroundKind.solid
-    @State private var activeTabSolidColor = Color(nsColor: NSColor.systemBlue)
-    @State private var activeTabGradientStartColor = Color(nsColor: NSColor.systemBlue)
-    @State private var activeTabGradientEndColor = Color(nsColor: NSColor.systemPurple)
-    @State private var activePaneBorderWidth =
-        Double(AppAppearanceSettings.defaultActivePaneBorderWidth)
-    @State private var paneCornerRadius =
-        Double(AppAppearanceSettings.defaultPaneCornerRadius)
-    @State private var workspaceEdgePadding =
-        Double(AppAppearanceSettings.defaultWorkspaceEdgePadding)
-    @State private var workspaceDividerThickness =
-        Double(AppAppearanceSettings.defaultWorkspaceDividerThickness)
-    @State private var isWindowHidden = false
-    @State private var windowCornerRadius =
-        Double(AppAppearanceSettings.defaultWindowCornerRadius)
-
-    var body: some View {
-        AppearanceSettingsPane(
-            accentColor: $accentColor,
-            activeTabBackgroundKind: $activeTabBackgroundKind,
-            activeTabSolidColor: $activeTabSolidColor,
-            activeTabGradientStartColor: $activeTabGradientStartColor,
-            activeTabGradientEndColor: $activeTabGradientEndColor,
-            activePaneBorderWidth: $activePaneBorderWidth,
-            paneCornerRadius: $paneCornerRadius,
-            workspaceEdgePadding: $workspaceEdgePadding,
-            workspaceDividerThickness: $workspaceDividerThickness,
-            isWindowHidden: $isWindowHidden,
-            windowCornerRadius: $windowCornerRadius
-        )
+private extension NSColor {
+    func isClose(to other: NSColor) -> Bool {
+        guard let a = usingColorSpace(.sRGB), let b = other.usingColorSpace(.sRGB) else { return false }
+        return zip(a.cgColor.components ?? [], b.cgColor.components ?? []).allSatisfy { abs($0 - $1) < 0.005 }
     }
 }

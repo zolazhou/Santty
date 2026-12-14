@@ -18,8 +18,15 @@ struct CLIInvocation {
       santty pane send-text <pane-id> (--text TEXT | --stdin)
       santty pane send-key <pane-id> <key>
 
-    All commands accept --socket PATH and --json. Pane commands require opt-in
+    Native Agent daemon (independent of the GUI):
+      santty server [COMMAND] [OPTIONS]   See santty server --help
+      santty thread read <thread-id> [--start-turn N] [--end-turn M] [--include-tools] [--json]
+      Thread reads use the daemon socket by default. Use --app for an open remote pane.
+
+    App commands accept --socket PATH and --json. Pane commands require opt-in
     control/input permissions in Settings → General. No implicit focus or Enter.
+    list --json includes tiled pane rects [x, y, width, height] normalized to
+    each tab, with (0, 0) at the top left.
     --url requires --type browser and a full HTTP or HTTPS URL.
     Pane commands accept --request-id TOKEN to recover a result within 10 minutes
     of the same app launch. Never blindly repeat a timed-out mutation with a new ID.
@@ -41,11 +48,15 @@ struct CLIInvocation {
         }
         var command = try take("command")
         if command == "pane" { command += "." + (try take("pane subcommand")) }
-        guard ["list", "read", "search", "capabilities"].contains(command) || CLIRequest.paneCommands.contains(command) else {
+        if command == "thread" { command += "." + (try take("thread subcommand")) }
+        guard ["list", "read", "search", "thread.read", "capabilities"].contains(command) || CLIRequest.paneCommands.contains(command) else {
             throw CLIError("Unknown command: \(command)")
         }
         var result = CLIInvocation(request: CLIRequest(command: command))
-        if ["read", "search"].contains(command) || (result.request.isMutation && command != "pane.new") {
+        if command == "thread.read" {
+            guard let id = UUID(uuidString: try take("thread UUID")) else { throw CLIError("Invalid thread UUID.") }
+            result.request.threadID = id
+        } else if ["read", "search"].contains(command) || (result.request.isMutation && command != "pane.new") {
             guard let id = UUID(uuidString: try take("pane UUID")) else { throw CLIError("Invalid pane UUID. Run santty list --json.") }
             result.request.paneID = id
         }
@@ -57,6 +68,7 @@ struct CLIInvocation {
             let flag = args.removeFirst()
             guard seen.insert(flag).inserted else { throw CLIError("Duplicate option: \(flag)") }
             switch flag {
+            case "--app" where command == "thread.read": result.request.openThreadOnly = true
             case "--json": result.json = true
             case "--socket": result.socket = try take("socket path")
             case "--request-id": result.request.requestID = try take("request ID")
@@ -72,12 +84,15 @@ struct CLIInvocation {
             case "--activate": result.request.activate = true
             case "--force": result.request.force = true
             case "--ignore-case": result.request.ignoreCase = true
-            case "--tail", "--start-line", "--end-line", "--limit", "--amount":
+            case "--include-tools": result.request.includeTools = true
+            case "--tail", "--start-line", "--end-line", "--start-turn", "--end-turn", "--limit", "--amount":
                 guard let count = Int(try take("integer for \(flag)")) else { throw CLIError("\(flag) requires an integer.") }
                 switch flag {
                 case "--tail": result.request.tail = count
                 case "--start-line": result.request.startLine = count
                 case "--end-line": result.request.endLine = count
+                case "--start-turn": result.request.startTurn = count
+                case "--end-turn": result.request.endTurn = count
                 case "--limit": result.request.limit = count
                 default: result.request.amount = count
                 }

@@ -54,6 +54,7 @@ let project = Project(
     ),
     packages: [
         .local(path: "Vendor/native-terminal/SwiftTerm"),
+        .local(path: "Packages/SanttyAgentRuntime"),
         .remote(
             url: "https://github.com/sindresorhus/KeyboardShortcuts",
             requirement: .upToNextMajor(from: "3.1.0")
@@ -61,6 +62,10 @@ let project = Project(
         .remote(
             url: "https://github.com/sparkle-project/Sparkle",
             requirement: .upToNextMajor(from: "2.8.0")
+        ),
+        .remote(
+            url: "https://github.com/swiftlang/swift-markdown",
+            requirement: .upToNextMajor(from: "0.5.0")
         ),
     ],
     settings: .settings(
@@ -92,14 +97,27 @@ let project = Project(
                     name: "Embed Santty CLI",
                     inputPaths: ["$(BUILT_PRODUCTS_DIR)/santty"],
                     outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santty"]
-                )
+                ),
+                .post(
+                    script: """
+                    set -eu
+                    mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+                    /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santtyd" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
+                    """,
+                    name: "Embed Santty Daemon",
+                    inputPaths: ["$(BUILT_PRODUCTS_DIR)/santtyd"],
+                    outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd"]
+                ),
             ],
             dependencies: [
                 .target(name: "SanttyCLI"),
+                .target(name: "SanttyDaemon"),
+                .package(product: "SanttyAgentRuntime"),
                 .package(product: "SwiftTerm"),
                 .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
                 .package(product: "KeyboardShortcuts"),
                 .package(product: "Sparkle"),
+                .package(product: "Markdown"),
                 .sdk(name: "AppKit", type: .framework),
                 .sdk(name: "CoreGraphics", type: .framework),
                 .sdk(name: "CoreText", type: .framework),
@@ -109,6 +127,7 @@ let project = Project(
                 .sdk(name: "MetalKit", type: .framework),
                 .sdk(name: "IOKit", type: .framework),
                 .sdk(name: "Carbon", type: .framework),
+                .sdk(name: "sqlite3", type: .library),
             ],
             settings: .settings(
                 base: [
@@ -150,6 +169,27 @@ let project = Project(
             ]) { _, new in new })
         ),
         .target(
+            name: "SanttyDaemon",
+            destinations: .macOS,
+            product: .commandLineTool,
+            productName: "santtyd",
+            bundleId: "\(bundleIdentifier).daemon",
+            deploymentTargets: .macOS("14.0"),
+            infoPlist: nil,
+            sources: ["SanttyDaemon/**"],
+            dependencies: [
+                .package(product: "SanttyAgentRuntime"),
+                .sdk(name: "sqlite3", type: .library),
+            ],
+            settings: .settings(base: signingSettings.merging([
+                "PRODUCT_MODULE_NAME": "SanttyDaemon",
+                // The embedded helper must resolve the runtime after the app leaves DerivedData.
+                "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
+                "SKIP_INSTALL": "YES",
+                "ENABLE_HARDENED_RUNTIME": "YES",
+            ]) { _, new in new })
+        ),
+        .target(
             name: "SanttyTests",
             destinations: .macOS,
             product: .unitTests,
@@ -159,6 +199,7 @@ let project = Project(
             sources: ["Santty/Tests/**"],
             dependencies: [
                 .target(name: "Santty"),
+                .package(product: "SanttyAgentRuntime"),
                 .package(product: "SwiftTerm"),
                 .package(product: "KeyboardShortcuts"),
             ]

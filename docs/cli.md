@@ -1,6 +1,6 @@
 # Santty CLI
 
-In **Settings → General → Command Line**, click **Install Command Line Tool**.
+In **Settings → General → Command Line**, click **Install…**.
 This enables CLI access and links `~/.local/bin/santty` to the signed helper
 inside the current app. Add `~/.local/bin` to your shell's `PATH` if needed:
 
@@ -29,6 +29,24 @@ Full-screen programs use their alternate buffer; discarded history is unavailabl
 The default is 200 lines, the maximum is 10,000, and text is capped at 256 KiB.
 JSON reports `truncated`; plain output reports truncation on stderr. Errors exit
 with status 1. Reads are snapshots; there is no streaming/follow mode.
+
+### Locate adjacent panes
+
+`santty list --json` includes an optional `rect` on each tiled pane. Its four
+numbers are `[x, y, width, height]` in the tab's unit square. The origin is the
+top left, x increases rightward and y increases downward. Dividers take no
+space. For example, a left column with two panes stacked on its right gives
+`[0, 0, 0.5, 1]`, `[0.5, 0, 0.5, 0.5]` and `[0.5, 0.5, 0.5, 0.5]`.
+
+Compare panes within one tab only. Each background tab and the sidebar use
+their own model layout. The selected main tab reflects temporary focus zoom
+and folds. Floating, detached and zero-area panes omit `rect`. Older versions
+also omit it. To find a right neighbor, match its left edge to the source's
+right edge within floating-point tolerance and require positive vertical
+overlap. Multiple panes can share an edge. Array order carries no spatial
+meaning. Listing requires only CLI read access and preserves focus.
+
+### Search and read context
 
 To locate relevant logs efficiently, search first, then read the surrounding
 line range. `search` matches literal text (case-sensitive unless `--ignore-case`)
@@ -68,11 +86,60 @@ Sparkle updates. Reinstall the link after moving the app. Installation preserves
 unrelated files and symlinks already named `~/.local/bin/santty`.
 
 
+## Native Agent server and threads
+
+The installed `santty` link also runs the adjacent `santtyd` in the app bundle.
+Only `santty` needs to be on your PATH. The GUI can be closed. These commands
+use the daemon's local Unix socket and are independent of GUI CLI Access, pane
+control and terminal input permissions. Disabling GUI CLI Access does not
+revoke access to thread history through the daemon.
+
+```sh
+santty server --help
+santty server status --providers --json
+santty server start
+santty thread read <thread-id> --start-turn 2 --end-turn 4 --include-tools --json
+santty server stop --drain
+```
+
+`santty server` runs the daemon in the foreground. Arguments after `server`
+go directly to `santtyd`, preserving stdin, stdout, stderr and exit status.
+For example, `status` exits 1 when stopped, and `--connect` runs the stdio
+bridge. Use Santty's Check for Updates on macOS. An explicit `update --from`
+can replace the signed helper inside the app bundle.
+
+`santty thread read` is shorthand for `santty server thread read`. It reads
+the latest live session snapshot, including detached turns, or saved history
+on the same host. It never starts or restarts the daemon or attaches a viewer.
+Start the daemon first if stopped. After upgrading an older daemon without
+thread reads, restart it when idle. Find a thread UUID in `santty list --json`
+for an open Native Agent pane, or use `$SANTTY_THREAD_ID` inside the agent.
+
+Turn numbers are 1-based and inclusive. Supply at most 1,000 turns when
+specifying both bounds. Tool output and diffs require `--include-tools`.
+Text is capped at 256 KiB. JSON includes `threadID`, `title`, `totalTurns`,
+the returned `startTurn` and `endTurn` for nonempty results, `text` and
+`truncated`. Errors exit 1 with `error` and `errorCode` in JSON.
+
+- `--socket PATH` selects the daemon, overriding `SANTTY_DAEMON_SOCKET`
+  (default `~/.santty/run/santtyd.sock`). An inherited `SANTTY_CONTROL_SOCKET`
+  does not redirect daemon reads.
+- On Linux use `santtyd thread read <thread-id>` on the host owning the thread.
+  The CLI does not search other machines when a thread is missing.
+- To read an open remote pane through a running GUI, use
+  `santty thread read <thread-id> --app`. This requires GUI CLI Access and
+  uses the app socket. It fails if the pane is closed or multiple hosts match.
+  Existing callers specifying a GUI socket such as
+  `--socket /tmp/santty-<uid>/<pid>.sock` retain the original app routing.
+  Without an open pane, this legacy path reads saved local history directly
+  from the existing database without starting or draining a daemon.
+  To explicitly select a daemon at such a path, use `santty server thread read`.
+
 ## Pane control
 
-Restart Santty after updating. In **Settings → General → Command Line**, enable
-**Allow CLI to Manage Panes and Layout** for lifecycle/layout/focus commands and/or
-**Allow CLI to Send Terminal Input** for input. They are independent permissions;
+Restart Santty after updating. In **Settings → General → CLI Permissions**, enable
+**Manage panes and layout** for lifecycle/layout/focus commands and/or
+**Send terminal input** for input. They are independent permissions;
 installing the CLI or previously enabling read access does not grant either one.
 Disabling read access stops the socket and disables all CLI access. These grants
 apply to other local processes running as your user, including access to remote
@@ -141,9 +208,8 @@ browser shows loading and any page errors. Without `--focus`, keyboard focus
 stays where it was. Only pane-control permission is required.
 
 The browser loads the URL on the Mac running Santty. Forward a remote preview
-server's port to that Mac before opening its loopback URL. Open previews in a
-Local workspace when using Herdr workspace sharing, which supports terminal-only
-layouts. Check `supportsBrowserURL` in `santty capabilities --json` for support.
+server's port to that Mac before opening its loopback URL.
+Check `supportsBrowserURL` in `santty capabilities --json` for support.
 
 ## Terminal input
 
@@ -169,16 +235,24 @@ not pasted control characters or system keyboard simulation. Supported names:
 `Shift` modifiers are accepted; names are case-insensitive. Command chords,
 arbitrary Ghostty binding actions and unrestricted key sequences are not exposed.
 
-Only live, ready terminal surfaces accept input. Offline, exited, unstarted,
-Scroll Mode and IME-composing terminals return `input_unavailable`. Input is not
-queued for reconnect. Herdr bytes are bound to the stream at callback time and
-never replayed onto a replacement stream. `status: "accepted"` means handed to
-the terminal input path, **not** remote delivery, command completion or success.
-Inspect output to establish what actually happened.
+Only live, ready terminal surfaces accept arbitrary key input and terminal
+paste. Offline, exited, unstarted, Scroll Mode and IME-composing terminals
+return `input_unavailable`. Input is not queued for reconnect. Herdr bytes are
+bound to the stream at callback time and never replayed onto a replacement
+stream. `pane send-text` and `pane send-key Enter` also work on `agentSession`
+(Native Agent) panes with the same two-step semantics: `pane send-text` inserts
+text into the Composer without submitting (and `Shift+Enter` inserts a newline),
+while `pane send-key Enter` submits the Composer message (returning `threadID`)
+without changing focus or clipboard. Busy panes return `busy`, empty Composer
+submits return `invalid_request`, disconnected or IME-composing panes return
+`input_unavailable`, and other keys return `not_terminal`. `status: "accepted"`
+means handed to the terminal or agent input path, **not** remote delivery,
+command completion or success. Inspect output to establish what actually
+happened.
 
 ## Results, retries and compatibility
 
-All commands accept `--json` and `--socket PATH`. Errors exit 1. JSON errors include
+All app commands accept `--json` and `--socket PATH`. Errors exit 1. JSON errors include
 `error`, `errorCode` and, when available, `requestID`. Common codes include
 `permission_denied`, `pane_not_found`, `workspace_not_found`, `input_unavailable`,
 `unsupported_layout`, `confirmation_required`, `busy` and `persistence_failed`.

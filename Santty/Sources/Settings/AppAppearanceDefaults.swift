@@ -5,8 +5,8 @@ enum AppAppearanceDefaults {
     static let vibrancyTintAlpha: CGFloat = 0.75
     static let vibrancyMaterial: NSVisualEffectView.Material = .hudWindow
     static let vibrancyBlendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-    static let floatingPaneVibrancyTintAlpha: CGFloat = 0.0
-    static let floatingPaneVibrancyMaterial: NSVisualEffectView.Material = .popover
+    static let floatingPaneVibrancyTintAlpha: CGFloat = 0.25
+    static let floatingPaneVibrancyMaterial: NSVisualEffectView.Material = .hudWindow
     static let floatingPaneVibrancyBlendingMode: NSVisualEffectView.BlendingMode = .withinWindow
     static let vibrancyState: NSVisualEffectView.State = .active
     static let vibrancyTintIdentifier = NSUserInterfaceItemIdentifier("Santty.VibrancyTintView")
@@ -154,5 +154,54 @@ enum AppAppearanceDefaults {
         rootView.subviews.first {
             $0.identifier == rootVibrancyIdentifier
         } as? NSVisualEffectView
+    }
+}
+
+@available(macOS 26.0, *)
+private final class GlassBackgroundView: NSGlassEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+extension NSView {
+    // Keep the controls in place so switching materials preserves focus and drag targets.
+    @discardableResult
+    func updateGlassBackground(cornerRadius: CGFloat) -> NSView? {
+        guard #available(macOS 26.0, *) else { return nil }
+        let existing = subviews.first { $0 is GlassBackgroundView }
+        guard AppAppearanceSettings.uiStyle == .liquidGlass else {
+            existing?.removeFromSuperview()
+            return nil
+        }
+        if let existing { return existing }
+        let glass = GlassBackgroundView(frame: bounds)
+        glass.style = .regular
+        glass.cornerRadius = cornerRadius
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass, positioned: .below, relativeTo: nil)
+        return glass
+    }
+
+    func installPopoverBackground() {
+        updatePopoverBackground()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updatePopoverBackground),
+            name: AppAppearanceSettings.didChangeNotification, object: nil
+        )
+    }
+
+    @objc private func updatePopoverBackground() {
+        updateGlassBackground(cornerRadius: 12)
+    }
+}
+
+extension NSButton {
+    func updateGlassBezel(traditionalStyle: NSButton.BezelStyle = .rounded) {
+        guard #available(macOS 26.0, *) else { return }
+        let glass = AppAppearanceSettings.uiStyle == .liquidGlass
+        if isBordered != glass {
+            bezelStyle = glass ? .glass : traditionalStyle
+            isBordered = glass
+        }
+        borderShape = .capsule
     }
 }

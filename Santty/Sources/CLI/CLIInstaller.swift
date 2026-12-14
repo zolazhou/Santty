@@ -1,6 +1,16 @@
 import Foundation
 
 enum CLIInstaller {
+    static func isInstalled(
+        appURL: URL = Bundle.main.bundleURL,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let link = homeURL.appendingPathComponent(".local/bin/santty")
+        let executable = appURL.appendingPathComponent("Contents/Helpers/santty")
+        return (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == executable.path
+            && FileManager.default.isExecutableFile(atPath: executable.path)
+    }
+
     static func install(
         appURL: URL = Bundle.main.bundleURL,
         homeURL: URL = FileManager.default.homeDirectoryForCurrentUser

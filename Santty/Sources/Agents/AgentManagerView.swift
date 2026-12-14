@@ -19,7 +19,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
     private let scrollView = NSScrollView()
     private let stackView = AgentManagerListView()
     private let rowSpacing = ListPaneStyle.rowSpacing
-    private let emptyLabel = NSTextField(labelWithString: "No agent status reported by herdr-core")
+    private let emptyLabel = NSTextField(labelWithString: "No active agents")
     private var rowViews: [AgentManagerRowView] = []
 
     override var acceptsFirstResponder: Bool { true }
@@ -32,7 +32,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
         wantsLayer = true
         configureSubviews()
         titleLabel.stringValue = messageListTitle ?? "Agents"
-        emptyLabel.stringValue = isMessageList ? "No messages for this agent" : "No agent status reported by herdr-core"
+        emptyLabel.stringValue = isMessageList ? "No messages for this agent" : "No active agents"
         reloadRows()
     }
 
@@ -86,6 +86,9 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
     }
 
     func updateSessions(_ sessions: [AgentSessionSnapshot], messages: [AgentSessionSnapshot]) {
+        if self.sessions == sessions, messageSessions == messages, rowViews.count == sessions.count {
+            return
+        }
         let selectedID = self.sessions.indices.contains(selectedIndex) ? self.sessions[selectedIndex].id : nil
         self.sessions = sessions
         messageSessions = messages
@@ -123,6 +126,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
         }
         list.onCancel = { [weak popover] in popover?.close() }
         let controller = NSViewController()
+        list.installPopoverBackground()
         controller.view = list
         popover.contentViewController = controller
         popover.behavior = .transient
@@ -461,7 +465,10 @@ private final class AgentManagerRowView: NSControl {
     }
 
     private func updateContent() {
-        iconView.image = session.agent.brandIcon?.image() ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        let desiredIcon = session.agent.brandIcon?.image() ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        if iconView.image !== desiredIcon {
+            iconView.image = desiredIcon
+        }
         iconView.contentTintColor = iconView.image?.isTemplate == true ? ListPaneStyle.primaryTextColor : nil
         iconView.toolTip = session.agent.displayName
         titleLabel.stringValue = session.paneTitle
@@ -627,7 +634,9 @@ extension AgentSessionSnapshot {
     }
 
     private func lastPathComponent(_ path: String) -> String {
-        let component = URL(fileURLWithPath: path).lastPathComponent
+        // Pure string extraction avoids `URL(fileURLWithPath:)`'s implicit `lstat`,
+        // which blocks the main thread on macOS autofs `/home/...` remote paths.
+        let component = (path as NSString).lastPathComponent
         return component.isEmpty ? path : component
     }
 

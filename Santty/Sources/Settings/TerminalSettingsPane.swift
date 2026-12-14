@@ -1,175 +1,121 @@
-import AppKit
 import SwiftUI
 
-@MainActor
 struct TerminalSettingsPane: View {
-    @Binding var terminalRenderingEngine: TerminalSettings.RenderingEngine
-    @Binding var terminalThemeName: String
-    @Binding var terminalFontFamily: String
-    @Binding var terminalFontSize: Double
-    @Binding var terminalPadding: Double
-    @State private var fontPanelTarget = FontPanelTarget()
-    @State private var terminalPaddingFill = TerminalSettings.paddingFill
+    @State private var fontPanel = FontPanelTarget()
+    @State private var themeName = TerminalSettings.themeName
+    @State private var family = TerminalSettings.fontFamily
+    @State private var size = TerminalSettings.fontSize
+    @State private var padding = TerminalSettings.padding
+    @State private var fill = TerminalSettings.paddingFill
+    @State private var engine = TerminalSettings.renderingEngine
+    private static let names = TerminalDefaults.availableThemeNames
 
     var body: some View {
         Form {
-            Section {
-                LabeledContent("Rendering Engine") {
-                    HStack {
-                        Picker("Rendering Engine", selection: Binding(
-                            get: { terminalRenderingEngine },
-                            set: { engine in
-                                terminalRenderingEngine = engine
-                                TerminalSettings.renderingEngine = engine
-                            }
-                        )) {
-                            ForEach(TerminalSettings.RenderingEngine.allCases) { engine in
-                                Text(engine.title).tag(engine)
-                            }
-                        }
-                        .labelsHidden()
-
-                        Button("Reset") {
-                            TerminalSettings.resetRenderingEngine()
-                            terminalRenderingEngine = TerminalSettings.renderingEngine
-                        }
-                    }
-                }
-            } footer: {
-                Text("Applies immediately to all terminals without restarting sessions. If switching fails, the affected pane keeps its current engine and shows a warning.")
+            let theme = try? TerminalDefaults.settings().theme
+            if let theme {
+                preview(theme)
             }
-            InputSourceSettingsSections()
-            Section {
+            Section("Text & Color") {
                 LabeledContent("Theme") {
-                    HStack {
-                        Picker(
-                            "Theme",
-                            selection: Binding(
-                                get: { terminalThemeName },
-                                set: { newValue in
-                                    terminalThemeName = newValue
-                                    TerminalSettings.themeName = newValue
+                    HStack(spacing: 4) {
+                        if let theme {
+                            ForEach(1...6, id: \.self) { index in
+                                if let color = theme.palette[UInt8(index)] {
+                                    Circle().fill(Color(nsColor: color.nsColor)).frame(width: 10, height: 10)
                                 }
-                            )
-                        ) {
-                            ForEach(TerminalDefaults.availableThemeNames, id: \.self) { themeName in
-                                Text(themeName).tag(themeName)
                             }
                         }
-                        .labelsHidden()
-
-                        Button("Reset") {
-                            TerminalSettings.resetThemeName()
-                            terminalThemeName = TerminalSettings.themeName
+                        Picker("Theme", selection: $themeName) {
+                            ForEach(Self.names, id: \.self) { Text($0).tag($0) }
                         }
+                        .labelsHidden()
+                        .frame(maxWidth: 230, alignment: .trailing)
+                        .onChange(of: themeName) { if themeName != TerminalSettings.themeName { TerminalSettings.themeName = themeName } }
                     }
                 }
-
+                .contextMenu { Button("Reset to Default") { TerminalSettings.resetThemeName() } }
+                .settingsTarget("Theme")
                 LabeledContent("Font") {
-                    HStack {
-                        Text("\(terminalFontFamily), \(Int(terminalFontSize)) pt")
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button("Choose...") {
-                            fontPanelTarget.showFontPanel(
-                                family: terminalFontFamily,
-                                size: CGFloat(terminalFontSize)
-                            ) { selectedFont in
-                                terminalFontFamily =
-                                    selectedFont.familyName ?? selectedFont.fontName
-                                terminalFontSize = selectedFont.pointSize.rounded()
-                                TerminalSettings.fontFamily = terminalFontFamily
-                                TerminalSettings.fontSize = CGFloat(terminalFontSize)
-                            }
-                        }
-
-                        Button("Reset") {
-                            TerminalSettings.resetFontFamily()
-                            TerminalSettings.resetFontSize()
-                            terminalFontFamily = TerminalSettings.fontFamily
-                            terminalFontSize = Double(TerminalSettings.fontSize)
+                    Text(family).lineLimit(1).truncationMode(.middle)
+                    Button("Choose…") {
+                        fontPanel.showFontPanel(family: family, size: size) { font in
+                            TerminalSettings.fontFamily = font.familyName ?? font.fontName
+                            TerminalSettings.fontSize = font.pointSize.rounded()
                         }
                     }
                 }
-
-                LabeledContent("Padding") {
-                    HStack {
-                        Slider(
-                            value: Binding(
-                                get: { terminalPadding },
-                                set: { newValue in
-                                    terminalPadding = newValue.rounded()
-                                    TerminalSettings.padding = CGFloat(terminalPadding)
-                                }
-                            ),
-                            in: Double(
-                                TerminalSettings.paddingRange.lowerBound)...Double(
-                                    TerminalSettings.paddingRange.upperBound),
-                            step: 1
-                        )
-
-                        Text("\(Int(terminalPadding)) pt")
-                            .monospacedDigit()
-                            .frame(width: 48, alignment: .trailing)
-
-                        Button("Reset") {
-                            TerminalSettings.resetPadding()
-                            terminalPadding = Double(TerminalSettings.padding)
-                        }
-                    }
+                .contextMenu { Button("Reset to Default") { TerminalSettings.resetFontFamily() } }
+                .settingsTarget("Font")
+                LabeledContent("Size") {
+                    Stepper("\(Int(size)) pt", value: $size, in: TerminalSettings.fontSizeRange)
+                        .monospacedDigit()
+                        .accessibilityLabel("Font size")
+                        .onChange(of: size) { if size != TerminalSettings.fontSize { TerminalSettings.fontSize = size } }
                 }
-
-                LabeledContent("Padding Fill") {
-                    HStack {
-                        Picker("Padding Fill", selection: Binding(
-                            get: { terminalPaddingFill },
-                            set: { value in
-                                terminalPaddingFill = value
-                                TerminalSettings.paddingFill = value
-                            }
-                        )) {
-                            ForEach(TerminalPaddingFill.allCases) { value in
-                                Text(value.title).tag(value)
-                            }
-                        }
-                        .labelsHidden()
-                        .help("Extends background colors horizontally into left/right padding and unused column space, without extending into top/bottom padding or unused row space. Automatic applies on the alternate screen used by full-screen applications. Text position and terminal size do not change.")
-                        Button("Reset") {
-                            TerminalSettings.resetPaddingFill()
-                            terminalPaddingFill = TerminalSettings.paddingFill
-                        }
-                    }
+                .contextMenu { Button("Reset to Default") { TerminalSettings.resetFontSize() } }
+                .settingsTarget("Font size")
+            }
+            Section("Display") {
+                SettingsSlider(title: "Padding", value: $padding, range: TerminalSettings.paddingRange,
+                               unit: "pt", reset: TerminalSettings.resetPadding)
+                    .onChange(of: padding) { if padding != TerminalSettings.padding { TerminalSettings.padding = padding } }
+                    .settingsTarget("Padding")
+                Picker("Padding fill", selection: $fill) {
+                    ForEach(TerminalPaddingFill.allCases) { Text($0.title).tag($0) }
                 }
+                .onChange(of: fill) { if fill != TerminalSettings.paddingFill { TerminalSettings.paddingFill = fill } }
+                .contextMenu { Button("Reset to Default") { TerminalSettings.resetPaddingFill() } }
+                .settingsTarget("Padding fill")
+                Picker("Rendering engine", selection: $engine) {
+                    ForEach(TerminalSettings.RenderingEngine.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: engine) { if engine != TerminalSettings.renderingEngine { TerminalSettings.renderingEngine = engine } }
+                .contextMenu { Button("Reset to Default") { TerminalSettings.resetRenderingEngine() } }
+                .settingsTarget("Rendering engine")
             }
         }
-        .formStyle(.grouped)
+        .onReceive(NotificationCenter.default.publisher(for: TerminalSettings.didChangeNotification)) { _ in
+            themeName = TerminalSettings.themeName
+            family = TerminalSettings.fontFamily
+            size = TerminalSettings.fontSize
+            padding = TerminalSettings.padding
+            fill = TerminalSettings.paddingFill
+            engine = TerminalSettings.renderingEngine
+        }
+        .settingsReset("terminal") {
+            TerminalSettings.resetThemeName()
+            TerminalSettings.resetFontFamily()
+            TerminalSettings.resetFontSize()
+            TerminalSettings.resetPadding()
+            TerminalSettings.resetPaddingFill()
+            TerminalSettings.resetRenderingEngine()
+        }
     }
-}
 
-#Preview("Terminal Settings") {
-    TerminalSettingsPanePreview()
-        .padding(24)
-        .frame(width: 620)
-        .background(Color(nsColor: .windowBackgroundColor))
-}
-
-@MainActor
-private struct TerminalSettingsPanePreview: View {
-    @State private var terminalRenderingEngine = TerminalSettings.renderingEngine
-    @State private var terminalThemeName = TerminalSettings.themeName
-    @State private var terminalFontFamily = TerminalSettings.fontFamily
-    @State private var terminalFontSize = Double(TerminalSettings.fontSize)
-    @State private var terminalPadding = Double(TerminalSettings.padding)
-
-    var body: some View {
-        TerminalSettingsPane(
-            terminalRenderingEngine: $terminalRenderingEngine,
-            terminalThemeName: $terminalThemeName,
-            terminalFontFamily: $terminalFontFamily,
-            terminalFontSize: $terminalFontSize,
-            terminalPadding: $terminalPadding
-        )
+    private func preview(_ theme: NativeTerminalTheme) -> some View {
+        func color(_ index: UInt8) -> Color {
+            Color(nsColor: (theme.palette[index] ?? theme.foreground).nsColor)
+        }
+        let prompt = Text("➜ ").foregroundColor(color(2)) + Text("santty ").foregroundColor(color(6))
+            + Text("git:(main) ").foregroundColor(color(5))
+        return VStack(alignment: .leading, spacing: 5) {
+            prompt + Text("git status")
+            Text("On branch main")
+            Text("Your branch is up to date with 'origin/main'.")
+            HStack(spacing: 0) {
+                prompt
+                Rectangle().fill(Color(nsColor: (theme.cursor ?? theme.foreground).nsColor))
+                    .frame(width: size * 0.6, height: size)
+            }
+            .padding(.top, 10)
+        }
+        .font(.custom(family, fixedSize: size))
+        .foregroundStyle(Color(nsColor: theme.foreground.nsColor))
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: theme.background.nsColor).padding(-10))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Terminal preview, \(theme.name), \(family), \(Int(size)) pt")
     }
 }

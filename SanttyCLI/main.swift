@@ -6,6 +6,14 @@ if arguments.isEmpty || arguments == ["--help"] || arguments == ["help"] {
     print(CLIInvocation.usage)
     exit(0)
 }
+// Daemon commands must work without a GUI, control socket discovery or pane permissions.
+if arguments.first == "server" {
+    ServerCommand.exec(dropping: 2)
+}
+if arguments.first == "thread", !ServerCommand.targetsApp(arguments) {
+    ServerCommand.exec(dropping: 1)
+}
+
 var outputJSON = arguments.contains("--json")
 var mutationID: String?
 do {
@@ -21,6 +29,9 @@ do {
         invocation.request.text = text
     }
     let environment = ProcessInfo.processInfo.environment
+    if invocation.request.openThreadOnly == true, invocation.socket == nil {
+        invocation.socket = environment["SANTTY_CONTROL_SOCKET"]
+    }
     let candidates: [String]
     if invocation.socket == nil {
         try CLITransport.prepareDirectory()

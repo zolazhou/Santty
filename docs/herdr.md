@@ -1,10 +1,13 @@
 # Herdr Workspaces
 
 **New Herdr Workspace** creates terminals in the installed local `hc` (herdr-core).
-Santty owns their tabs, splits, floating panes and Scroll Mode; core owns the
-programs. Switching workspaces or closing Santty leaves Herdr terminals running.
-Reopening Santty reattaches the saved terminal addresses, checking the core identity
-first. Explicitly closing a pane, tab or workspace ends its Herdr terminals.
+Santty saves tabs, splits and terminal bindings locally on this Mac. Layout edits
+in other Herdr clients do not change this window. Switching workspaces or quitting
+Santty leaves the programs running in herdr-core. On reopen, Santty checks the
+core identity before reattaching to the saved terminal addresses.
+
+Closing a pane, tab or workspace ends the terminals Santty owns. External
+viewers, including those saved by earlier versions, only detach on close.
 Connection errors show a retry action; an uncertain creation is reconciled using
 the pane label; a missing ambiguous result never starts a duplicate shell. Core
 loss recovery (`keep`) starts a fresh shell, never reruns a lost command. `hc` is
@@ -35,35 +38,10 @@ retains them for retry. Closing Santty only detaches viewers. None of these acti
 remove the shared machine connection. Machine setup, SSH login, hc updates and
 core settings remain managed through `hc machine`.
 
-## Shared Workspaces
-
-**Settings → Herdr → Share workspaces with Herdr** (off by default) keeps each
-Herdr workspace's tabs and splits in the core's `herdr-app` document, so the Herdr
-desktop app and phone show the same structure. Turning it on adopts the document's
-structure for Herdr workspaces: tabs or panes only the document has open as
-read-only external viewers, and panes it no longer lists leave the window without
-ending their programs. Local Workspaces and Santty's sidebar are not shared, and
-neither is presentation state (focus, zoom, scroll mode, floating or hidden panes,
-auto-resize, window size).
-
-Changes flow both ways. Tab names, order, splits and terminal membership written
-here are published with the document's revision; edits made in Herdr (including
-from the phone) are adopted here. A tab edited on both sides keeps the shared
-document's version and the loss is reported in the toolbar, never applied silently.
-A tab deleted on one side and untouched on the other is deleted; if the other side
-also changed it, the surviving copy wins and that is reported. A workspace whose
-space is deleted in the document is not re-created from here, and no layout change
-ever ends a program by itself: only closing a pane, tab or workspace does that.
-
-Sharing requires panes Santty can express exactly. Floating or detached panes and
-mixed pane kinds keep that workspace out of the document instead of publishing a
-partial structure. Publishing writes `herdr.space` / `herdr.tab` on the terminals it
-contains and clears them when a terminal leaves the shared structure; other labels
-are untouched.
-
 ## Settings and Diagnostics
 
-**Settings → Herdr** configures the `hc` executable and the history loaded when a
+**Settings → Herdr → Connection Details** configures the `hc` executable.
+**Herdr → Terminal History** sets the history loaded when a
 terminal attaches (default 2000 lines, 0 for the current screen only). Paths are
 validated before applying; a failed check leaves the current connection intact.
 Check Connection and Reconnect show the active core identity and version without
@@ -71,8 +49,6 @@ restarting core or ending terminal processes. The panel lists configured remote
 machines and can create a workspace on one. Copy Diagnostics includes connection
 identity, versions, machine states and the recent error category, excluding
 terminal text, environment variables, custom connection commands and raw errors.
-Fonts, themes and input sources continue to use Terminal settings.
-
-
+Set fonts and themes under **Terminal** and keyboard rules under **Input Sources**.
 
 See [Workspaces](workspaces.md) for layouts and persistence, and [Agents](agents.md) for status tracking and notifications.

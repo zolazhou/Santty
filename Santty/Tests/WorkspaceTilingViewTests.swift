@@ -814,4 +814,90 @@ final class WorkspaceTilingViewTests: XCTestCase {
         XCTAssertEqual(viewA.frame.width, 497, accuracy: 0.01)
         XCTAssertEqual(viewB.frame.width, 497, accuracy: 0.01)
     }
+
+    func testReplacingRightPaneViewWithZeroOriginDoesNotTriggerSpuriousFlipAnimation() {
+        let paneA = PaneID()
+        let paneB = PaneID()
+        let viewA = NSView()
+        let placeholderB = NSView()
+        viewA.wantsLayer = true
+        placeholderB.wantsLayer = true
+
+        let tilingView = WorkspaceTilingView()
+        tilingView.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+
+        let layout: LayoutNode = .split(
+            axis: .horizontal,
+            children: [.panel(paneA), .panel(paneB)],
+            fractions: [0.5, 0.5]
+        )
+        tilingView.setLayoutNode(layout, paneViews: [paneA: viewA, paneB: placeholderB])
+        tilingView.layoutSubtreeIfNeeded()
+
+        let dockedFrameB = placeholderB.frame
+        XCTAssertGreaterThan(dockedFrameB.minX, 0)
+
+        // Simulate a host view returning from WorkspaceFloatingPaneContainerView,
+        // where its frame had origin (0, 0) matching the container's bounds.
+        let hostB = NSView(frame: NSRect(origin: .zero, size: dockedFrameB.size))
+        hostB.wantsLayer = true
+
+        tilingView.setLayoutNode(
+            layout,
+            paneViews: [paneA: viewA, paneB: hostB],
+            animated: true
+        )
+
+        XCTAssertEqual(hostB.frame, dockedFrameB)
+        XCTAssertNil(
+            hostB.layer?.animation(forKey: "santty.paneResize.flip"),
+            "Docking a right-side pane back into its existing slot must not FLIP-animate from (0, 0)"
+        )
+    }
+
+    func testReplacingRightPaneViewWithAutoZoomFlipsFromPlaceholderFrameNotZeroOrigin() throws {
+        let paneA = PaneID()
+        let paneB = PaneID()
+        let viewA = NSView()
+        let placeholderB = NSView()
+        viewA.wantsLayer = true
+        placeholderB.wantsLayer = true
+
+        let tilingView = WorkspaceTilingView()
+        tilingView.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+
+        tilingView.setLayoutNode(
+            .split(
+                axis: .horizontal,
+                children: [.panel(paneA), .panel(paneB)],
+                fractions: [0.5, 0.5]
+            ),
+            paneViews: [paneA: viewA, paneB: placeholderB]
+        )
+        tilingView.layoutSubtreeIfNeeded()
+
+        let dockedFrameB = placeholderB.frame
+        let hostB = NSView(frame: NSRect(origin: .zero, size: dockedFrameB.size))
+        hostB.wantsLayer = true
+
+        tilingView.setLayoutNode(
+            .split(
+                axis: .horizontal,
+                children: [.panel(paneA), .panel(paneB)],
+                fractions: [0.3, 0.7]
+            ),
+            paneViews: [paneA: viewA, paneB: hostB],
+            animated: true,
+            isTransient: true
+        )
+
+        let animation = try XCTUnwrap(
+            hostB.layer?.animation(forKey: "santty.paneResize.flip") as? CABasicAnimation
+        )
+        let fromTransform = try XCTUnwrap((animation.fromValue as? NSValue)?.caTransform3DValue)
+        let anchor = try XCTUnwrap(hostB.layer?.anchorPoint)
+        let expectedTranslateX = (dockedFrameB.minX - hostB.frame.minX)
+            + anchor.x * (dockedFrameB.width - hostB.frame.width)
+        XCTAssertEqual(fromTransform.m41, expectedTranslateX, accuracy: 0.01)
+    }
 }

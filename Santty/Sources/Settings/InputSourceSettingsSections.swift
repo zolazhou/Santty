@@ -8,34 +8,48 @@ struct InputSourceSettingsSections: View {
     @ObservedObject private var coordinator = PaneInputSourceCoordinator.shared
 
     var body: some View {
-        Group {
+        Form {
             Section {
-                sourcePicker("English Input Source", selection: $settings.englishInputSourceID)
+                sourcePicker("English input source", selection: $settings.englishInputSourceID)
+                    .settingsTarget("English input source")
                 if !sourceIsAvailable(settings.englishInputSourceID) {
                     Text("Choose an enabled English input source. Unavailable sources cannot be selected.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-                Toggle("Automatically Switch to English", isOn: $settings.commandPaletteEnglish)
-                    .accessibilityLabel("Command Palette Input: Automatically Switch to English")
-            } header: {
-                Text("Command Palette Input")
-            } footer: {
-                Text("Use the selected English input source when opening the command palette. Closing it applies the current pane's rule, or restores the previous input source.")
             }
 
+            Section("Command Palette") {
+                Toggle("Switch to English when opened", isOn: $settings.commandPaletteEnglish)
+                    .settingsTarget("Command Palette")
+            }
+            Section("Terminal Panes") {
+                Toggle("Switch by foreground program", isOn: $settings.paneRulesEnabled)
+                    .settingsTarget("Switch by foreground program")
+            }
             Section {
-                Toggle("Switch Input Source by Foreground Program", isOn: $settings.paneRulesEnabled)
-                    .accessibilityLabel("Switch Input Source by Foreground Program")
+                HStack {
+                    Text("Program")
+                    Spacer()
+                    Text("Input Source").padding(.trailing, 24)
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+                .settingsTarget("Program Rules")
                 ForEach($settings.rules) { $rule in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            TextField("Program (e.g. nvim)", text: $rule.program)
+                            TextField("Program", text: $rule.program, prompt: Text("e.g. nvim"))
+                                .labelsHidden()
+                                .textFieldStyle(.plain)
+                                .multilineTextAlignment(.leading)
+                                .font(.body.monospaced())
                                 .accessibilityLabel("Program name")
                             sourcePicker("Input Source", selection: $rule.inputSourceID, includeEnglish: true)
                                 .labelsHidden()
                                 .accessibilityLabel("Input source for \(rule.program)")
                             Button {
-                                settings.rules.removeAll { $0.id == rule.id }
+                                let id = rule.id
+                                settings.rules.removeAll { $0.id == id }
                             } label: {
                                 Image(systemName: "minus.circle")
                             }
@@ -48,16 +62,16 @@ struct InputSourceSettingsSections: View {
                         }
                     }
                 }
-                Button("Add Program Rule") {
+                Button("Add Rule", systemImage: "plus") {
                     settings.rules.append(.init(program: "", inputSourceID: InputSourceSettings.english))
                 }
                 if let error = coordinator.lastError {
                     Text(error).font(.caption).foregroundStyle(.orange)
                 }
             } header: {
-                Text("Pane Input")
+                Text("Program Rules")
             } footer: {
-                Text("Rules apply when entering a terminal pane or its foreground program changes. Program names match exactly; unknown programs keep the current input source. Manual changes last until the next context change. Programs inside SSH or tmux cannot be identified through the local foreground process.")
+                Text("Unlisted programs keep the current input source.")
             }
         }
         .onChange(of: settings) { _, value in InputSourceSettings.configuration = value }

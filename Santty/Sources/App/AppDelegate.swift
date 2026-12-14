@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuKeyEquivalentMonitor: Any?
     private var terminalSettingsObserver: NSObjectProtocol?
     private var keybindingSettingsObserver: NSObjectProtocol?
-    private var pendingAgentTarget: HerdrTerminalBinding?
+    private var pendingAgentTarget: AgentSessionTarget?
 
     func applicationDidFinishLaunching(_: Notification) {
         TerminalLoggingConfiguration.apply()
@@ -104,6 +104,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !restorationTest { NSApp.activate(ignoringOtherApps: true) }
         self.window = window
         self.workspaceViewController = workspaceViewController
+        workspaceViewController.onShowCommandPalettePage = { [weak self] page, presentation, initialQuery in
+            guard let self, let window = self.window else { return }
+            self.commandPaletteWindowController.showPage(
+                page,
+                relativeTo: window,
+                presentation: presentation,
+                initialQuery: initialQuery
+            )
+        }
         if !restorationTest {
             HerdrCoreClient.shared.agents.onNotification = { [weak workspaceViewController] message in
                 guard workspaceViewController?.canSendAgentNotifications == true else { return }
@@ -243,6 +252,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
 
+            if self.workspaceViewController?.handleAgentPaneApprovalKeyEvent(event) == true {
+                return nil
+            }
+
+            if self.workspaceViewController?.handleAgentPaneFocusFallbackKeyEvent(event) == true {
+                return nil
+            }
+
             guard AppMenuKeyEquivalents.perform(event, in: NSApp.mainMenu) else {
                 return event
             }
@@ -305,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         commandPaletteWindowController.onCommand = { [weak self] command in
             command.perform()
-            if command.kind == .command {
+            if command.id != "window.minimize", command.id != "window.close" {
                 self?.workspaceViewController?.restoreFocusAfterCommandPalette()
             }
         }

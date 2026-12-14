@@ -22,7 +22,7 @@ final class CLICommandRouter {
     private var journal: [String: Entry] = [:]
 
     var capabilities: CLICapabilities {
-        CLICapabilities(commands: ["list", "read", "search", "capabilities"] + CLIRequest.paneCommands,
+        CLICapabilities(commands: ["list", "read", "search", "thread.read", "capabilities"] + CLIRequest.paneCommands,
                         controlEnabled: Self.controlEnabled, inputEnabled: Self.inputEnabled,
                         instanceID: instanceID, supportsBrowserURL: true)
     }

@@ -204,7 +204,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
 
     var groupTitle: String {
         switch self {
-        case .newWorkspace, .renameWorkspace, .closeWorkspace: "Pane"
+        case .newWorkspace, .renameWorkspace, .closeWorkspace: "Workspaces"
         case .toggleMaximizeWindow, .toggleSidebar, .showAgents:
             "Application"
         case .splitPaneHorizontally, .splitPaneVertically, .equalizePaneSplits,
@@ -215,9 +215,9 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .focusBrowserLocation,
             .convertPaneToBrowser, .convertPaneToTerminal, .toggleFloatingPane, .detachPane,
             .attachDetachedPane, .openPromptEditor, .enterScrollMode, .autoResizePane, .closePane:
-            "Pane"
+            "Panes"
         case .newTab, .renameTab, .closeTab, .focusPreviousTab, .focusNextTab:
-            "Tab"
+            "Tabs"
         }
     }
 
@@ -313,6 +313,13 @@ enum KeybindingSettings {
     static func resetShortcut(for action: KeybindingAction) {
         KeyboardShortcuts.reset(action.shortcutName)
         notifyChange(for: action)
+    }
+
+    static func resetAllShortcuts() {
+        let names = KeybindingAction.allCases.map { $0.shortcutName }
+        KeyboardShortcuts.reset(names)
+        KeyboardShortcuts.disable(names)
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
     }
 
     static func notifyChange(for action: KeybindingAction) {

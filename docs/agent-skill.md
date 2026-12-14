@@ -1,9 +1,9 @@
 # Agent Skill
 
-In **Settings → General → Agent Skills**, install the bundled `santty` skill for
+In **Settings → Agents → Santty Skill**, install the bundled `santty` skill for
 Codex (`~/.agents/skills/santty`), Claude Code (`~/.claude/skills/santty`), or choose
 a custom skills directory. Start a new agent session if it is not discovered.
-Install the CLI and enable CLI access separately in the Command Line section.
+Install the CLI under **General → Command Line** and manage access under **CLI Permissions**.
 
 The skill teaches agents to locate relevant panes, search for specific log text,
 then read a small range of surrounding lines. It also covers truncation, changing

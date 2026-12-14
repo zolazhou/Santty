@@ -670,6 +670,9 @@ final class WorkspaceViewControllerTests: XCTestCase {
 
     @MainActor
     func testWorkspaceSwitcherHasItsOwnBackgroundInHiddenWindowMode() throws {
+        let previousStyle = AppAppearanceSettings.uiStyle
+        defer { AppAppearanceSettings.uiStyle = previousStyle }
+        AppAppearanceSettings.uiStyle = .traditional
         let previousValue = AppAppearanceSettings.isWindowHidden
         defer { AppAppearanceSettings.isWindowHidden = previousValue }
         AppAppearanceSettings.isWindowHidden = true
@@ -806,6 +809,9 @@ final class WorkspaceViewControllerTests: XCTestCase {
 
     func testHideWindowSettingControlsPaneAndTabVibrancy() async throws {
         try await MainActor.run {
+            let previousStyle = AppAppearanceSettings.uiStyle
+            defer { AppAppearanceSettings.uiStyle = previousStyle }
+            AppAppearanceSettings.uiStyle = .traditional
             AppAppearanceSettings.resetWindowHidden()
             let controller = Self.makeController()
             let focusedPaneID = try XCTUnwrap(controller.debugFocusedPaneID)
@@ -1748,6 +1754,12 @@ final class WorkspaceViewControllerTests: XCTestCase {
             XCTAssertNil(controller.debugPlaceholderFrame(for: floatingPaneID))
             XCTAssertEqual(controller.debugLayoutNode, layoutBeforeFloating)
             XCTAssertEqual(controller.debugPaneIDsInTraversalOrder, [firstPaneID, floatingPaneID])
+            let dockedHostView = try XCTUnwrap(controller.debugPaneController(for: floatingPaneID)?.hostView)
+            XCTAssertGreaterThan(dockedHostView.frame.minX, 0)
+            XCTAssertNil(
+                dockedHostView.layer?.animation(forKey: "santty.paneResize.flip"),
+                "Docking a right-side floating pane must not trigger a second FLIP transition from x = 0"
+            )
         }
     }
 
@@ -2301,13 +2313,13 @@ final class WorkspaceViewControllerTests: XCTestCase {
                 XCTAssertEqual(
                     controller.debugCommandSnapshots.map(\.id),
                     [
-                        "sidebar.toggle", "sidebar.left", "sidebar.right", "sidebar.browser", "sidebar.workspaces", "sidebar.agents",
+                        "sidebar.toggle", "sidebar.left", "sidebar.right", "sidebar.browser", "sidebar.workspaces", "sidebar.agents", "sidebar.agentSession",
                         "agents.show", "workspace.new", "workspace.rename", "workspace.new.herdr.remote", "workspace.new.herdr", "workspace.close", "pane.rename",
                         "pane.copyID",
                         "pane.split.horizontal",
                         "pane.split.vertical",
                         "pane.terminal.new", "pane.workspaces.new",
-                        "pane.agents.new", "pane.browser.new",
+                        "pane.agents.new", "pane.agentSession.new", "agent.sessions", "pane.browser.new",
                         "pane.browser.location",
                         "pane.browser.convert",
                         "pane.terminal.convert",

@@ -13,8 +13,16 @@ final class FontPanelTarget: NSObject {
         size: CGFloat,
         onChange: @escaping (NSFont) -> Void
     ) {
-        currentFont = NSFont(name: family, size: size)
+        let initialFont = NSFont(name: family, size: size)
             ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        showFontPanel(initialFont: initialFont, onChange: onChange)
+    }
+
+    func showFontPanel(
+        initialFont: NSFont,
+        onChange: @escaping (NSFont) -> Void
+    ) {
+        currentFont = initialFont
         self.onChange = onChange
 
         let fontManager = NSFontManager.shared

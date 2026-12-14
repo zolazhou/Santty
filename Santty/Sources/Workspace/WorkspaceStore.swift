@@ -4,8 +4,7 @@ import Darwin
 final class WorkspaceStore: @unchecked Sendable {
     static let maximumBytes = 4 * 1024 * 1024
     static var defaultURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Santty/Workspace", isDirectory: true).appendingPathComponent("workspace.json")
+        SanttyHomePaths.workspaceFileURL()
     }
     let url: URL
     let canWrite: Bool

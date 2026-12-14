@@ -17,6 +17,14 @@ run = "tuist install"
 description = "Prepare pinned SwiftTerm and original precompiled Ghostty VT"
 run = "sh Scripts/prepare-native-terminal.sh"
 
+[tasks."santtyd:build-linux"]
+description = "Cross-compile static Linux santtyd binaries (x86_64 and aarch64)"
+run = "bash Scripts/build-santtyd-linux.sh"
+
+[tasks."santtyd:deploy-linux"]
+description = "Deploy static Linux santtyd to a remote host via SSH (pass target as arg)"
+run = "bash Scripts/deploy-santtyd-linux.sh"
+
 [tasks."tuist:generate"]
 description = "Generate the Xcode workspace without opening Xcode"
 depends = ["terminal:prepare"]

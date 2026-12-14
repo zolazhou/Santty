@@ -16,7 +16,9 @@ final class TerminalPaneController: NSObject, PaneControlling {
     private var requestedStart = false
     private var starting = false
     private var initializationError: String?
-    private var lastAppliedSettings: NativeTerminalSettings?
+    private var lastAppliedBaseSettings: NativeTerminalSettings?
+    private(set) var zoomScale: CGFloat = 1
+    var persistedZoomScale: CGFloat? { abs(zoomScale - 1) < 0.0001 ? nil : zoomScale }
     private var lastRequestedRenderingEngine: TerminalSettings.RenderingEngine?
     private(set) var renderingWarning: String?
     var renderingEngine: TerminalSettings.RenderingEngine? {
@@ -30,6 +32,7 @@ final class TerminalPaneController: NSObject, PaneControlling {
     var isCurrent: () -> Bool = { true }
     var onFocusRequest: ((PaneID) -> Void)? { didSet { terminalHostView.onFocusRequest = onFocusRequest } }
     var onTitleChange: ((PaneID) -> Void)?
+    var onZoomChange: ((PaneID) -> Void)?
     var onExit: ((PaneID) -> Void)?
     var name: String? { didSet { terminalHostView.nameBadge.name = name } }
     var hasStarted: Bool { session?.hasStarted == true }
@@ -71,6 +74,12 @@ final class TerminalPaneController: NSObject, PaneControlling {
         guard isLive, !isScrollModeActive, session?.acceptsInput == true else { return nil }
         return terminalView?.renderer
     }
+    var isLocalTerminal: Bool { session != nil && session?.herdrSession?.remote == nil }
+    private struct FileLinkCacheKey: Hashable {
+        let cwd: String?
+        let rawText: String
+    }
+    private var fileLinkResolutionCache: [FileLinkCacheKey: (timestamp: TimeInterval, link: WorkspaceFileLink?)] = [:]
     private let renderingEngineProvider: @MainActor () -> TerminalSettings.RenderingEngine
     private let configureRenderer: @MainActor (NativeTerminalScrollView, TerminalSettings.RenderingEngine) throws -> Void
     private let openURL: @MainActor (URL) -> Bool
@@ -79,12 +88,14 @@ final class TerminalPaneController: NSObject, PaneControlling {
 
     init(id: PaneID = UUID(), workingDirectory: String? = nil, session supplied: NativeTerminalPaneSession? = nil,
          initializationError suppliedError: (any Error)? = nil, resourceCloseHandle: PaneCloseHandle? = nil,
+         zoomScale: CGFloat? = nil,
          foregroundProcessIDProvider: (@MainActor () -> Int32?)? = nil,
          processWorkingDirectoryProvider: ((Int32) -> String?)? = nil,
          renderingEngineProvider: @escaping @MainActor () -> TerminalSettings.RenderingEngine = { TerminalSettings.renderingEngine },
          configureRenderer: @escaping @MainActor (NativeTerminalScrollView, TerminalSettings.RenderingEngine) throws -> Void = { view, engine in try view.setMetal(engine == .metal) },
          openURL: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.id = id; self.openURL = openURL
+        self.zoomScale = Self.normalizedZoomScale(zoomScale)
         self.renderingEngineProvider = renderingEngineProvider; self.configureRenderer = configureRenderer
         self.foregroundProcessIDProvider = foregroundProcessIDProvider; self.processWorkingDirectoryProvider = processWorkingDirectoryProvider
         currentWorkingDirectory = workingDirectory
@@ -119,6 +130,9 @@ final class TerminalPaneController: NSObject, PaneControlling {
                         guard let self else { throw CLIError("Pane changed") }; return try await self.inputSourceForeground()
                     })
                 try applySettings()
+                terminalView.hostActions.onZoomChange = { [weak self] fontSize, resetSize in
+                    self?.handleZoomChange(fontSize: fontSize, resetSize: resetSize)
+                }
                 terminalView.openLink = openURL
             } catch { initializationError = "Terminal unavailable: \(error.localizedDescription)" }
             owner.onChange = { [weak self] in self?.stateChanged() }
@@ -169,12 +183,41 @@ final class TerminalPaneController: NSObject, PaneControlling {
         updatePresentation(isFocused:paneIsFocused,isFloating:isFloating)
         onTitleChange?(id)
     }
+    private static func normalizedZoomScale(_ value: CGFloat?) -> CGFloat {
+        guard let value, value.isFinite, SavedWorkspace.Pane.zoomScaleRange.contains(value) else { return 1 }
+        return abs(value - 1) < 0.0001 ? 1 : value
+    }
+    private static func resolvedFontSize(base: CGFloat, zoomScale: CGFloat) -> CGFloat {
+        guard abs(zoomScale - 1) >= 0.0001 else { return base }
+        let scaled = ((base * zoomScale) * 2).rounded() / 2
+        return min(max(scaled, TerminalSettings.fontSizeRange.lowerBound), TerminalSettings.fontSizeRange.upperBound)
+    }
+    private func handleZoomChange(fontSize: CGFloat, resetSize: CGFloat) {
+        guard isCurrent(), resetSize.isFinite, resetSize > 0 else { return }
+        let nextScale: CGFloat = abs(fontSize - resetSize) < 0.0001
+            ? 1
+            : Self.normalizedZoomScale(fontSize / resetSize)
+        guard abs(nextScale - zoomScale) >= 0.0001 else { return }
+        zoomScale = nextScale
+        onZoomChange?(id)
+    }
     private func applySettings() throws {
         guard let frontend else { return }
-        let next = try TerminalDefaults.settings()
-        if next != lastAppliedSettings {
-            try frontend.applySettings(next) { [weak self] in self?.terminalHostView.updateAppearance() }
-            lastAppliedSettings = next
+        let base = try TerminalDefaults.settings()
+        if base != lastAppliedBaseSettings {
+            let effectiveFontSize = Self.resolvedFontSize(base: base.fontSize, zoomScale: zoomScale)
+            let effective = NativeTerminalSettings(
+                theme: base.theme,
+                fontFamily: base.fontFamily,
+                fontSize: effectiveFontSize,
+                padding: base.padding,
+                paddingFill: base.paddingFill,
+                backgroundOpacity: base.backgroundOpacity,
+                cursorShape: base.cursorShape,
+                cursorBlink: base.cursorBlink
+            )
+            try frontend.applySettings(effective, zoomResetSize: base.fontSize) { [weak self] in self?.terminalHostView.updateAppearance() }
+            lastAppliedBaseSettings = base
         }
         applyRenderingEngine()
     }
@@ -245,6 +288,86 @@ final class TerminalPaneController: NSObject, PaneControlling {
     func setWorkingDirectoryForTesting(_ path: String) { currentWorkingDirectory = path }
     static func linkURL(_ text: String) -> URL? { NativeTerminalLink.url(text) }
     func terminalDidRequestOpenURL(_ text: String) { if let url = Self.linkURL(text) { _ = openURL(url) } }
+
+    /// Enables local file-link resolution and opening on local terminal panes only.
+    /// Remote Herdr panes remain untouched so remote output never inspects local paths.
+    func configureLocalFileLinkHandling(onOpen: @escaping @MainActor (PaneID, WorkspaceFileLink) -> Void) {
+        guard isLocalTerminal, let terminalView else { return }
+        terminalView.resolveFileLink = { [weak self] rawText in
+            self?.resolveLocalFileLink(rawText)
+        }
+        terminalView.openFileLink = { [weak self] fileLink in
+            guard let self else { return false }
+            onOpen(self.id, fileLink)
+            return true
+        }
+    }
+
+    private func resolveLocalFileLink(_ rawText: String) -> WorkspaceFileLink? {
+        guard isLocalTerminal else { return nil }
+        let cwd = workingDirectoryForNewPane
+        let key = FileLinkCacheKey(cwd: cwd, rawText: rawText)
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = fileLinkResolutionCache[key], now - cached.timestamp <= 1.0 {
+            return cached.link
+        }
+        let resolved = WorkspaceFileLink.resolveLocal(rawText: rawText, baseWorkingDirectory: cwd)
+        if fileLinkResolutionCache.count >= 64 {
+            fileLinkResolutionCache.removeAll(keepingCapacity: true)
+        }
+        fileLinkResolutionCache[key] = (now, resolved)
+        return resolved
+    }
+
+    /// Returns local process metadata for Neovim socket discovery, or `nil` for
+    /// non-live or remote panes (remote identities never enter local inspection).
+    func localNeovimProcessHint(
+        isTiled: Bool,
+        focusRecency: Int?,
+        traversalIndex: Int
+    ) -> NeovimPaneProcessHint? {
+        guard isLive, isLocalTerminal, let session, session.acceptsInput else { return nil }
+        if let local = session.localSession {
+            if let fg = foregroundProcessIDProvider?(), fg > 0 {
+                return NeovimPaneProcessHint(
+                    paneID: id,
+                    shellPID: local.processInfo?.shellPid,
+                    foregroundPGID: fg,
+                    foregroundPID: fg,
+                    workingDirectory: workingDirectoryForNewPane,
+                    isTiled: isTiled,
+                    focusRecency: focusRecency,
+                    traversalIndex: traversalIndex
+                )
+            }
+            guard let info = local.processInfo else { return nil }
+            return NeovimPaneProcessHint(
+                paneID: id,
+                shellPID: info.shellPid,
+                foregroundPGID: info.foregroundProcessGroupID,
+                foregroundPID: info.foregroundPid,
+                workingDirectory: info.workingDirectory ?? workingDirectoryForNewPane,
+                isTiled: isTiled,
+                focusRecency: focusRecency,
+                traversalIndex: traversalIndex
+            )
+        }
+        if let herdr = session.herdrSession, herdr.remote == nil, let record = herdr.record {
+            let fgPID = record.foreground?.pid
+            guard fgPID != nil || record.pid != nil else { return nil }
+            return NeovimPaneProcessHint(
+                paneID: id,
+                shellPID: record.pid,
+                foregroundPGID: fgPID,
+                foregroundPID: fgPID,
+                workingDirectory: record.foreground?.cwd ?? record.cwd,
+                isTiled: isTiled,
+                focusRecency: focusRecency,
+                traversalIndex: traversalIndex
+            )
+        }
+        return nil
+    }
     @discardableResult func submitPrompt(_ prompt: String, expected: NativeUserInputLease? = nil) -> Bool {
         guard isCurrent(), !closeHandle.hasBegun, !prompt.isEmpty, !isScrollModeActive, let session, session.acceptsInput,
               terminalView?.renderer.hasMarkedText() == false,

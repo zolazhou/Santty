@@ -31,6 +31,10 @@ final class NativeTerminalScrollView: NSScrollView {
     }
     private(set) var presentedFrame: NativeTerminalFrame?
     var openLink: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// Opt-in local file-link resolution/opening hooks. Remain `nil` on remote
+    /// panes and conservative views so remote terminals never inspect local paths.
+    var resolveFileLink: ((String) -> WorkspaceFileLink?)?
+    var openFileLink: ((WorkspaceFileLink) -> Bool)?
     private var isUpdating = false
     private var linkHighlightDirty = false
     private var lastRenderedRow: Int?

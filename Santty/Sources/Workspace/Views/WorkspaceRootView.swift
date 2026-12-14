@@ -8,14 +8,22 @@ private final class WorkspaceFloatingOverlayView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0 else {
+            return nil
+        }
+
+        let localPoint = convert(point, from: superview)
+        guard bounds.contains(localPoint) else {
+            return nil
+        }
+
         for subview in subviews.reversed() {
             guard !subview.isHidden, subview.alphaValue > 0 else { continue }
-            guard subview.frame.contains(point) else {
+            guard subview.frame.contains(localPoint) else {
                 continue
             }
 
-            let convertedPoint = convert(point, to: subview)
-            if let hitView = subview.hitTest(convertedPoint) {
+            if let hitView = subview.hitTest(localPoint) {
                 return hitView
             }
 
@@ -56,19 +64,28 @@ private final class WorkspaceFloatingPaneContainerView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard bounds.contains(point), !isHidden, alphaValue > 0 else {
+        guard !isHidden, alphaValue > 0 else {
+            return nil
+        }
+
+        let localPoint = convert(point, from: superview)
+        guard bounds.contains(localPoint) else {
             return nil
         }
 
         for subview in subviews.reversed() {
-            let convertedPoint = convert(point, to: subview)
-            if let hitView = subview.hitTest(convertedPoint) {
+            if let hitView = subview.hitTest(localPoint) {
                 return hitView
             }
         }
 
         return contentView
     }
+
+    override func mouseDown(with _: NSEvent) {}
+    override func rightMouseDown(with _: NSEvent) {}
+    override func otherMouseDown(with _: NSEvent) {}
+    override func scrollWheel(with _: NSEvent) {}
 }
 
 @MainActor
@@ -128,7 +145,11 @@ final class WorkspaceRootView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         layoutSubtreeIfNeeded()
         if isFloatingOverlayOnly {
-            return floatingOverlayView.hitTest(floatingOverlayView.convert(point, from: superview))
+            guard !isHidden, alphaValue > 0 else {
+                return nil
+            }
+            let localPoint = convert(point, from: superview)
+            return floatingOverlayView.hitTest(localPoint)
         }
         return super.hitTest(point)
     }
@@ -239,6 +260,7 @@ final class WorkspaceRootView: NSView {
     func finishFloatingPaneAnimation() {
         isFloatingPaneAnimating = false
         floatingPaneView?.frame = floatingPaneTargetFrame()
+        floatingPaneView?.layoutSubtreeIfNeeded()
     }
 
     func setFloatingPaneFrame(_ frame: NSRect) {
@@ -258,6 +280,10 @@ final class WorkspaceRootView: NSView {
                 context.duration = WorkspaceFloatingPaneConfiguration.animationDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 floatingPaneView.animator().frame = targetFrame
+            } completionHandler: { [weak floatingPaneView] in
+                Task { @MainActor in
+                    floatingPaneView?.layoutSubtreeIfNeeded()
+                }
             }
         }
     }

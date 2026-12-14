@@ -109,17 +109,11 @@ The project does not currently include a `.swift-format` configuration file, alt
   viewers persist `herdrViewer`; their explicit close only detaches and never
   kills the shared terminal. Such viewers must always have a binding and cannot
   create or reconcile a new program.
-  `Settings → Herdr` owns executable, attach-history and shared-workspace
-  preferences. Shared workspaces (off by default) keep Herdr workspaces' tabs and
-  splits in the core `herdr-app` document for the desktop app and phone: sync is an
-  idempotent base/local/remote tab merge that publishes only differences with the
-  document revision, adopts remote edits, reports conflicts instead of silently
-  overriding, and never ends a program for a layout deletion. Publishing also owns
-  `herdr.space`/`herdr.tab` (leave other labels alone), skips workspaces Santty
-  cannot express exactly, and never re-creates a space deleted in the document.
-  Validate and
-  subscribe a replacement connection before swapping it; reconnect only Santty's
-  viewers, never the core daemon. Keep observer bindings scoped to their core ID,
+  `Settings → Herdr` owns executable and attach-history preferences. Keep tabs,
+  splits and pane bindings in Santty's local workspace file. Never publish or
+  import layouts through herdr-core or change other clients' membership labels.
+  Validate and subscribe a replacement connection before swapping it. Reconnect
+  only Santty's viewers, never the core daemon. Keep observer bindings scoped to their core ID,
   and exclude connection commands, raw errors and environment values from copied diagnostics.
 - v10 includes optional workspace kinds and Herdr bindings; absent kinds mean
   Local Workspace. Keep the terminal backend consistent with its owning workspace.

@@ -1,13 +1,13 @@
 # Terminal rendering engine
 
-Choose **Settings → Terminal → Rendering Engine**:
+Choose **Settings → Terminal → Display → Rendering engine**:
 
 - **Core Graphics** (default): SwiftTerm's AppKit/Core Graphics drawing path.
 - **Metal**: SwiftTerm's Metal drawing path, requiring a usable Metal device and shader library.
 
 The choice is saved and applies immediately to existing terminals, including
 background tabs/workspaces and the sidebar, as well as newly created terminals.
-**Reset** restores Core Graphics.
+Control-click the row and choose **Reset to Default** to restore Core Graphics.
 
 This changes presentation only. Ghostty VT remains the sole terminal-state
 owner: switching does not restart a shell, reconnect Herdr, reset history or

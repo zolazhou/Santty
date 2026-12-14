@@ -107,7 +107,9 @@ final class WorkspaceStatusButtonView: NSControl {
     }
 
     func updateAppearance() {
-        vibrancyView.isHidden = !AppAppearanceSettings.isWindowHidden
+        let glass = updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
+        vibrancyView.isHidden = glass != nil || !AppAppearanceSettings.isWindowHidden
+        layer?.borderWidth = glass == nil ? 1 : 0
         layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
         titleLabel.textColor = .white.withAlphaComponent(0.88)
         symbolImageView.contentTintColor = .white.withAlphaComponent(0.86)

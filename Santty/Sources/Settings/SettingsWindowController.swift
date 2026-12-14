@@ -7,7 +7,7 @@ final class SettingsWindowController: NSWindowController {
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 816, height: 614),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -15,7 +15,7 @@ final class SettingsWindowController: NSWindowController {
         window.title = "Settings"
         window.titleVisibility = .visible
         window.isMovableByWindowBackground = true
-        window.minSize = NSSize(width: 640, height: 420)
+        window.minSize = NSSize(width: 720, height: 460)
         window.contentViewController = settingsViewController
         window.isReleasedWhenClosed = true
         super.init(window: window)

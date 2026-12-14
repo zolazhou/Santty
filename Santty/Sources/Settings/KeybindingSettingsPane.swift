@@ -6,29 +6,54 @@ import SwiftUI
 struct KeybindingSettingsPane: View {
     @State private var recordingAction: KeybindingAction?
 
+    @Environment(\.settingsHighlight) private var highlight
+    @State private var expanded: Set<String> = ["Application", "Tabs"]
+
     var body: some View {
         Form {
-            ForEach(groupedActions, id: \.title) { group in
-                Section(header: Text(group.title)) {
-                    ForEach(group.actions) { action in
-                        KeybindingActionRow(
-                            action: action,
-                            isRecording: recordingAction == action,
-                            onStartRecording: { recordingAction = action },
-                            onFinishRecording: { recordingAction = nil }
-                        )
+            if let action = KeybindingAction.allCases.first(where: { $0.title == highlight }) {
+                Section(action.groupTitle) { shortcut(action) }
+            } else {
+                ForEach(["Application", "Workspaces", "Panes", "Tabs"], id: \.self) { title in
+                    let actions = KeybindingAction.allCases.filter { $0.groupTitle == title }
+                    Section {
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expanded.contains(title) },
+                            set: { open in
+                                if open { expanded.insert(title) }
+                                else {
+                                    expanded.remove(title)
+                                    if recordingAction?.groupTitle == title { recordingAction = nil }
+                                }
+                            }
+                        )) {
+                            ForEach(actions) { action in shortcut(action) }
+                        } label: {
+                            HStack {
+                                Text(title).fontWeight(.medium)
+                                Spacer()
+                                Text("\(actions.count)").foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
         }
-        .formStyle(.grouped)
+        .onChange(of: highlight) { recordingAction = nil }
+        .settingsReset("all keyboard shortcut") {
+            recordingAction = nil
+            KeybindingSettings.resetAllShortcuts()
+        }
     }
 
-    private var groupedActions: [(title: String, actions: [KeybindingAction])] {
-        ["Application", "Pane", "Tab"].compactMap { title in
-            let actions = KeybindingAction.allCases.filter { $0.groupTitle == title }
-            return actions.isEmpty ? nil : (title, actions)
-        }
+    private func shortcut(_ action: KeybindingAction) -> some View {
+        KeybindingActionRow(
+            action: action,
+            isRecording: recordingAction == action,
+            onStartRecording: { recordingAction = action },
+            onFinishRecording: { if recordingAction == action { recordingAction = nil } }
+        )
+        .settingsTarget(action.title)
     }
 }
 
@@ -55,13 +80,9 @@ private struct KeybindingActionRow: View {
                 )
                 .frame(width: 170, alignment: .trailing)
             } else {
-                Text(shortcutDisplay)
-                    .font(.system(size: 14, weight: .medium, design: .monospaced))
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2, perform: onStartRecording)
+                Button(shortcutDisplay.isEmpty ? "Record Shortcut" : shortcutDisplay, action: onStartRecording)
+                    .accessibilityLabel("Record shortcut for \(action.title)")
+                    .accessibilityValue(shortcutDisplay)
                     .contextMenu {
                         Button("Reset to Default") { KeybindingSettings.resetShortcut(for: action) }
                     }

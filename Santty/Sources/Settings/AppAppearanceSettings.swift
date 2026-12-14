@@ -2,6 +2,11 @@ import AppKit
 
 @MainActor
 enum AppAppearanceSettings {
+    enum UIStyle: String {
+        case traditional
+        case liquidGlass
+    }
+
     enum ActiveTabBackground {
         case solid(NSColor)
         case gradient(NSColor, NSColor)
@@ -10,6 +15,7 @@ enum AppAppearanceSettings {
     static let didChangeNotification = Notification.Name(
         "AppAppearanceSettings.didChangeNotification")
 
+    private static let uiStyleKey = "appearance.uiStyle"
     private static let accentColorKey = "appearance.accentColor"
     private static let activeTabBackgroundKindKey = "appearance.activeTabBackground.kind"
     private static let activeTabBackgroundSolidColorKey =
@@ -48,6 +54,17 @@ enum AppAppearanceSettings {
 
     static var defaultActiveTabBackground: ActiveTabBackground {
         .solid(accentColor.withAlphaComponent(0.9))
+    }
+
+    static var uiStyle: UIStyle {
+        get {
+            guard #available(macOS 26.0, *) else { return .traditional }
+            return userDefaults.string(forKey: uiStyleKey).flatMap(UIStyle.init(rawValue:)) ?? .traditional
+        }
+        set {
+            userDefaults.set(newValue.rawValue, forKey: uiStyleKey)
+            NotificationCenter.default.post(name: didChangeNotification, object: nil)
+        }
     }
 
     static var accentColor: NSColor {

@@ -31,9 +31,7 @@ final class HerdrSettingsTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/bin/sh"))
         defer { try? FileManager.default.removeItem(at: link) }
         XCTAssertEqual(try HerdrSettings.executableURL(for: link.path), link)
-        let terminal = try XCTUnwrap(SettingsSection.allCases.firstIndex(of: .terminal))
-        XCTAssertEqual(SettingsSection.allCases[terminal + 1], .herdr)
-        XCTAssertEqual(SettingsSection.allCases[terminal + 2], .keybindings)
+        XCTAssertEqual(SettingsDetail.connection.section, .herdr)
         XCTAssertEqual(SettingsSection.herdr.title, "Herdr")
     }
 

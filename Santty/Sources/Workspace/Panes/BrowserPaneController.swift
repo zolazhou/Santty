@@ -47,7 +47,7 @@ final class BrowserWebView: WKWebView {
 }
 
 @MainActor
-final class BrowserPaneHostView: NSView {
+final class BrowserPaneHostView: NSView, NSMenuItemValidation {
     let paneID: PaneID
     let nameBadge = PaneNameBadgeView()
     let webView: BrowserWebView
@@ -65,11 +65,25 @@ final class BrowserPaneHostView: NSView {
     var onFocusRequest: ((PaneID) -> Void)?
     var onLocationBarReveal: (() -> Void)?
     var onLocationBarConceal: (() -> Void)?
+    var onZoomScaleChange: ((CGFloat) -> Void)?
+    private(set) var zoomScale: CGFloat = BrowserPaneController.defaultZoomScale
     private var isFocused = false
     private var isFloating = false
 
     override var mouseDownCanMoveWindow: Bool {
         false
+    }
+
+    var canPerformZoom: Bool {
+        guard !isHiddenOrHasHiddenAncestor, let window, window.attachedSheet == nil else {
+            return false
+        }
+        guard let firstResponder = window.firstResponder else { return false }
+        if firstResponder === self { return true }
+        if let view = firstResponder as? NSView {
+            return view.isDescendant(of: self)
+        }
+        return false
     }
 
     var isAddressFieldVisible: Bool {
@@ -201,6 +215,64 @@ final class BrowserPaneHostView: NSView {
         locationBar.focusTextField()
     }
 
+    @objc func increaseFontSize(_ sender: Any?) { _ = zoom(by: BrowserPaneController.zoomStep) }
+    @objc func decreaseFontSize(_ sender: Any?) { _ = zoom(by: -BrowserPaneController.zoomStep) }
+    @objc func resetFontSize(_ sender: Any?) { _ = zoom(by: nil) }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(increaseFontSize(_:)),
+             #selector(decreaseFontSize(_:)),
+             #selector(resetFontSize(_:)):
+            return canPerformZoom
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func zoom(by delta: CGFloat?) -> Bool {
+        guard canPerformZoom else { return false }
+        let target = delta.map { zoomScale + $0 } ?? BrowserPaneController.defaultZoomScale
+        applyZoomScale(target)
+        return true
+    }
+
+    func applyZoomScale(_ rawScale: CGFloat) {
+        let next = BrowserPaneController.normalizedZoomScale(rawScale)
+        guard abs(zoomScale - next) >= 0.0001 else { return }
+        zoomScale = next
+        webView.pageZoom = next
+        onZoomScaleChange?(next)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if performZoomKeyEquivalent(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func performZoomKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.window == nil || event.window === window else {
+            return false
+        }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+        guard modifiers == .command || modifiers == [.command, .shift] else { return false }
+        let delta: CGFloat?
+        switch event.charactersIgnoringModifiers {
+        case "=", "+":
+            delta = BrowserPaneController.zoomStep
+        case "-" where modifiers == .command:
+            delta = -BrowserPaneController.zoomStep
+        case "0" where modifiers == .command:
+            delta = nil
+        default:
+            return false
+        }
+        return zoom(by: delta)
+    }
+
     func showWebView() {
         webView.isHidden = false
         needsLayout = true
@@ -277,11 +349,27 @@ final class BrowserPaneController: NSObject, PaneControlling, WKNavigationDelega
         case failed(String)
     }
 
+    static let defaultZoomScale: CGFloat = 1
+    static let zoomScaleRange: ClosedRange<CGFloat> = SavedWorkspace.Pane.zoomScaleRange
+    static let zoomStep: CGFloat = 0.1
+
+    static func normalizedZoomScale(_ value: CGFloat?) -> CGFloat {
+        guard let value, value.isFinite else { return defaultZoomScale }
+        let clamped = min(zoomScaleRange.upperBound, max(zoomScaleRange.lowerBound, value))
+        let rounded = (clamped * 100).rounded() / 100
+        return abs(rounded - defaultZoomScale) < 0.0001 ? defaultZoomScale : rounded
+    }
+
     let id: PaneID
     let browserHostView: BrowserPaneHostView
 
     var hostView: NSView {
         browserHostView
+    }
+
+    var zoomScale: CGFloat { browserHostView.zoomScale }
+    var persistedZoomScale: CGFloat? {
+        abs(zoomScale - Self.defaultZoomScale) < 0.0001 ? nil : zoomScale
     }
 
     var onFocusRequest: ((PaneID) -> Void)? {
@@ -291,6 +379,7 @@ final class BrowserPaneController: NSObject, PaneControlling, WKNavigationDelega
     }
 
     var onTitleChange: ((PaneID) -> Void)?
+    var onStatePersistChange: ((PaneID) -> Void)?
 
     private(set) var isLive = false
     private(set) var displayTitle = "Browser"
@@ -313,12 +402,20 @@ final class BrowserPaneController: NSObject, PaneControlling, WKNavigationDelega
         browserHostView.addressField.currentEditor() != nil
     }
 
-    init(id: PaneID = UUID()) {
+    init(id: PaneID = UUID(), zoomScale: CGFloat? = nil) {
         self.id = id
         browserHostView = BrowserPaneHostView(paneID: id)
         super.init()
 
+        let initialScale = Self.normalizedZoomScale(zoomScale)
+        if initialScale != Self.defaultZoomScale {
+            browserHostView.applyZoomScale(initialScale)
+        }
         browserHostView.onFocusRequest = onFocusRequest
+        browserHostView.onZoomScaleChange = { [weak self] _ in
+            guard let self else { return }
+            self.onStatePersistChange?(self.id)
+        }
         browserHostView.locationBar.onSubmitURL = { [weak self] rawURL in
             self?.loadURLString(rawURL)
         }
@@ -352,6 +449,11 @@ final class BrowserPaneController: NSObject, PaneControlling, WKNavigationDelega
     func fitToSize() {
         browserHostView.needsLayout = true
         browserHostView.layoutSubtreeIfNeeded()
+    }
+
+    @discardableResult
+    func zoom(by delta: CGFloat?) -> Bool {
+        browserHostView.zoom(by: delta)
     }
 
     func setNameVisible(_ visible: Bool) {

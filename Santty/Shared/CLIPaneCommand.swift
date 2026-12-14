@@ -3,7 +3,8 @@ import Foundation
 extension CLIRequest {
     func validatePaneCommand() throws {
         guard tail == nil, startLine == nil, endLine == nil, query == nil, ignoreCase == nil,
-              limit == nil, includeProcesses == nil else { throw CLIError("Read options cannot be used with pane commands.") }
+              limit == nil, includeProcesses == nil,
+              threadID == nil, startTurn == nil, endTurn == nil, includeTools == nil else { throw CLIError("Read and thread options cannot be used with pane commands.") }
         guard let requestID, CLIRequestToken(rawValue: requestID) != nil else {
             throw CLIError("Pane commands require a valid request ID.")
         }

@@ -2,6 +2,9 @@ Derived/
 build/
 Tuist/.build/
 Tuist/.cache/
+Packages/**/.build/
+Packages/**/.swiftpm/
+Packages/SanttyAgentRuntime/Sources/CSQLiteAmalgamation/
 *.xcodeproj
 *.xcworkspace
 Vendor/

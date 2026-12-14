@@ -137,6 +137,35 @@ final class NativeTerminalLinkCoreTests: XCTestCase {
         driver.feed("\u{1b}]8;;\(oversized)\u{1b}\\z")
         XCTAssertNil(try driver.snapshot(topRow: 0).rows[0]?.cells[0].hyperlink)
     }
+
+    func testImplicitFileCandidatesMatchPathsWithCoordinatesAndRespectPrecedence() throws {
+        let driver = try GhosttyVTDriver(columns: 120, rows: 4)
+        for (text, column, expected) in [
+            ("Santty/Sources/App/AppDelegate.swift:42:8: error: oops", 10, "Santty/Sources/App/AppDelegate.swift:42:8"),
+            ("src/index.ts(18,5): TS2304", 4, "src/index.ts(18,5)"),
+            ("see ./foo/bar.swift#L10-L20.", 8, "./foo/bar.swift#L10-L20"),
+            ("/tmp/sample.rs:12", 5, "/tmp/sample.rs:12"),
+            ("file:///tmp/sample.rs#L9", 8, "file:///tmp/sample.rs#L9"),
+        ] {
+            driver.reset(); driver.feed(text)
+            let frame = try driver.snapshot(topRow: 0)
+            // Conservative default still rejects implicit file paths
+            XCTAssertNil(NativeTerminalLinkMatcher.match(in: frame, column: column, row: 0), text)
+            // Opt-in local mode matches exact token without trailing compiler prose
+            let match = try XCTUnwrap(
+                NativeTerminalLinkMatcher.match(in: frame, column: column, row: 0, includeFileCandidates: true),
+                text
+            )
+            XCTAssertEqual(match.uri, expected, text)
+            XCTAssertFalse(match.isExplicit)
+        }
+
+        // Non-file schemes remain rejected even with includeFileCandidates: true
+        driver.reset(); driver.feed("ssh://host/tmp/sample.rs")
+        XCTAssertNil(
+            NativeTerminalLinkMatcher.match(in: try driver.snapshot(topRow: 0), column: 12, row: 0, includeFileCandidates: true)
+        )
+    }
 }
 
 @MainActor
@@ -363,6 +392,44 @@ final class NativeTerminalLinkViewTests: XCTestCase {
         view.renderer.mouseDown(with: try event(.leftMouseDown, window, view, command: false))
         view.renderer.mouseUp(with: try event(.leftMouseUp, window, view, command: false))
         XCTAssertFalse(opened)
+    }
+
+    func testLocalFileLinkHoverAndCmdClickDispatchesResolvedFileLink() throws {
+        let tmpFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("santty-term-link-\(UUID().uuidString).swift")
+        try "let a = 1\n".write(to: tmpFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let (window, view, bytes) = try setup("\(tmpFile.path):42:8", explicit: false)
+        defer { window.contentView = nil }
+        var openedFiles: [WorkspaceFileLink] = []
+        view.resolveFileLink = { WorkspaceFileLink.resolveLocal(rawText: $0, baseWorkingDirectory: nil) }
+        view.openFileLink = { openedFiles.append($0); return true }
+
+        view.renderer.mouseMoved(with: try event(.mouseMoved, window, view, x: 5))
+        XCTAssertTrue(try XCTUnwrap(view.source.lines[0]?[5].attribute.style).contains(.underline))
+        XCTAssertEqual(view.renderer.toolTip?.hasSuffix(":42:8"), true)
+
+        view.renderer.mouseDown(with: try event(.leftMouseDown, window, view, x: 5))
+        view.renderer.mouseUp(with: try event(.leftMouseUp, window, view, x: 5))
+        XCTAssertEqual(openedFiles.count, 1)
+        XCTAssertEqual(openedFiles.first?.fileURL.path, tmpFile.standardizedFileURL.path)
+        XCTAssertEqual(openedFiles.first?.line, 42)
+        XCTAssertEqual(openedFiles.first?.column, 8)
+        XCTAssertTrue(bytes.data.isEmpty)
+    }
+
+    func testRemoteFileURLRemainsBlockedEvenWhenLocalFileLinksEnabled() throws {
+        let (window, view, bytes) = try setup("file://remote.example/tmp/private")
+        defer { window.contentView = nil }
+        var openedFiles: [WorkspaceFileLink] = []
+        view.resolveFileLink = { WorkspaceFileLink.resolveLocal(rawText: $0, baseWorkingDirectory: nil) }
+        view.openFileLink = { openedFiles.append($0); return true }
+
+        view.renderer.mouseDown(with: try event(.leftMouseDown, window, view))
+        view.renderer.mouseUp(with: try event(.leftMouseUp, window, view))
+        XCTAssertTrue(openedFiles.isEmpty)
+        XCTAssertTrue(bytes.data.isEmpty)
     }
 }
 

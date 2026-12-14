@@ -188,7 +188,7 @@ enum AppMenu {
         ] {
             let command = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
             command.keyEquivalentModifierMask = .command
-            // nil target: AppKit resolves the actual focused terminal responder.
+            // nil target: AppKit resolves the actual focused pane responder.
         }
         return item
     }
@@ -252,6 +252,7 @@ enum AppMenu {
         menu.addItem(withTitle: "New Terminal Pane", action: #selector(WorkspaceViewController.newTerminalPane(_:)), keyEquivalent: "").target = target
         menu.addItem(withTitle: "New Workspaces Pane", action: #selector(WorkspaceViewController.newWorkspacesPane(_:)), keyEquivalent: "").target = target
         menu.addItem(withTitle: "New Agents Pane", action: #selector(WorkspaceViewController.newAgentsPane(_:)), keyEquivalent: "").target = target
+        menu.addItem(withTitle: "New Agent Chat Pane", action: #selector(WorkspaceViewController.newAgentSessionPane(_:)), keyEquivalent: "").target = target
 
         addKeybindingMenuItem(
             to: menu,

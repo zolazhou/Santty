@@ -13,7 +13,7 @@ the last workspace creates a fresh Default workspace.
 
 Workspaces, selected tabs, pane names, layouts, floating/hidden panes, Browser URLs,
 the window sidebar are saved to
-`~/Library/Application Support/Santty/Workspace/workspace.json`. Saves are atomic,
+`~/.santty/workspace/workspace.json` (or `$SANTTY_HOME/workspace/workspace.json`). Saves are atomic,
 keep a previous valid backup, and allow one writer per file. Other instances restore
 read-only. Previous local shells restore as placeholders with **Start New Local
 Terminal**; previous local commands are never replayed. A declined save error keeps the workspace open.
