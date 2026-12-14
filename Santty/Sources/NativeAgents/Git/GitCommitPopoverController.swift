@@ -32,13 +32,13 @@ private final class GitCommitFileRowView: NSTableCellView {
         addSubview(iconView)
 
         nameLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
-        nameLabel.textColor = ListPaneStyle.primaryTextColor
+        nameLabel.textColor = SanttyColors.textPrimary
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.maximumNumberOfLines = 1
         addSubview(nameLabel)
 
         pathLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
-        pathLabel.textColor = ListPaneStyle.tertiaryTextColor
+        pathLabel.textColor = SanttyColors.textTertiary
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.maximumNumberOfLines = 1
         addSubview(pathLabel)
@@ -92,7 +92,7 @@ private final class GitCommitFileRowView: NSTableCellView {
                 string: "BIN",
                 attributes: [
                     .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
-                    .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                    .foregroundColor: SanttyColors.textTertiary,
                 ]
             )
         } else if file.addedLines > 0 || file.removedLines > 0 {
@@ -115,7 +115,7 @@ private final class GitCommitFileRowView: NSTableCellView {
         if file.isUntracked { return scheme.diffAddedText }
         switch file.kind {
         case .added: return scheme.diffAddedText
-        case .modified: return ListPaneStyle.secondaryTextColor
+        case .modified: return SanttyColors.textSecondary
         case .deleted: return scheme.diffRemovedText
         case .renamed: return scheme.link
         }
@@ -360,24 +360,24 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
     private func configureSubviews() {
         branchIconView.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Git branch")?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
-        branchIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+        branchIconView.contentTintColor = SanttyColors.textSecondary
         rootView.addSubview(branchIconView)
 
         branchLabel.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
-        branchLabel.textColor = ListPaneStyle.primaryTextColor
+        branchLabel.textColor = SanttyColors.textPrimary
         branchLabel.lineBreakMode = .byTruncatingMiddle
         branchLabel.maximumNumberOfLines = 1
         rootView.addSubview(branchLabel)
 
         aheadBehindLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-        aheadBehindLabel.textColor = ListPaneStyle.secondaryTextColor
+        aheadBehindLabel.textColor = SanttyColors.textSecondary
         aheadBehindLabel.maximumNumberOfLines = 1
         rootView.addSubview(aheadBehindLabel)
 
         refreshButton.isBordered = false
         refreshButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh Git status")?
             .withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium))
-        refreshButton.contentTintColor = ListPaneStyle.secondaryTextColor
+        refreshButton.contentTintColor = SanttyColors.textSecondary
         refreshButton.target = self
         refreshButton.action = #selector(refreshTapped)
         refreshButton.toolTip = "Refresh Git status"
@@ -409,7 +409,7 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         rootView.addSubview(selectAllCheckbox)
 
         filesHeaderCountLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        filesHeaderCountLabel.textColor = ListPaneStyle.secondaryTextColor
+        filesHeaderCountLabel.textColor = SanttyColors.textSecondary
         filesHeaderCountLabel.alignment = .right
         rootView.addSubview(filesHeaderCountLabel)
 
@@ -437,13 +437,13 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         rootView.addSubview(filesScrollView)
 
         emptyFilesLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-        emptyFilesLabel.textColor = ListPaneStyle.tertiaryTextColor
+        emptyFilesLabel.textColor = SanttyColors.textTertiary
         emptyFilesLabel.alignment = .center
         emptyFilesLabel.isHidden = true
         rootView.addSubview(emptyFilesLabel)
 
         messageHeaderLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        messageHeaderLabel.textColor = ListPaneStyle.secondaryTextColor
+        messageHeaderLabel.textColor = SanttyColors.textSecondary
         rootView.addSubview(messageHeaderLabel)
 
         stylePopup.controlSize = .small
@@ -481,8 +481,8 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         messageTextView.isAutomaticDashSubstitutionEnabled = false
         messageTextView.isAutomaticTextReplacementEnabled = false
         messageTextView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        messageTextView.textColor = ListPaneStyle.primaryTextColor
-        messageTextView.insertionPointColor = ListPaneStyle.primaryTextColor
+        messageTextView.textColor = SanttyColors.textPrimary
+        messageTextView.insertionPointColor = SanttyColors.textPrimary
         messageTextView.drawsBackground = false
         messageTextView.textContainerInset = NSSize(width: 6, height: 6)
         messageTextView.delegate = self
@@ -501,12 +501,12 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         messageContainer.addSubview(messageScrollView)
 
         messagePlaceholderLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-        messagePlaceholderLabel.textColor = ListPaneStyle.tertiaryTextColor
+        messagePlaceholderLabel.textColor = SanttyColors.textTertiary
         messagePlaceholderLabel.lineBreakMode = .byTruncatingTail
         messageContainer.addSubview(messagePlaceholderLabel)
 
         subjectCounterLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
-        subjectCounterLabel.textColor = ListPaneStyle.tertiaryTextColor
+        subjectCounterLabel.textColor = SanttyColors.textTertiary
         subjectCounterLabel.alignment = .right
         messageContainer.addSubview(subjectCounterLabel)
 
@@ -529,11 +529,11 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         progressSpinner.controlSize = .small
         progressContainer.addSubview(progressSpinner)
         progressStatusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        progressStatusLabel.textColor = ListPaneStyle.primaryTextColor
+        progressStatusLabel.textColor = SanttyColors.textPrimary
         progressStatusLabel.lineBreakMode = .byTruncatingTail
         progressContainer.addSubview(progressStatusLabel)
         hookOutputLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
-        hookOutputLabel.textColor = ListPaneStyle.secondaryTextColor
+        hookOutputLabel.textColor = SanttyColors.textSecondary
         hookOutputLabel.lineBreakMode = .byTruncatingHead
         progressContainer.addSubview(hookOutputLabel)
         cancelActionButton.bezelStyle = .rounded
@@ -550,7 +550,7 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
         resultTitleLabel.lineBreakMode = .byTruncatingTail
         resultBanner.addSubview(resultTitleLabel)
         resultDetailLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        resultDetailLabel.textColor = ListPaneStyle.secondaryTextColor
+        resultDetailLabel.textColor = SanttyColors.textSecondary
         resultDetailLabel.maximumNumberOfLines = 2
         resultBanner.addSubview(resultDetailLabel)
         openPRButton.bezelStyle = .rounded
@@ -957,7 +957,7 @@ final class GitCommitPopoverViewController: NSViewController, NSTableViewDataSou
             .map(String.init) ?? ""
         let count = firstLine.count
         subjectCounterLabel.stringValue = "\(count) / 72"
-        subjectCounterLabel.textColor = count > 72 ? .systemOrange : ListPaneStyle.tertiaryTextColor
+        subjectCounterLabel.textColor = count > 72 ? .systemOrange : SanttyColors.textTertiary
     }
 
     private func updateBranchInputVisibility() {

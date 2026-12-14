@@ -56,11 +56,11 @@ final class AgentSessionHeaderView: NSView {
         folderIconView.unregisterDraggedTypes()
         folderIconView.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Directory")
         folderIconView.imageScaling = .scaleProportionallyDown
-        folderIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+        folderIconView.contentTintColor = SanttyColors.textSecondary
         addSubview(folderIconView)
 
         titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        titleLabel.textColor = ListPaneStyle.secondaryTextColor
+        titleLabel.textColor = SanttyColors.textSecondary
         titleLabel.lineBreakMode = .byTruncatingHead
         titleLabel.maximumNumberOfLines = 1
         addSubview(titleLabel)
@@ -72,7 +72,7 @@ final class AgentSessionHeaderView: NSView {
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
         gitActionButton.imagePosition = .imageLeading
         gitActionButton.imageHugsTitle = true
-        gitActionButton.contentTintColor = ListPaneStyle.primaryTextColor
+        gitActionButton.contentTintColor = SanttyColors.textPrimary
         gitActionButton.target = self
         gitActionButton.action = #selector(gitActionButtonClicked)
         gitActionButton.isHidden = true
@@ -103,7 +103,7 @@ final class AgentSessionHeaderView: NSView {
         }
         let title = suffixParts.isEmpty ? truncatedBranch : "\(truncatedBranch) \(suffixParts.joined(separator: " "))"
         let font = typography.bodyFont(ofSize: max(10.5, typography.composerCwdFontSize - 0.5), weight: .medium)
-        let color = status.hasMergeConflicts ? NSColor.systemOrange : ListPaneStyle.primaryTextColor
+        let color = status.hasMergeConflicts ? NSColor.systemOrange : SanttyColors.textPrimary
         gitActionButton.title = title
         gitActionButton.attributedTitle = NSAttributedString(
             string: " \(title)",
@@ -137,7 +137,7 @@ final class AgentSessionHeaderView: NSView {
             isShowingConversationTitle = true
             folderIconView.isHidden = true
             titleLabel.font = typography.bodyFont(ofSize: typography.composerCwdFontSize, weight: .medium)
-            titleLabel.textColor = ListPaneStyle.primaryTextColor
+            titleLabel.textColor = SanttyColors.textPrimary
             titleLabel.lineBreakMode = .byTruncatingTail
             titleLabel.stringValue = conversationTitle
             titleLabel.toolTip = "\(conversationTitle)\n\(abbreviatedDirectory)"
@@ -145,7 +145,7 @@ final class AgentSessionHeaderView: NSView {
             isShowingConversationTitle = false
             folderIconView.isHidden = false
             titleLabel.font = typography.bodyFont(ofSize: typography.composerCwdFontSize, weight: .medium)
-            titleLabel.textColor = ListPaneStyle.secondaryTextColor
+            titleLabel.textColor = SanttyColors.textSecondary
             titleLabel.lineBreakMode = .byTruncatingHead
             titleLabel.stringValue = abbreviatedDirectory
             titleLabel.toolTip = state.workingDirectory

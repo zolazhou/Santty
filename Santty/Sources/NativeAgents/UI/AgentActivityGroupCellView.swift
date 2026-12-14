@@ -280,7 +280,7 @@ private final class AgentActivityItemRowView: NSView {
         style.lineSpacing = max(2, (3 * typography.scale).rounded())
         return NSAttributedString(string: text, attributes: [
             .font: typography.bodyFont(ofSize: typography.thinkingFontSize, weight: .regular),
-            .foregroundColor: ListPaneStyle.secondaryTextColor,
+            .foregroundColor: SanttyColors.textSecondary,
             .paragraphStyle: style,
         ])
     }

@@ -31,7 +31,7 @@ final class AgentDialogCountdown: NSTextField {
         let remaining = max(0, expiresAt.timeIntervalSinceNow)
         let seconds = ceil(remaining)
         stringValue = String(format: "%.0fs", seconds)
-        textColor = seconds <= 10 ? .systemOrange : ListPaneStyle.secondaryTextColor
+        textColor = seconds <= 10 ? .systemOrange : SanttyColors.textSecondary
         guard remaining > 0, window != nil, !isHiddenOrHasHiddenAncestor else { return }
         tick = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(remaining - seconds + 1)) } catch { return }
@@ -137,7 +137,7 @@ final class AgentApprovalPanelView: NSView {
 
         iconView.unregisterDraggedTypes()
         iconView.imageScaling = .scaleProportionallyDown
-        iconView.contentTintColor = ListPaneStyle.primaryTextColor
+        iconView.contentTintColor = SanttyColors.textPrimary
         iconContainerView.addSubview(iconView)
 
         attentionDotView.wantsLayer = true
@@ -145,7 +145,7 @@ final class AgentApprovalPanelView: NSView {
         iconContainerView.addSubview(attentionDotView)
 
         titleLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize, weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 2
         titleLabel.isEditable = false
@@ -153,7 +153,7 @@ final class AgentApprovalPanelView: NSView {
         cardView.addSubview(titleLabel)
 
         queueBadgeLabel.font = typography.codeFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
-        queueBadgeLabel.textColor = ListPaneStyle.tertiaryTextColor
+        queueBadgeLabel.textColor = SanttyColors.textTertiary
         queueBadgeLabel.alignment = .right
         cardView.addSubview(queueBadgeLabel)
         countdown.font = queueBadgeLabel.font
@@ -161,7 +161,7 @@ final class AgentApprovalPanelView: NSView {
         cardView.addSubview(countdown)
 
         subtitleLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
-        subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
+        subtitleLabel.textColor = SanttyColors.textSecondary
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.maximumNumberOfLines = 2
         subtitleLabel.isEditable = false
@@ -1089,8 +1089,8 @@ private final class AgentApprovalOptionRowView: NSView {
         let keycapFont = typography.codeFont(ofSize: typography.approvalKeycapFontSize, weight: .medium)
         keycapLabel.font = keycapFont
         keycapLabel.textColor = isSelectedOption
-            ? ListPaneStyle.primaryTextColor
-            : (isHovered ? NSColor.white.withAlphaComponent(0.82) : ListPaneStyle.secondaryTextColor)
+            ? SanttyColors.textPrimary
+            : (isHovered ? NSColor.white.withAlphaComponent(0.82) : SanttyColors.textSecondary)
 
         textLabel.font = typography.bodyFont(
             ofSize: typography.approvalOptionFontSize,
@@ -1162,8 +1162,8 @@ private final class AgentApprovalOptionRowView: NSView {
             weight: isSelected ? .medium : .regular
         )
         let mainColor: NSColor = isSelected
-            ? ListPaneStyle.primaryTextColor
-            : (isHovered ? NSColor.white.withAlphaComponent(0.78) : ListPaneStyle.secondaryTextColor)
+            ? SanttyColors.textPrimary
+            : (isHovered ? NSColor.white.withAlphaComponent(0.78) : SanttyColors.textSecondary)
 
         if label.hasSuffix(")"), let parenRange = label.range(of: " (", options: .backwards), parenRange.lowerBound > label.startIndex {
             let prefix = String(label[..<parenRange.lowerBound])
@@ -1175,7 +1175,7 @@ private final class AgentApprovalOptionRowView: NSView {
             let hintFont = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .regular)
             let hintColor: NSColor = isSelected
                 ? NSColor.white.withAlphaComponent(0.56)
-                : ListPaneStyle.tertiaryTextColor
+                : SanttyColors.textTertiary
             result.append(NSAttributedString(string: suffix, attributes: [
                 .font: hintFont,
                 .foregroundColor: hintColor,
@@ -1288,7 +1288,7 @@ private final class AgentApprovalSkipButton: NSControl {
 
     func updateAppearance() {
         let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
-        let color = isHovered ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
+        let color = isHovered ? SanttyColors.textPrimary : SanttyColors.textSecondary
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.alignment = .center
         label.attributedStringValue = NSAttributedString(string: "Skip", attributes: [

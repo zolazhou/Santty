@@ -709,7 +709,7 @@ final class AgentTurnPreviewCardView: NSView {
             string: item.title,
             attributes: [
                 .font: titleFont,
-                .foregroundColor: ListPaneStyle.primaryTextColor,
+                .foregroundColor: SanttyColors.textPrimary,
                 .paragraphStyle: titleStyle,
             ]
         )
@@ -723,7 +723,7 @@ final class AgentTurnPreviewCardView: NSView {
                 string: summary,
                 attributes: [
                     .font: bodyFont,
-                    .foregroundColor: ListPaneStyle.secondaryTextColor,
+                    .foregroundColor: SanttyColors.textSecondary,
                     .paragraphStyle: bodyStyle,
                 ]
             )

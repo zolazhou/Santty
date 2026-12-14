@@ -32,7 +32,6 @@ final class BrowserLocationBarView: NSView, NSTextFieldDelegate {
         layer?.cornerRadius = 8
         layer?.masksToBounds = true
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
 
         // The bar floats above web content, so blend within the window rather
         // than with the desktop behind it.
@@ -45,7 +44,7 @@ final class BrowserLocationBarView: NSView, NSTextFieldDelegate {
         textField.isBezeled = false
         textField.drawsBackground = false
         textField.focusRingType = .none
-        textField.font = .systemFont(ofSize: 13)
+        textField.font = SanttyTypography.body
         textField.lineBreakMode = .byTruncatingMiddle
         textField.target = self
         textField.action = #selector(submitAddress(_:))
@@ -53,9 +52,16 @@ final class BrowserLocationBarView: NSView, NSTextFieldDelegate {
         addSubview(textField)
 
         progressView.wantsLayer = true
-        progressView.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
         progressView.isHidden = true
         addSubview(progressView)
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = SanttyColors.border.cgColor
+            progressView.layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
+        }
     }
 
     @available(*, unavailable)

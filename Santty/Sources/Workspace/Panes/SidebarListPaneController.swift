@@ -38,7 +38,6 @@ final class SidebarListPaneController: PaneControlling {
     func updatePresentation(isFocused: Bool, isFloating: Bool) {
         container.isFocused = isFocused
         container.isFloating = isFloating
-        container.nameBadge.isFocused = isFocused
         updateAppearance()
     }
     func updateAppearance() {
@@ -49,7 +48,7 @@ final class SidebarListPaneController: PaneControlling {
 
 @MainActor
 final class ListPaneHostView: NSView {
-    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha)
+    private let vibrancyView = PaneStyle.makeVibrancyView()
     let nameBadge = PaneNameBadgeView()
     var content: NSView?
     var onFocus: (() -> Void)?
@@ -58,7 +57,6 @@ final class ListPaneHostView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.masksToBounds = true
         addSubview(vibrancyView)
         addSubview(nameBadge)
     }
@@ -68,7 +66,7 @@ final class ListPaneHostView: NSView {
     override func layout() {
         super.layout()
         vibrancyView.frame = bounds
-        content?.frame = bounds.insetBy(dx: 2, dy: 2)
+        content?.frame = bounds.insetBy(dx: SanttyMetrics.nativeContentInset, dy: SanttyMetrics.nativeContentInset)
         nameBadge.layout(in: self)
     }
     override func mouseDown(with event: NSEvent) { onFocus?() }
@@ -77,34 +75,9 @@ final class ListPaneHostView: NSView {
         updateAppearance()
     }
     func updateAppearance() {
-        vibrancyView.isHidden = !(AppAppearanceSettings.isWindowHidden || isFloating)
-        vibrancyView.blendingMode = isFloating ? AppAppearanceDefaults.floatingPaneVibrancyBlendingMode : AppAppearanceDefaults.vibrancyBlendingMode
-        vibrancyView.material = isFloating ? AppAppearanceDefaults.floatingPaneVibrancyMaterial : AppAppearanceDefaults.vibrancyMaterial
-        let tintAlpha = isFloating ? AppAppearanceDefaults.floatingPaneVibrancyTintAlpha : AppAppearanceDefaults.vibrancyTintAlpha
-        vibrancyView.subviews.first { $0.identifier == AppAppearanceDefaults.vibrancyTintIdentifier }?.layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
-        layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
-        layer?.borderWidth = isFocused ? AppAppearanceSettings.activePaneBorderWidth : 1
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = (isFocused ? AppAppearanceSettings.accentColor : NSColor.separatorColor).cgColor
-            layer?.backgroundColor = NSColor.black.withAlphaComponent(AppAppearanceSettings.isWindowHidden ? 0 : 0.5).cgColor
-        }
+        nameBadge.isFocused = isFocused
+        PaneStyle.apply(to: self, vibrancyView: vibrancyView, isFocused: isFocused, isFloating: isFloating)
     }
-}
-
-enum ListPaneStyle {
-    static let padding: CGFloat = 14
-    static let rowSpacing: CGFloat = 6
-    static let rowCornerRadius: CGFloat = 8
-    @MainActor
-    static let titleFont = NSFont.systemFont(ofSize: 15, weight: .semibold)
-    static let rowBackgroundColor = NSColor.white.withAlphaComponent(0.06)
-    @MainActor
-    static var selectedRowBackgroundColor: NSColor {
-        AppAppearanceSettings.accentColor.withAlphaComponent(0.30)
-    }
-    static let primaryTextColor = NSColor.white.withAlphaComponent(0.94)
-    static let secondaryTextColor = NSColor.white.withAlphaComponent(0.62)
-    static let tertiaryTextColor = NSColor.white.withAlphaComponent(0.42)
 }
 
 @MainActor
@@ -122,13 +95,13 @@ private final class WorkspaceListView: NSView, NSTableViewDataSource, NSTableVie
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        title.font = ListPaneStyle.titleFont
-        title.textColor = ListPaneStyle.primaryTextColor
+        title.font = SanttyTypography.paneTitle
+        title.textColor = SanttyColors.textPrimary
         let column = NSTableColumn(identifier: .init("workspace"))
         table.addTableColumn(column)
         table.headerView = nil
         table.style = .plain
-        table.rowHeight = WorkspaceListRowView.rowHeight + ListPaneStyle.rowSpacing
+        table.rowHeight = WorkspaceListRowView.rowHeight + SanttyMetrics.rowSpacing
         table.intercellSpacing = .zero
         table.backgroundColor = .clear
         table.focusRingType = .none
@@ -151,10 +124,8 @@ private final class WorkspaceListView: NSView, NSTableViewDataSource, NSTableVie
     required init?(coder: NSCoder) { nil }
     override func layout() {
         super.layout()
-        let padding = ListPaneStyle.padding
-        title.frame = NSRect(x: padding, y: 12, width: max(0, bounds.width - padding * 2), height: 22)
-        let contentY = title.frame.maxY + 10
-        scroll.frame = NSRect(x: padding, y: contentY, width: max(0, bounds.width - padding * 2), height: max(0, bounds.height - contentY - padding))
+        title.frame = SanttyMetrics.listTitleFrame(in: bounds)
+        scroll.frame = SanttyMetrics.listContentFrame(in: bounds)
         table.tableColumns.first?.width = scroll.contentSize.width
     }
     func update(entries: [WorkspaceEntry], selected: UUID?) {
@@ -217,10 +188,10 @@ private final class WorkspaceListRowView: NSTableRowView {
     override var isSelected: Bool { didSet { needsDisplay = true } }
 
     override func drawBackground(in dirtyRect: NSRect) {
-        (isSelected ? ListPaneStyle.selectedRowBackgroundColor : ListPaneStyle.rowBackgroundColor).setFill()
+        (isSelected ? SanttyColors.selectedRowBackground : SanttyColors.rowBackground).setFill()
         let cardFrame = NSRect(x: bounds.minX, y: isFlipped ? bounds.minY : bounds.maxY - Self.rowHeight,
                                width: bounds.width, height: Self.rowHeight)
-        NSBezierPath(roundedRect: cardFrame, xRadius: ListPaneStyle.rowCornerRadius, yRadius: ListPaneStyle.rowCornerRadius).fill()
+        NSBezierPath(roundedRect: cardFrame, xRadius: SanttyMetrics.rowCornerRadius, yRadius: SanttyMetrics.rowCornerRadius).fill()
     }
 
     override func drawSelection(in dirtyRect: NSRect) {}
@@ -239,12 +210,12 @@ private final class WorkspaceListCellView: NSView {
         nameLabel.stringValue = entry.name
         detailLabel.stringValue = entry.detail
         currentLabel.stringValue = isCurrent ? "Current" : ""
-        nameLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        nameLabel.textColor = ListPaneStyle.primaryTextColor
-        detailLabel.font = .systemFont(ofSize: 11)
-        detailLabel.textColor = ListPaneStyle.secondaryTextColor
-        currentLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        currentLabel.textColor = ListPaneStyle.secondaryTextColor
+        nameLabel.font = SanttyTypography.rowTitle
+        nameLabel.textColor = SanttyColors.textPrimary
+        detailLabel.font = SanttyTypography.detail
+        detailLabel.textColor = SanttyColors.textSecondary
+        currentLabel.font = SanttyTypography.badge
+        currentLabel.textColor = SanttyColors.textSecondary
         currentLabel.alignment = .right
         for label in [nameLabel, detailLabel, currentLabel] {
             label.lineBreakMode = .byTruncatingTail
@@ -260,7 +231,7 @@ private final class WorkspaceListCellView: NSView {
     }
 
     func updateAppearance() {
-        iconView.contentTintColor = iconView.image?.isTemplate == true ? ListPaneStyle.primaryTextColor : nil
+        iconView.contentTintColor = iconView.image?.isTemplate == true ? SanttyColors.textPrimary : nil
     }
 
     @available(*, unavailable)

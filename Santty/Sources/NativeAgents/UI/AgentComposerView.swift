@@ -394,7 +394,7 @@ final class AgentComposerTextView: NSTextView {
         if string.isEmpty, !placeholderText.isEmpty {
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font ?? NSFont.systemFont(ofSize: 13.5),
-                .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                .foregroundColor: SanttyColors.textTertiary,
             ]
             let inset = textContainerInset
             let padding = textContainer?.lineFragmentPadding ?? 0
@@ -437,7 +437,7 @@ private final class AgentComposerPillControl: NSControl {
         chevronView.unregisterDraggedTypes()
         chevronView.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: nil)
         chevronView.imageScaling = .scaleProportionallyDown
-        chevronView.contentTintColor = ListPaneStyle.tertiaryTextColor
+        chevronView.contentTintColor = SanttyColors.textTertiary
         addSubview(chevronView)
 
         updateAppearance()
@@ -477,7 +477,7 @@ private final class AgentComposerPillControl: NSControl {
                 leadingIconView.image = symbolImage
                 didChange = true
             }
-            leadingIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+            leadingIconView.contentTintColor = SanttyColors.textSecondary
             if leadingIconView.isHidden {
                 leadingIconView.isHidden = false
                 didChange = true
@@ -700,7 +700,7 @@ enum AgentContextUsageFormatter {
 
     static func accentTextColor(for fraction: Double?) -> NSColor {
         guard let fraction else {
-            return ListPaneStyle.primaryTextColor
+            return SanttyColors.textPrimary
         }
         if fraction >= 0.85 {
             return NSColor.systemRed
@@ -708,7 +708,7 @@ enum AgentContextUsageFormatter {
         if fraction >= 0.70 {
             return NSColor.systemOrange
         }
-        return ListPaneStyle.primaryTextColor
+        return SanttyColors.textPrimary
     }
 
     private static func groupedInteger(_ value: Int) -> String {
@@ -1071,7 +1071,7 @@ private final class AgentContextUsagePopoverView: NSView {
 
         titleLabel.stringValue = content.title
         titleLabel.font = typography.bodyFont(ofSize: max(11, 12.5 * chromeScale), weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
 
         percentLabel.stringValue = content.percentText ?? ""
         percentLabel.isHidden = content.percentText == nil
@@ -1082,7 +1082,7 @@ private final class AgentContextUsagePopoverView: NSView {
         summaryLabel.stringValue = content.summaryText ?? ""
         summaryLabel.isHidden = !hasProgressSection
         summaryLabel.font = typography.monospacedDigitFont(ofSize: max(10, 11.5 * chromeScale), weight: .regular)
-        summaryLabel.textColor = ListPaneStyle.secondaryTextColor
+        summaryLabel.textColor = SanttyColors.textSecondary
 
         progressTrackView.isHidden = !hasProgressSection
 
@@ -1096,14 +1096,14 @@ private final class AgentContextUsagePopoverView: NSView {
         detailRowViews = content.rows.map { row in
             let left = NSTextField(labelWithString: row.label)
             left.font = labelFont
-            left.textColor = ListPaneStyle.secondaryTextColor
+            left.textColor = SanttyColors.textSecondary
             left.lineBreakMode = .byTruncatingTail
             left.maximumNumberOfLines = 1
             addSubview(left)
 
             let right = NSTextField(labelWithString: row.value)
             right.font = valueFont
-            right.textColor = ListPaneStyle.primaryTextColor
+            right.textColor = SanttyColors.textPrimary
             right.alignment = .right
             right.lineBreakMode = .byTruncatingHead
             right.maximumNumberOfLines = 1
@@ -1315,7 +1315,7 @@ private final class AgentComposerAttachmentItemView: NSView {
 
             nameLabel.stringValue = attachment.displayName
             nameLabel.font = typography.bodyFont(ofSize: max(10, (12 * typography.chromeScale).rounded()), weight: .medium)
-            nameLabel.textColor = ListPaneStyle.primaryTextColor
+            nameLabel.textColor = SanttyColors.textPrimary
             nameLabel.lineBreakMode = .byTruncatingMiddle
             nameLabel.maximumNumberOfLines = 1
             cardView.addSubview(nameLabel)
@@ -1647,8 +1647,8 @@ final class AgentComposerView: NSView {
         innerCardView.addSubview(attachmentDividerView)
 
         textView.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
-        textView.textColor = ListPaneStyle.primaryTextColor
-        textView.insertionPointColor = ListPaneStyle.primaryTextColor
+        textView.textColor = SanttyColors.textPrimary
+        textView.insertionPointColor = SanttyColors.textPrimary
         textView.drawsBackground = false
         textView.backgroundColor = .clear
         textView.isRichText = false
@@ -2025,13 +2025,13 @@ final class AgentComposerView: NSView {
         if let model = state.selectedModelInfo {
             modelTitle.append(NSAttributedString(string: model.displayName, attributes: [
                 .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
-                .foregroundColor: ListPaneStyle.primaryTextColor,
+                .foregroundColor: SanttyColors.textPrimary,
             ]))
             if let effort = state.selectedReasoningEffort ?? model.defaultReasoningID, !effort.isEmpty {
                 let label = NativeAgentReasoningOption.displayLabel(for: effort)
                 modelTitle.append(NSAttributedString(string: "  \(label)", attributes: [
                     .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .regular),
-                    .foregroundColor: ListPaneStyle.secondaryTextColor,
+                    .foregroundColor: SanttyColors.textSecondary,
                 ]))
             }
             modelPill.configure(
@@ -2045,7 +2045,7 @@ final class AgentComposerView: NSView {
         } else if !state.availableModels.isEmpty {
             modelTitle.append(NSAttributedString(string: "Select Model", attributes: [
                 .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
-                .foregroundColor: ListPaneStyle.secondaryTextColor,
+                .foregroundColor: SanttyColors.textSecondary,
             ]))
             modelPill.configure(
                 leadingImage: providerBrandImage,
@@ -2064,7 +2064,7 @@ final class AgentComposerView: NSView {
             }
             modelTitle.append(NSAttributedString(string: fallbackText, attributes: [
                 .font: typography.bodyFont(ofSize: typography.composerModelPillFontSize, weight: .medium),
-                .foregroundColor: ListPaneStyle.secondaryTextColor,
+                .foregroundColor: SanttyColors.textSecondary,
             ]))
             modelPill.configure(
                 leadingImage: providerBrandImage,
@@ -2100,7 +2100,7 @@ final class AgentComposerView: NSView {
             }
             let permTitle = NSAttributedString(string: state.permissionMode.displayName, attributes: [
                 .font: typography.bodyFont(ofSize: typography.composerPermissionPillFontSize, weight: .medium),
-                .foregroundColor: ListPaneStyle.secondaryTextColor,
+                .foregroundColor: SanttyColors.textSecondary,
             ])
             permissionPill.configure(leadingSymbol: permSymbol, attributedTitle: permTitle, showsChevron: true, chromeScale: typography.chromeScale)
             permissionPill.isHidden = false

@@ -123,7 +123,7 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
         if #available(macOS 15.0, *), editor.isWritingToolsActive { return }
         let selection = editor.window?.firstResponder === editor ? editor.selectedRange() : nil
         let body = typography.bodyFont(ofSize: typography.composerInputFontSize)
-        let base: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: ListPaneStyle.primaryTextColor]
+        let base: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: SanttyColors.textPrimary]
         let scheme = MarkdownColorScheme.current
         var changed = needsStyling
         storage.beginEditing()

@@ -4,9 +4,7 @@ import AppKit
 final class TerminalPanePlaceholderView: NSView {
     let paneID: PaneID
 
-    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(
-        tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
-    )
+    private let vibrancyView = PaneStyle.makeVibrancyView()
 
     override var mouseDownCanMoveWindow: Bool {
         false
@@ -21,7 +19,6 @@ final class TerminalPanePlaceholderView: NSView {
         super.init(frame: .zero)
 
         wantsLayer = true
-        layer?.masksToBounds = true
         addSubview(vibrancyView)
         updateAppearance()
     }
@@ -43,11 +40,7 @@ final class TerminalPanePlaceholderView: NSView {
 
     func updateAppearance() {
         isHidden = !AppAppearanceSettings.isWindowHidden
-        vibrancyView.isHidden = !AppAppearanceSettings.isWindowHidden
-        layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
-        layer?.backgroundColor = NSColor.clear.cgColor
-        layer?.borderWidth = AppAppearanceSettings.isWindowHidden ? 1 : 0
-        layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+        PaneStyle.apply(to: self, vibrancyView: vibrancyView, isFocused: false, isFloating: false)
         needsLayout = true
     }
 
@@ -84,7 +77,7 @@ final class TerminalPaneHostView: NSView {
     var onGeometryChange: (() -> Void)?
     private let content: NSView
     let paddingFillView = NativeTerminalPaddingFillView()
-    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(tintViewAlpha:AppAppearanceDefaults.vibrancyTintAlpha)
+    private let vibrancyView = PaneStyle.makeVibrancyView()
     private let statusBackgroundView = NSView()
     private let statusLabel = NSTextField(labelWithString:"")
     private let retryButton = NSButton(title:"Retry Connection",target:nil,action:nil)
@@ -98,7 +91,7 @@ final class TerminalPaneHostView: NSView {
     init(paneID: PaneID, terminalView: NativeTerminalScrollView?) {
         self.paneID = paneID; self.terminalView = terminalView; content = NSView()
         super.init(frame:.zero)
-        wantsLayer = true; layer?.masksToBounds = true
+        wantsLayer = true
         layer?.actions = ["position":NSNull(),"bounds":NSNull(),"frame":NSNull()]
         for view in [vibrancyView,content] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         addSubview(paddingFillView, positioned: .above, relativeTo: vibrancyView)
@@ -152,22 +145,11 @@ final class TerminalPaneHostView: NSView {
     func updateAppearance() {
         terminalPadding = TerminalSettings.padding
         nameBadge.isFocused = isFocused
-        vibrancyView.isHidden = !(AppAppearanceSettings.isWindowHidden || isFloating)
-        vibrancyView.blendingMode = isFloating ? AppAppearanceDefaults.floatingPaneVibrancyBlendingMode : AppAppearanceDefaults.vibrancyBlendingMode
-        vibrancyView.material = isFloating ? AppAppearanceDefaults.floatingPaneVibrancyMaterial : AppAppearanceDefaults.vibrancyMaterial
-        let alpha = isFloating ? AppAppearanceDefaults.floatingPaneVibrancyTintAlpha : AppAppearanceDefaults.vibrancyTintAlpha
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
-            layer?.borderWidth = isFocused ? AppAppearanceSettings.activePaneBorderWidth : 1
-            layer?.borderColor = debugBorderColor.cgColor
-            layer?.backgroundColor = NSColor.black.withAlphaComponent(AppAppearanceSettings.isWindowHidden ? 0 : 0.5).cgColor
-            statusBackgroundView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
-            vibrancyView.subviews.first { $0.identifier == AppAppearanceDefaults.vibrancyTintIdentifier }?.layer?.backgroundColor =
-                NSColor.black.withAlphaComponent(alpha).cgColor
-        }
+        PaneStyle.apply(to: self, vibrancyView: vibrancyView, isFocused: isFocused, isFloating: isFloating)
+        statusBackgroundView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
         needsLayout = true
     }
-    var debugBorderColor: NSColor { isFocused ? AppAppearanceSettings.accentColor : NSColor.separatorColor.withAlphaComponent(0.45) }
+    var debugBorderColor: NSColor { PaneStyle.borderColor(isFocused: isFocused) }
     var debugBorderWidth: CGFloat { layer?.borderWidth ?? 0 }
     var debugUsesHiddenWindowPresentation: Bool { !vibrancyView.isHidden }
     var debugVibrancyBlendingMode: NSVisualEffectView.BlendingMode { vibrancyView.blendingMode }

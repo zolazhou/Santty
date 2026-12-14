@@ -140,8 +140,70 @@ final class SanttyTests: XCTestCase {
             NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance { view.updateAppearance() }
             XCTAssertNil(view.appearance)
             var expected: CGColor?
-            appearance.performAsCurrentDrawingAppearance { expected = NSColor.separatorColor.cgColor }
+            appearance.performAsCurrentDrawingAppearance {
+                expected = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+            }
             XCTAssertEqual(view.layer?.borderColor, expected)
+        }
+    }
+
+    func testAllPaneHostsMatchTerminalAcrossPresentationChanges() throws {
+        let previousHidden = AppAppearanceSettings.isWindowHidden
+        defer { AppAppearanceSettings.isWindowHidden = previousHidden }
+        let terminal = TerminalPaneHostView(paneID: UUID(), terminalView: nil)
+        let agent = AgentSessionHostView()
+        let panes: [any PaneControlling] = [
+            BrowserPaneController(), SidebarListPaneController(), AgentsPaneController(),
+            RestoredPanePlaceholderController(
+                pane: .init(id: UUID(), kind: .localTerminal, title: "Unavailable"), message: "Unavailable"
+            ),
+        ]
+        func effect(in host: NSView) throws -> NSVisualEffectView {
+            try XCTUnwrap(host.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        }
+        let reference = try XCTUnwrap(terminal.layer)
+        let referenceEffect = try effect(in: terminal)
+        for hidden in [false, true] {
+            AppAppearanceSettings.isWindowHidden = hidden
+            for floating in [true, false] {
+                for focused in [true, false] {
+                    terminal.updatePresentation(isFocused: focused, isFloating: floating, isLive: true, displayTitle: "")
+                    agent.isFocused = focused
+                    agent.isFloating = floating
+                    agent.updateAppearance()
+                    for pane in panes { pane.updatePresentation(isFocused: focused, isFloating: floating) }
+                    XCTAssertEqual(reference.borderWidth, focused ? AppAppearanceSettings.activePaneBorderWidth : 1)
+                    if !focused { XCTAssertEqual(try XCTUnwrap(reference.borderColor).alpha, 0.45, accuracy: 0.001) }
+                    for host in panes.map(\.hostView) + [agent] {
+                        let layer = try XCTUnwrap(host.layer)
+                        let name = String(describing: type(of: host))
+                        XCTAssertEqual(layer.borderColor, reference.borderColor, name)
+                        XCTAssertEqual(layer.borderWidth, reference.borderWidth, name)
+                        XCTAssertEqual(layer.backgroundColor, reference.backgroundColor, name)
+                        XCTAssertEqual(layer.cornerRadius, AppAppearanceSettings.paneCornerRadius, name)
+                        XCTAssertTrue(layer.masksToBounds, name)
+                        let backdrop = try effect(in: host)
+                        XCTAssertEqual(backdrop.isHidden, !(hidden || floating), name)
+                        XCTAssertEqual(backdrop.blendingMode, referenceEffect.blendingMode, name)
+                        XCTAssertEqual(backdrop.material, referenceEffect.material, name)
+                    }
+                }
+            }
+        }
+    }
+
+    func testListPanesShareTitleAndContentLayout() throws {
+        let panes: [any PaneControlling] = [SidebarListPaneController(), AgentsPaneController()]
+        for pane in panes {
+            pane.hostView.frame = NSRect(x: 0, y: 0, width: 300, height: 400)
+            pane.fitToSize()
+            let content = pane.focusTargetView
+            let title = try XCTUnwrap(content.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == pane.displayTitle })
+            let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+            XCTAssertEqual(content.frame, NSRect(x: 2, y: 2, width: 296, height: 396))
+            XCTAssertEqual(title.frame, NSRect(x: 14, y: 12, width: 268, height: 22))
+            XCTAssertEqual(title.font, SanttyTypography.paneTitle)
+            XCTAssertEqual(scroll.frame, NSRect(x: 14, y: 44, width: 268, height: 338))
         }
     }
 

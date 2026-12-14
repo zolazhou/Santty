@@ -18,7 +18,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
     private let titleLabel = NSTextField(labelWithString: "Agents")
     private let scrollView = NSScrollView()
     private let stackView = AgentManagerListView()
-    private let rowSpacing = ListPaneStyle.rowSpacing
+    private let rowSpacing = SanttyMetrics.rowSpacing
     private let emptyLabel = NSTextField(labelWithString: "No active agents")
     private var rowViews: [AgentManagerRowView] = []
 
@@ -47,16 +47,8 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
 
     override func layout() {
         super.layout()
-        let padding = ListPaneStyle.padding
-        titleLabel.frame = NSRect(x: padding, y: 12, width: max(0, bounds.width - padding * 2), height: 22)
-        let contentY = titleLabel.frame.maxY + 10
-        let contentHeight = max(0, bounds.height - contentY - padding)
-        scrollView.frame = NSRect(
-            x: padding,
-            y: contentY,
-            width: max(0, bounds.width - padding * 2),
-            height: contentHeight
-        )
+        titleLabel.frame = SanttyMetrics.listTitleFrame(in: bounds)
+        scrollView.frame = SanttyMetrics.listContentFrame(in: bounds)
         emptyLabel.frame = scrollView.frame
         layoutStackDocument()
     }
@@ -158,7 +150,9 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
 
     var preferredHeight: CGFloat {
         let rowHeight = CGFloat(max(sessions.count, 1)) * AgentManagerRowView.rowHeight
-        return min(520, max(180, 44 + rowHeight + CGFloat(max(0, sessions.count - 1)) * rowSpacing + 14))
+        let spacing = CGFloat(max(0, sessions.count - 1)) * rowSpacing
+        let top = SanttyMetrics.listContentFrame(in: bounds).minY
+        return min(520, max(180, top + rowHeight + spacing + SanttyMetrics.listPadding))
     }
 
     private func configureSubviews() {
@@ -166,8 +160,8 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
         addSubview(scrollView)
         addSubview(emptyLabel)
 
-        titleLabel.font = ListPaneStyle.titleFont
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.font = SanttyTypography.paneTitle
+        titleLabel.textColor = SanttyColors.textPrimary
 
         scrollView.drawsBackground = false
         scrollView.contentView.drawsBackground = false
@@ -176,7 +170,7 @@ final class AgentManagerView: NSView, NSPopoverDelegate {
         scrollView.documentView = stackView
 
         emptyLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        emptyLabel.textColor = ListPaneStyle.secondaryTextColor
+        emptyLabel.textColor = SanttyColors.textSecondary
         emptyLabel.alignment = .center
         emptyLabel.isBordered = false
         emptyLabel.isEditable = false
@@ -409,7 +403,7 @@ private final class AgentManagerRowView: NSControl {
 
     private func configureSubviews() {
         wantsLayer = true
-        layer?.cornerRadius = ListPaneStyle.rowCornerRadius
+        layer?.cornerRadius = SanttyMetrics.rowCornerRadius
         layer?.masksToBounds = true
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.setAccessibilityElement(false)
@@ -431,7 +425,7 @@ private final class AgentManagerRowView: NSControl {
         messagesButton.imagePosition = .imageLeading
         messagesButton.imageHugsTitle = true
         messagesButton.alignment = .left
-        messagesButton.font = .systemFont(ofSize: 11)
+        messagesButton.font = SanttyTypography.detail
         messagesButton.isBordered = false
         messagesButton.controlSize = .small
         messagesButton.setButtonType(.momentaryPushIn)
@@ -443,18 +437,18 @@ private final class AgentManagerRowView: NSControl {
             label.isSelectable = false
             label.lineBreakMode = .byTruncatingTail
         }
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        detailLabel.font = .systemFont(ofSize: 11, weight: .regular)
-        metaLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        titleLabel.font = SanttyTypography.rowTitle
+        detailLabel.font = SanttyTypography.detail
+        metaLabel.font = SanttyTypography.detail
         metaLabel.alignment = .right
-        messageLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        messageLabel.font = SanttyTypography.detail
     }
 
     func update(session: AgentSessionSnapshot, messageCount: Int, unreadCount: Int, showsMessagesButton: Bool) {
         self.session = session
         messagesButton.isHidden = !showsMessagesButton
         messagesButton.title = messageCount > 99 ? "99+" : String(messageCount)
-        messagesButton.contentTintColor = unreadCount > 0 ? .systemOrange : ListPaneStyle.secondaryTextColor
+        messagesButton.contentTintColor = unreadCount > 0 ? .systemOrange : SanttyColors.textSecondary
         messagesButton.toolTip = "Messages (\(messageCount), \(unreadCount) unread)"
         messagesButton.setAccessibilityLabel("Messages for \(session.agent.displayName), \(messageCount) messages, \(unreadCount) unread")
         messagesButton.setAccessibilityTitle("Messages for \(session.agent.displayName), \(messageCount) messages, \(unreadCount) unread")
@@ -469,7 +463,7 @@ private final class AgentManagerRowView: NSControl {
         if iconView.image !== desiredIcon {
             iconView.image = desiredIcon
         }
-        iconView.contentTintColor = iconView.image?.isTemplate == true ? ListPaneStyle.primaryTextColor : nil
+        iconView.contentTintColor = iconView.image?.isTemplate == true ? SanttyColors.textPrimary : nil
         iconView.toolTip = session.agent.displayName
         titleLabel.stringValue = session.paneTitle
         titleLabel.toolTip = session.paneTitle
@@ -507,13 +501,13 @@ private final class AgentManagerRowView: NSControl {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor =
                 isSelected
-                ? ListPaneStyle.selectedRowBackgroundColor.cgColor
-                : ListPaneStyle.rowBackgroundColor.cgColor
+                ? SanttyColors.selectedRowBackground.cgColor
+                : SanttyColors.rowBackground.cgColor
         }
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
-        detailLabel.textColor = ListPaneStyle.secondaryTextColor
-        metaLabel.textColor = ListPaneStyle.tertiaryTextColor
-        messageLabel.textColor = ListPaneStyle.tertiaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
+        detailLabel.textColor = SanttyColors.textSecondary
+        metaLabel.textColor = SanttyColors.textTertiary
+        messageLabel.textColor = SanttyColors.textTertiary
         statusBadge.update(text: session.statusText, color: session.statusColor)
     }
 }
@@ -521,7 +515,7 @@ private final class AgentManagerRowView: NSControl {
 /// Draw text and dot in one unflipped coordinate system, without NSTextField cell insets.
 @MainActor
 final class AgentStatusBadgeView: NSView {
-    private let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+    private let font = SanttyTypography.badge
     private var line: CTLine?
     private(set) var text = ""
     private(set) var color: NSColor = .secondaryLabelColor
@@ -616,7 +610,7 @@ extension AgentSessionSnapshot {
     }
 
     fileprivate var statusColor: NSColor {
-        guard backendStatusAvailable else { return ListPaneStyle.secondaryTextColor }
+        guard backendStatusAvailable else { return SanttyColors.textSecondary }
         return switch displayState {
         case .running:
             .systemBlue
@@ -627,9 +621,9 @@ extension AgentSessionSnapshot {
         case .turnCompleted where isUnread:
             .systemGreen
         case .sessionEnded:
-            ListPaneStyle.secondaryTextColor
+            SanttyColors.textSecondary
         default:
-            ListPaneStyle.tertiaryTextColor
+            SanttyColors.textTertiary
         }
     }
 

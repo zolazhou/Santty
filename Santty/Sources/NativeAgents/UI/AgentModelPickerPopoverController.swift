@@ -297,14 +297,14 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         searchIcon.unregisterDraggedTypes()
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")
         searchIcon.imageScaling = .scaleProportionallyDown
-        searchIcon.contentTintColor = ListPaneStyle.tertiaryTextColor
+        searchIcon.contentTintColor = SanttyColors.textTertiary
         addSubview(searchIcon)
 
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
         searchField.font = typography.bodyFont(ofSize: 13.5, weight: .regular)
-        searchField.textColor = ListPaneStyle.primaryTextColor
+        searchField.textColor = SanttyColors.textPrimary
         searchField.placeholderString = "Search models…"
         searchField.delegate = self
         addSubview(searchField)
@@ -348,7 +348,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         statusContainer.addSubview(loadingIndicator)
 
         statusLabel.font = typography.bodyFont(ofSize: 12.5, weight: .regular)
-        statusLabel.textColor = ListPaneStyle.secondaryTextColor
+        statusLabel.textColor = SanttyColors.textSecondary
         statusLabel.alignment = .center
         statusLabel.maximumNumberOfLines = 3
         statusLabel.lineBreakMode = .byWordWrapping
@@ -375,12 +375,12 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         addSubview(rightDivider)
 
         rightHeaderLabel.font = typography.bodyFont(ofSize: 12.5, weight: .medium)
-        rightHeaderLabel.textColor = ListPaneStyle.secondaryTextColor
+        rightHeaderLabel.textColor = SanttyColors.textSecondary
         rightHeaderLabel.lineBreakMode = .byClipping
         addSubview(rightHeaderLabel)
 
         rightModelLabel.font = typography.bodyFont(ofSize: 12, weight: .regular)
-        rightModelLabel.textColor = ListPaneStyle.tertiaryTextColor
+        rightModelLabel.textColor = SanttyColors.textTertiary
         rightModelLabel.alignment = .right
         rightModelLabel.lineBreakMode = .byTruncatingTail
         addSubview(rightModelLabel)
@@ -399,7 +399,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         addSubview(rightScrollView)
 
         thinkingEmptyLabel.font = typography.bodyFont(ofSize: 12.5, weight: .regular)
-        thinkingEmptyLabel.textColor = ListPaneStyle.tertiaryTextColor
+        thinkingEmptyLabel.textColor = SanttyColors.textTertiary
         thinkingEmptyLabel.isHidden = true
         rightContentView.addSubview(thinkingEmptyLabel)
 
@@ -1253,18 +1253,18 @@ private final class AgentModelPickerRowCell: NSTableCellView {
         let typography = NativeAgentFontSettings.currentTypography()
         let attributed = NSMutableAttributedString(string: model.displayName, attributes: [
             .font: typography.bodyFont(ofSize: 13.5, weight: isActive ? .semibold : .medium),
-            .foregroundColor: ListPaneStyle.primaryTextColor,
+            .foregroundColor: SanttyColors.textPrimary,
         ])
         if let detail = model.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
             attributed.append(NSAttributedString(string: "  \(detail)", attributes: [
                 .font: typography.bodyFont(ofSize: 12, weight: .regular),
-                .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                .foregroundColor: SanttyColors.textTertiary,
             ]))
         }
         if isActive {
             attributed.append(NSAttributedString(string: "  ✓", attributes: [
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                .foregroundColor: ListPaneStyle.secondaryTextColor,
+                .foregroundColor: SanttyColors.textSecondary,
             ]))
         }
         titleLabel.attributedStringValue = attributed
@@ -1273,7 +1273,7 @@ private final class AgentModelPickerRowCell: NSTableCellView {
             shortcutBadge.isHidden = false
             shortcutLabel.stringValue = "⌘\(shortcutIndex)"
             shortcutLabel.font = typography.codeFont(ofSize: 11, weight: .medium)
-            shortcutLabel.textColor = ListPaneStyle.tertiaryTextColor
+            shortcutLabel.textColor = SanttyColors.textTertiary
         } else {
             shortcutBadge.isHidden = true
             shortcutLabel.stringValue = ""
@@ -1360,13 +1360,13 @@ private final class AgentThinkingLevelRowView: NSView {
         let typography = NativeAgentFontSettings.currentTypography()
         titleLabel.stringValue = label
         titleLabel.font = typography.bodyFont(ofSize: 13.5, weight: isSelected ? .medium : .regular)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         addSubview(titleLabel)
 
         checkLabel.stringValue = isSelected ? "✓" : ""
         checkLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        checkLabel.textColor = ListPaneStyle.primaryTextColor
+        checkLabel.textColor = SanttyColors.textPrimary
         checkLabel.alignment = .right
         addSubview(checkLabel)
 
@@ -1455,7 +1455,7 @@ private final class AgentPickerActionButton: NSView {
         let typography = NativeAgentFontSettings.currentTypography()
         label.stringValue = title
         label.font = typography.bodyFont(ofSize: 12, weight: .medium)
-        label.textColor = ListPaneStyle.primaryTextColor
+        label.textColor = SanttyColors.textPrimary
         label.alignment = .center
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
@@ -1602,11 +1602,11 @@ private final class AgentPermissionPickerView: NSView {
 
         let typography = NativeAgentFontSettings.currentTypography()
         titleLabel.font = typography.bodyFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.secondaryTextColor
+        titleLabel.textColor = SanttyColors.textSecondary
         addSubview(titleLabel)
 
         hintLabel.font = typography.codeFont(ofSize: 10.5, weight: .regular)
-        hintLabel.textColor = ListPaneStyle.tertiaryTextColor
+        hintLabel.textColor = SanttyColors.textTertiary
         hintLabel.alignment = .right
         addSubview(hintLabel)
 
@@ -1696,17 +1696,17 @@ private final class AgentPermissionRowView: NSView {
         let typography = NativeAgentFontSettings.currentTypography()
         titleLabel.stringValue = mode.displayName
         titleLabel.font = typography.bodyFont(ofSize: 12.5, weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         addSubview(titleLabel)
 
         subtitleLabel.stringValue = Self.subtitle(for: mode)
         subtitleLabel.font = typography.bodyFont(ofSize: 11, weight: .regular)
-        subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
+        subtitleLabel.textColor = SanttyColors.textSecondary
         addSubview(subtitleLabel)
 
         checkLabel.stringValue = isActive ? "✓" : ""
         checkLabel.font = typography.bodyFont(ofSize: 12, weight: .semibold)
-        checkLabel.textColor = ListPaneStyle.primaryTextColor
+        checkLabel.textColor = SanttyColors.textPrimary
         checkLabel.alignment = .right
         addSubview(checkLabel)
 

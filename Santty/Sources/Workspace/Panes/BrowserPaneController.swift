@@ -52,9 +52,7 @@ final class BrowserPaneHostView: NSView, NSMenuItemValidation {
     let nameBadge = PaneNameBadgeView()
     let webView: BrowserWebView
     let locationBar = BrowserLocationBarView()
-    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(
-        tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
-    )
+    private let vibrancyView = PaneStyle.makeVibrancyView()
     private let errorView = NSVisualEffectView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -121,7 +119,6 @@ final class BrowserPaneHostView: NSView, NSMenuItemValidation {
         super.init(frame: .zero)
 
         wantsLayer = true
-        layer?.masksToBounds = true
 
         vibrancyView.frame = bounds
         addSubview(vibrancyView)
@@ -141,7 +138,7 @@ final class BrowserPaneHostView: NSView, NSMenuItemValidation {
         errorView.isHidden = true
 
         errorLabel.alignment = .center
-        errorLabel.font = .systemFont(ofSize: 13)
+        errorLabel.font = SanttyTypography.body
         errorLabel.textColor = .secondaryLabelColor
         errorView.addSubview(errorLabel)
         addSubview(errorView)
@@ -297,46 +294,16 @@ final class BrowserPaneHostView: NSView, NSMenuItemValidation {
         updateAppearance()
     }
 
-    func updateAppearance() {
-        nameBadge.isFocused = isFocused
-        vibrancyView.isHidden = !(AppAppearanceSettings.isWindowHidden || isFloating)
-        vibrancyView.blendingMode =
-            isFloating
-            ? AppAppearanceDefaults.floatingPaneVibrancyBlendingMode
-            : AppAppearanceDefaults.vibrancyBlendingMode
-        vibrancyView.material =
-            isFloating
-            ? AppAppearanceDefaults.floatingPaneVibrancyMaterial
-            : AppAppearanceDefaults.vibrancyMaterial
-        applyVibrancyTintAlpha(
-            isFloating
-                ? AppAppearanceDefaults.floatingPaneVibrancyTintAlpha
-                : AppAppearanceDefaults.vibrancyTintAlpha
-        )
-        layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
-        layer?.borderWidth =
-            isFocused ? AppAppearanceSettings.activePaneBorderWidth : 1
-        layer?.borderColor =
-            (isFocused
-                ? AppAppearanceSettings.accentColor
-                : NSColor.separatorColor.withAlphaComponent(0.45)
-            ).cgColor
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(
-            AppAppearanceSettings.isWindowHidden ? 0 : 0.5
-        ).cgColor
-        needsLayout = true
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
     }
 
-    private func applyVibrancyTintAlpha(_ alpha: CGFloat) {
-        guard
-            let tintView = vibrancyView.subviews.first(where: {
-                $0.identifier == AppAppearanceDefaults.vibrancyTintIdentifier
-            })
-        else {
-            return
-        }
-
-        tintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(alpha).cgColor
+    func updateAppearance() {
+        locationBar.updateAppearance()
+        nameBadge.isFocused = isFocused
+        PaneStyle.apply(to: self, vibrancyView: vibrancyView, isFocused: isFocused, isFloating: isFloating)
+        needsLayout = true
     }
 }
 

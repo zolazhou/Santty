@@ -2,7 +2,6 @@ import AppKit
 
 @MainActor
 final class PaneNameBadgeView: NSView {
-    // Match the scroll-mode badge: 8pt inset, 8/4pt padding, 5pt corners.
     private let label = NSTextField(labelWithString: "")
     var name: String? {
         didSet {
@@ -22,8 +21,8 @@ final class PaneNameBadgeView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 5
-        label.font = .systemFont(ofSize: 11, weight: .medium)
+        layer?.cornerRadius = SanttyMetrics.badgeCornerRadius
+        label.font = SanttyTypography.badge
         label.usesSingleLineMode = true
         label.lineBreakMode = .byTruncatingTail
         label.setAccessibilityElement(false)
@@ -38,7 +37,9 @@ final class PaneNameBadgeView: NSView {
     required init?(coder: NSCoder) { nil }
 
     private func updateAppearance() {
-        layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = AppAppearanceSettings.accentColor.cgColor
+        }
         label.textColor = .white.withAlphaComponent(isFocused ? 1 : 0.75)
     }
 
@@ -57,9 +58,10 @@ final class PaneNameBadgeView: NSView {
 
     func layout(in host: NSView) {
         let size = intrinsicContentSize
+        let inset = SanttyMetrics.badgeInset
         frame = NSRect(
-            x: 8, y: host.isFlipped ? 8 : host.bounds.height - size.height - 8,
-            width: min(size.width, max(0, host.bounds.width / 2 - 16)), height: size.height
+            x: inset, y: host.isFlipped ? inset : host.bounds.height - size.height - inset,
+            width: min(size.width, max(0, host.bounds.width / 2 - inset * 2)), height: size.height
         )
     }
 

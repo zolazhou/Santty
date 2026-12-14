@@ -32,7 +32,9 @@ final class NativeScrollModeOverlay: NSView {
         title = state.selection == .line ? "SELECT LINE" : state.selection == .character ? "SELECT" : "SCROLL"
         if awaitingG { title += " · g" }
         if limited { title += " · limit" }
-        badgeRect = CGRect(x: clip.minX + 8, y: clip.minY + 8, width: min(max(0, clip.width - 16), 150), height: 24).intersection(clip)
+        let inset = SanttyMetrics.badgeInset
+        badgeRect = CGRect(x: clip.minX + inset, y: clip.minY + inset,
+                           width: min(max(0, clip.width - inset * 2), 150), height: 24).intersection(clip)
         isHidden = false; needsDisplay = true
     }
 
@@ -58,7 +60,8 @@ final class NativeScrollModeOverlay: NSView {
         }
         if !badgeRect.isEmpty {
             NSColor.black.withAlphaComponent(0.85).setFill()
-            NSBezierPath(roundedRect:badgeRect,xRadius:5,yRadius:5).fill()
+            let radius = SanttyMetrics.badgeCornerRadius
+            NSBezierPath(roundedRect: badgeRect, xRadius: radius, yRadius: radius).fill()
             title.draw(at:CGPoint(x:badgeRect.minX+7,y:badgeRect.minY+5), withAttributes:[
                 .font:NSFont.monospacedSystemFont(ofSize:11,weight:.semibold), .foregroundColor:NSColor.systemYellow])
         }

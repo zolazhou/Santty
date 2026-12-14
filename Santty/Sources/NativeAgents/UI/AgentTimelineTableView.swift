@@ -292,12 +292,12 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         emptyContainer.addSubview(emptyIconView)
 
         emptyTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        emptyTitleLabel.textColor = ListPaneStyle.primaryTextColor
+        emptyTitleLabel.textColor = SanttyColors.textPrimary
         emptyTitleLabel.alignment = .center
         emptyContainer.addSubview(emptyTitleLabel)
 
         emptySubtitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        emptySubtitleLabel.textColor = ListPaneStyle.secondaryTextColor
+        emptySubtitleLabel.textColor = SanttyColors.textSecondary
         emptySubtitleLabel.alignment = .center
         emptyContainer.addSubview(emptySubtitleLabel)
 
@@ -323,7 +323,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         jumpToBottomButton.lineBreakMode = .byTruncatingTail
         jumpToBottomButton.alignment = .center
         jumpToBottomButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        jumpToBottomButton.contentTintColor = ListPaneStyle.primaryTextColor
+        jumpToBottomButton.contentTintColor = SanttyColors.textPrimary
         jumpToBottomButton.target = self
         jumpToBottomButton.action = #selector(jumpToBottomTapped)
 

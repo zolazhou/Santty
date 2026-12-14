@@ -728,9 +728,9 @@ private final class TimelineActionButton: NSButton {
         if isShowingCopied {
             contentTintColor = NSColor.systemGreen.withAlphaComponent(0.92)
         } else if isPointerHovered {
-            contentTintColor = ListPaneStyle.primaryTextColor
+            contentTintColor = SanttyColors.textPrimary
         } else {
-            contentTintColor = ListPaneStyle.secondaryTextColor
+            contentTintColor = SanttyColors.textSecondary
         }
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -788,7 +788,7 @@ final class AgentUserMessageCellView: NSTableCellView {
         addSubview(footerView)
 
         timestampLabel.font = typography.monospacedDigitFont(ofSize: typography.chromeScaled(11), weight: .regular)
-        timestampLabel.textColor = ListPaneStyle.secondaryTextColor
+        timestampLabel.textColor = SanttyColors.textSecondary
         timestampLabel.lineBreakMode = .byClipping
         timestampLabel.isSelectable = false
         footerView.addSubview(timestampLabel)
@@ -1101,7 +1101,7 @@ final class AgentUserMessageCellView: NSTableCellView {
     }
 
     private func updateColors() {
-        timestampLabel.textColor = ListPaneStyle.secondaryTextColor
+        timestampLabel.textColor = SanttyColors.textSecondary
         copyButton.refreshAppearance()
         effectiveAppearance.performAsCurrentDrawingAppearance {
             bubbleView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
@@ -1268,7 +1268,7 @@ final class AgentTurnFooterCellView: NSTableCellView {
         footerView.addSubview(forkButton)
 
         timestampLabel.font = typography.monospacedDigitFont(ofSize: typography.chromeScaled(11), weight: .regular)
-        timestampLabel.textColor = ListPaneStyle.secondaryTextColor
+        timestampLabel.textColor = SanttyColors.textSecondary
         timestampLabel.lineBreakMode = .byClipping
         timestampLabel.isSelectable = false
         footerView.addSubview(timestampLabel)
@@ -1410,7 +1410,7 @@ final class AgentTurnFooterCellView: NSTableCellView {
     }
 
     private func updateColors() {
-        timestampLabel.textColor = ListPaneStyle.secondaryTextColor
+        timestampLabel.textColor = SanttyColors.textSecondary
         copyButton.refreshAppearance()
     }
 
@@ -1663,7 +1663,7 @@ final class AgentMarkdownTableCellView: NSTableCellView {
         copyButton.wantsLayer = true
         copyButton.layer?.cornerRadius = 6
         copyButton.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        copyButton.contentTintColor = ListPaneStyle.primaryTextColor
+        copyButton.contentTintColor = SanttyColors.textPrimary
         copyButton.target = self
         copyButton.action = #selector(copyTable)
         copyButton.isHidden = true
@@ -1889,13 +1889,13 @@ final class AgentCodeBlockCellView: NSTableCellView {
         cardView.addSubview(headerBar)
 
         languageLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-        languageLabel.textColor = ListPaneStyle.secondaryTextColor
+        languageLabel.textColor = SanttyColors.textSecondary
         headerBar.addSubview(languageLabel)
 
         copyButton.isBordered = false
         copyButton.refusesFirstResponder = true
         copyButton.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        copyButton.contentTintColor = ListPaneStyle.secondaryTextColor
+        copyButton.contentTintColor = SanttyColors.textSecondary
         copyButton.target = self
         copyButton.action = #selector(copyCode)
         headerBar.addSubview(copyButton)
@@ -2115,7 +2115,7 @@ final class AgentThinkingCellView: NSTableCellView {
         headerButton.refusesFirstResponder = true
         headerButton.alignment = .left
         headerButton.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
-        headerButton.contentTintColor = ListPaneStyle.secondaryTextColor
+        headerButton.contentTintColor = SanttyColors.textSecondary
         headerButton.target = self
         headerButton.action = #selector(toggleExpanded)
         addSubview(headerButton)
@@ -2139,7 +2139,7 @@ final class AgentThinkingCellView: NSTableCellView {
         let font = typography.bodyFont(ofSize: typography.thinkingFontSize, weight: .regular)
         let titleColor = isStreaming
             ? NSColor.white.withAlphaComponent(0.92)
-            : ListPaneStyle.secondaryTextColor
+            : SanttyColors.textSecondary
         let chevronColor = isStreaming
             ? NSColor.white.withAlphaComponent(0.56)
             : NSColor.white.withAlphaComponent(0.38)
@@ -2197,7 +2197,7 @@ final class AgentThinkingCellView: NSTableCellView {
         style.lineSpacing = max(2, (3 * typography.scale).rounded())
         return NSAttributedString(string: text, attributes: [
             .font: typography.bodyFont(ofSize: typography.thinkingFontSize, weight: .regular),
-            .foregroundColor: ListPaneStyle.secondaryTextColor,
+            .foregroundColor: SanttyColors.textSecondary,
             .paragraphStyle: style,
         ])
     }
@@ -2404,11 +2404,11 @@ final class AgentToolCallCellView: NSTableCellView {
         let output = NSMutableAttributedString()
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: typography.bodyFont(ofSize: typography.toolDetailLabelFontSize, weight: .semibold),
-            .foregroundColor: ListPaneStyle.secondaryTextColor,
+            .foregroundColor: SanttyColors.textSecondary,
         ]
         let monoAttrs: [NSAttributedString.Key: Any] = [
             .font: typography.codeFont(ofSize: typography.toolDetailMonoFontSize, weight: .regular),
-            .foregroundColor: ListPaneStyle.primaryTextColor,
+            .foregroundColor: SanttyColors.textPrimary,
         ]
 
         if !call.locations.isEmpty {
@@ -2439,11 +2439,11 @@ final class AgentToolCallCellView: NSTableCellView {
         let output = NSMutableAttributedString()
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: typography.bodyFont(ofSize: typography.toolDetailLabelFontSize, weight: .semibold),
-            .foregroundColor: ListPaneStyle.secondaryTextColor,
+            .foregroundColor: SanttyColors.textSecondary,
         ]
         let monoAttrs: [NSAttributedString.Key: Any] = [
             .font: typography.codeFont(ofSize: typography.toolDetailMonoFontSize, weight: .regular),
-            .foregroundColor: ListPaneStyle.primaryTextColor,
+            .foregroundColor: SanttyColors.textPrimary,
         ]
 
         if !call.locations.isEmpty {
@@ -2528,7 +2528,7 @@ final class AgentApprovalCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         label.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        label.textColor = ListPaneStyle.tertiaryTextColor
+        label.textColor = SanttyColors.textTertiary
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
     }
@@ -2623,10 +2623,10 @@ final class AgentQuestionFeedbackCellView: NSTableCellView {
 
         headerIconView.unregisterDraggedTypes()
         headerIconView.imageScaling = .scaleProportionallyDown
-        headerIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+        headerIconView.contentTintColor = SanttyColors.textSecondary
         cardView.addSubview(headerIconView)
 
-        headerTitleLabel.textColor = ListPaneStyle.secondaryTextColor
+        headerTitleLabel.textColor = SanttyColors.textSecondary
         headerTitleLabel.lineBreakMode = .byTruncatingTail
         headerTitleLabel.maximumNumberOfLines = 1
         cardView.addSubview(headerTitleLabel)
@@ -2811,7 +2811,7 @@ final class AgentQuestionFeedbackCellView: NSTableCellView {
             string: question + "\n",
             attributes: [
                 .font: typography.bodyFont(ofSize: typography.baseFontSize, weight: .semibold),
-                .foregroundColor: ListPaneStyle.primaryTextColor,
+                .foregroundColor: SanttyColors.textPrimary,
                 .paragraphStyle: qStyle,
             ]
         )
@@ -2819,7 +2819,7 @@ final class AgentQuestionFeedbackCellView: NSTableCellView {
             string: answer,
             attributes: [
                 .font: typography.bodyFont(ofSize: typography.baseFontSize, weight: .regular),
-                .foregroundColor: isSkipped ? ListPaneStyle.tertiaryTextColor : ListPaneStyle.secondaryTextColor,
+                .foregroundColor: isSkipped ? SanttyColors.textTertiary : SanttyColors.textSecondary,
                 .paragraphStyle: aStyle,
             ]
         ))
@@ -2911,7 +2911,7 @@ final class AgentPlanCellView: NSTableCellView {
     private static func attributedPlan(_ entries: [AgentPlanEntry], typography: AgentPaneTypography) -> NSAttributedString {
         let out = NSMutableAttributedString(string: "Plan\n", attributes: [
             .font: typography.bodyFont(ofSize: typography.planFontSize, weight: .semibold),
-            .foregroundColor: ListPaneStyle.secondaryTextColor,
+            .foregroundColor: SanttyColors.textSecondary,
         ])
         let style = NSMutableParagraphStyle()
         style.lineSpacing = max(2, (3 * typography.scale).rounded())
@@ -2919,7 +2919,7 @@ final class AgentPlanCellView: NSTableCellView {
             let bullet: String
             let color: NSColor
             switch entry.status {
-            case .pending: bullet = "○ "; color = ListPaneStyle.secondaryTextColor
+            case .pending: bullet = "○ "; color = SanttyColors.textSecondary
             case .inProgress: bullet = "◐ "; color = NSColor.systemYellow
             case .completed: bullet = "● "; color = NSColor(srgbRed: 0.45, green: 0.85, blue: 0.56, alpha: 1.0)
             }
@@ -2930,7 +2930,7 @@ final class AgentPlanCellView: NSTableCellView {
             ]))
             out.append(NSAttributedString(string: "\(entry.content)\n", attributes: [
                 .font: typography.bodyFont(ofSize: typography.planFontSize, weight: .regular),
-                .foregroundColor: ListPaneStyle.primaryTextColor,
+                .foregroundColor: SanttyColors.textPrimary,
                 .paragraphStyle: style,
             ]))
         }
@@ -2992,7 +2992,7 @@ final class AgentNoticeCellView: NSTableCellView {
         } else if isShimmering {
             label.textColor = NSColor.white.withAlphaComponent(0.92)
         } else {
-            label.textColor = ListPaneStyle.secondaryTextColor
+            label.textColor = SanttyColors.textSecondary
         }
         let textW = ceil(label.attributedStringValue.size().width)
         shimmer.setActive(isShimmering && !isError && !text.isEmpty, textWidth: textW)
@@ -3053,7 +3053,7 @@ final class AgentHandoffCellView: NSTableCellView {
         addSubview(pillView)
 
         label.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        label.textColor = ListPaneStyle.secondaryTextColor
+        label.textColor = SanttyColors.textSecondary
         label.alignment = .center
         label.lineBreakMode = .byTruncatingTail
         pillView.addSubview(label)

@@ -106,7 +106,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         cardView.addSubview(glassTintView)
 
         eyebrowLabel.font = typography.bodyFont(ofSize: typography.approvalBadgeFontSize, weight: .medium)
-        eyebrowLabel.textColor = ListPaneStyle.tertiaryTextColor
+        eyebrowLabel.textColor = SanttyColors.textTertiary
         eyebrowLabel.lineBreakMode = .byTruncatingTail
         eyebrowLabel.maximumNumberOfLines = 1
         eyebrowLabel.isHidden = true
@@ -116,7 +116,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         cardView.addSubview(countdown)
 
         promptLabel.font = typography.bodyFont(ofSize: typography.approvalTitleFontSize + 1, weight: .semibold)
-        promptLabel.textColor = ListPaneStyle.primaryTextColor
+        promptLabel.textColor = SanttyColors.textPrimary
         promptLabel.lineBreakMode = .byWordWrapping
         promptLabel.maximumNumberOfLines = 4
         promptLabel.cell?.truncatesLastVisibleLine = true
@@ -125,7 +125,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
         cardView.addSubview(promptLabel)
 
         hintLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
-        hintLabel.textColor = ListPaneStyle.tertiaryTextColor
+        hintLabel.textColor = SanttyColors.textTertiary
         hintLabel.lineBreakMode = .byTruncatingTail
         hintLabel.maximumNumberOfLines = 1
         hintLabel.isHidden = true
@@ -687,7 +687,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
             field.drawsBackground = false
             field.focusRingType = .none
             field.font = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .regular)
-            field.textColor = ListPaneStyle.primaryTextColor
+            field.textColor = SanttyColors.textPrimary
             field.delegate = self
             field.maximumNumberOfLines = 1
             field.lineBreakMode = .byTruncatingTail
@@ -701,7 +701,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
                 string: placeholder,
                 attributes: [
                     .font: typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .regular),
-                    .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                    .foregroundColor: SanttyColors.textTertiary,
                 ]
             )
             if field.stringValue != draft.customText {
@@ -1265,9 +1265,9 @@ private final class AgentQuestionOptionRowView: NSControl {
 
     func updateAppearance() {
         titleLabel.font = typography.bodyFont(ofSize: typography.approvalOptionFontSize, weight: .medium)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         descriptionLabel.font = typography.bodyFont(ofSize: typography.approvalSubtitleFontSize, weight: .regular)
-        descriptionLabel.textColor = ListPaneStyle.secondaryTextColor
+        descriptionLabel.textColor = SanttyColors.textSecondary
 
         indicatorInnerView.isHidden = isMultiSelect || !isSelectedOption
         checkIconView.isHidden = !isMultiSelect || !isSelectedOption
@@ -1351,7 +1351,7 @@ private final class AgentQuestionProgressView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        counterLabel.textColor = ListPaneStyle.tertiaryTextColor
+        counterLabel.textColor = SanttyColors.textTertiary
         counterLabel.lineBreakMode = .byClipping
         counterLabel.maximumNumberOfLines = 1
         addSubview(counterLabel)
@@ -1450,7 +1450,7 @@ private final class AgentQuestionProgressView: NSView {
     }
 
     func updateAppearance() {
-        counterLabel.textColor = ListPaneStyle.tertiaryTextColor
+        counterLabel.textColor = SanttyColors.textTertiary
         effectiveAppearance.performAsCurrentDrawingAppearance {
             for (idx, dot) in dotViews.enumerated() {
                 if idx == currentIndex {
@@ -1573,7 +1573,7 @@ private final class AgentQuestionSkipButton: NSControl {
 
     func updateAppearance() {
         let font = typography.bodyFont(ofSize: typography.approvalButtonFontSize, weight: .medium)
-        let color = isHovered ? ListPaneStyle.primaryTextColor : ListPaneStyle.secondaryTextColor
+        let color = isHovered ? SanttyColors.textPrimary : SanttyColors.textSecondary
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.alignment = .center
         label.attributedStringValue = NSAttributedString(string: "Skip", attributes: [

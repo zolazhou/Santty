@@ -4,9 +4,7 @@ import AppKit
 /// vibrancy, corner radius, focus border, `PaneNameBadgeView`, and global dark appearance inheritance.
 @MainActor
 final class AgentSessionHostView: NSView, NSMenuItemValidation {
-    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView(
-        tintViewAlpha: AppAppearanceDefaults.vibrancyTintAlpha
-    )
+    private let vibrancyView = PaneStyle.makeVibrancyView()
     let nameBadge = PaneNameBadgeView()
     let headerView = AgentSessionHeaderView()
     let timelineView = AgentTimelineTableView()
@@ -47,7 +45,6 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.masksToBounds = true
         addSubview(vibrancyView)
         addSubview(timelineView)
         addSubview(headerView)
@@ -232,7 +229,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     }
 
     func setNeedsLayoutIfChromeChanged() {
-        let contentBounds = bounds.insetBy(dx: 2, dy: 2)
+        let contentBounds = bounds.insetBy(dx: SanttyMetrics.nativeContentInset, dy: SanttyMetrics.nativeContentInset)
         let next = computedChromeHeights(in: contentBounds)
         if lastChromeHeights != next {
             needsLayout = true
@@ -242,7 +239,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     override func layout() {
         super.layout()
         vibrancyView.frame = bounds
-        let contentBounds = bounds.insetBy(dx: 2, dy: 2)
+        let contentBounds = bounds.insetBy(dx: SanttyMetrics.nativeContentInset, dy: SanttyMetrics.nativeContentInset)
         let chrome = computedChromeHeights(in: contentBounds)
         lastChromeHeights = chrome
 
@@ -270,25 +267,8 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     }
 
     func updateAppearance() {
-        vibrancyView.isHidden = !(AppAppearanceSettings.isWindowHidden || isFloating)
-        vibrancyView.blendingMode = isFloating
-            ? AppAppearanceDefaults.floatingPaneVibrancyBlendingMode
-            : AppAppearanceDefaults.vibrancyBlendingMode
-        vibrancyView.material = isFloating
-            ? AppAppearanceDefaults.floatingPaneVibrancyMaterial
-            : AppAppearanceDefaults.vibrancyMaterial
-        let tintAlpha = isFloating
-            ? AppAppearanceDefaults.floatingPaneVibrancyTintAlpha
-            : AppAppearanceDefaults.vibrancyTintAlpha
-        vibrancyView.subviews
-            .first { $0.identifier == AppAppearanceDefaults.vibrancyTintIdentifier }?
-            .layer?.backgroundColor = NSColor.black.withAlphaComponent(tintAlpha).cgColor
-        layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
-        layer?.borderWidth = isFocused ? AppAppearanceSettings.activePaneBorderWidth : 1
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = (isFocused ? AppAppearanceSettings.accentColor : NSColor.separatorColor).cgColor
-            layer?.backgroundColor = NSColor.black.withAlphaComponent(AppAppearanceSettings.isWindowHidden ? 0 : 0.5).cgColor
-        }
+        nameBadge.isFocused = isFocused
+        PaneStyle.apply(to: self, vibrancyView: vibrancyView, isFocused: isFocused, isFloating: isFloating)
         headerView.updateAppearance(isFloating: isFloating)
         timelineView.updateAppearance(isFloating: isFloating)
         composerView.updateAppearance(isFloating: isFloating)
@@ -694,7 +674,6 @@ final class AgentSessionPaneController: PaneControlling {
         let floatingChanged = container.isFloating != isFloating
         container.isFocused = isFocused
         container.isFloating = isFloating
-        container.nameBadge.isFocused = isFocused
         if !isFocused {
             dismissEmbeddedCommandPalette(restoreFocus: false)
         }

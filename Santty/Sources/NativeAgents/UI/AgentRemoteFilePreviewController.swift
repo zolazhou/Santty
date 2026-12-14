@@ -199,12 +199,12 @@ final class AgentRemoteFilePreviewController: NSObject, NSWindowDelegate {
         iconView.imageScaling = .scaleProportionallyDown
 
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.stringValue = targetLine.map { "\(fileName):\($0)" } ?? fileName
 
         subtitleLabel.font = NSFont.systemFont(ofSize: 11)
-        subtitleLabel.textColor = ListPaneStyle.secondaryTextColor
+        subtitleLabel.textColor = SanttyColors.textSecondary
         subtitleLabel.lineBreakMode = .byTruncatingHead
         subtitleLabel.stringValue = "\(remoteName) · \(requestedPath)"
 
@@ -305,7 +305,7 @@ final class AgentRemoteFilePreviewController: NSObject, NSWindowDelegate {
         let monoFont = NativeAgentFontResolver.codeFont(family: typography.codeFontFamily, size: fontSize, weight: .regular)
         let gutterAttrs: [NSAttributedString.Key: Any] = [
             .font: monoFont,
-            .foregroundColor: ListPaneStyle.tertiaryTextColor,
+            .foregroundColor: SanttyColors.textTertiary,
         ]
         let highlightBg = NSColor.systemBlue.withAlphaComponent(0.18)
 

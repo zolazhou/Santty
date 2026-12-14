@@ -23,7 +23,6 @@ final class RestoredPanePlaceholderController: NSObject, PaneControlling {
             guard let self else { return }
             self.onFocusRequest?(self.id)
         }
-        placeholderView.onAppearanceChange = { [weak self] in self?.updateAppearance() }
         label.stringValue = message
         label.alignment = .center
         button.title = "Start New Local Terminal"
@@ -48,18 +47,11 @@ final class RestoredPanePlaceholderController: NSObject, PaneControlling {
     @objc private func activate() { onFocusRequest?(id); onActivate?() }
     func updatePresentation(isFocused: Bool, isFloating: Bool) {
         button.keyEquivalent = isFocused ? "\r" : ""
-        hostView.layer?.borderWidth = isFocused ? AppAppearanceSettings.activePaneBorderWidth : 1
-        hostView.effectiveAppearance.performAsCurrentDrawingAppearance {
-            hostView.layer?.borderColor = (isFocused ? AppAppearanceSettings.accentColor : .separatorColor).cgColor
-        }
+        placeholderView.isFocused = isFocused
+        placeholderView.isFloating = isFloating
+        updateAppearance()
     }
-    func updateAppearance() {
-        hostView.wantsLayer = true
-        hostView.layer?.cornerRadius = AppAppearanceSettings.paneCornerRadius
-        hostView.effectiveAppearance.performAsCurrentDrawingAppearance {
-            hostView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        }
-    }
+    func updateAppearance() { placeholderView.updateAppearance() }
     func setNameVisible(_ visible: Bool) {}
     func startIfNeeded() {}
     func fitToSize() { hostView.layoutSubtreeIfNeeded() }
@@ -68,10 +60,28 @@ final class RestoredPanePlaceholderController: NSObject, PaneControlling {
 @MainActor
 private final class RestoredPanePlaceholderView: NSView {
     var onFocus: (() -> Void)?
-    var onAppearanceChange: (() -> Void)?
+    private let vibrancyView = PaneStyle.makeVibrancyView()
+    var isFocused = false
+    var isFloating = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        vibrancyView.frame = bounds
+        vibrancyView.autoresizingMask = [.width, .height]
+        addSubview(vibrancyView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func updateAppearance() {
+        PaneStyle.apply(to: self, vibrancyView: vibrancyView, isFocused: isFocused, isFloating: isFloating)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        onAppearanceChange?()
+        updateAppearance()
     }
     override var acceptsFirstResponder: Bool { true }
     override func mouseDown(with event: NSEvent) {

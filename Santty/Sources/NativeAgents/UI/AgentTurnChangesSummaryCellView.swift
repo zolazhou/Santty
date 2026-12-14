@@ -71,7 +71,7 @@ private final class AgentTurnSummaryFileRowView: NSView {
         nameLabel.stringValue = fileName.isEmpty ? file.path : fileName
 
         dirLabel.font = typography.codeFont(ofSize: max(10, fontSize - 1), weight: .regular)
-        dirLabel.textColor = ListPaneStyle.tertiaryTextColor
+        dirLabel.textColor = SanttyColors.textTertiary
         if file.kind == .renamed, let previousPath = file.previousPath, !previousPath.isEmpty {
             let prevName = (previousPath as NSString).lastPathComponent
             dirLabel.stringValue = parentDir.isEmpty ? "← \(prevName)" : "\(parentDir)  ← \(prevName)"
@@ -93,7 +93,7 @@ private final class AgentTurnSummaryFileRowView: NSView {
                 string: "Binary",
                 attributes: [
                     .font: typography.codeFont(ofSize: typography.codeHeaderFontSize, weight: .medium),
-                    .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                    .foregroundColor: SanttyColors.textTertiary,
                 ]
             )
         } else {
@@ -113,7 +113,7 @@ private final class AgentTurnSummaryFileRowView: NSView {
     static func color(for kind: AgentTurnFileChangeKind, scheme: MarkdownColorScheme) -> NSColor {
         switch kind {
         case .added: scheme.diffAddedText
-        case .modified: ListPaneStyle.secondaryTextColor
+        case .modified: SanttyColors.textSecondary
         case .deleted: scheme.diffRemovedText
         case .renamed: scheme.link
         }
@@ -249,7 +249,7 @@ private final class AgentTurnReviewPillButton: NSControl {
         layer?.cornerRadius = 7
 
         titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         titleLabel.maximumNumberOfLines = 1
         addSubview(titleLabel)
 
@@ -257,7 +257,7 @@ private final class AgentTurnReviewPillButton: NSControl {
         iconView.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: "Review changes")?
             .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
         iconView.imageScaling = .scaleProportionallyDown
-        iconView.contentTintColor = ListPaneStyle.secondaryTextColor
+        iconView.contentTintColor = SanttyColors.textSecondary
         addSubview(iconView)
 
         updateAppearance()
@@ -383,7 +383,7 @@ final class AgentTurnChangesSummaryCellView: NSTableCellView {
         headerIconView.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Changed files")?
             .withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium))
         headerIconView.imageScaling = .scaleProportionallyDown
-        headerIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+        headerIconView.contentTintColor = SanttyColors.textSecondary
         headerBar.addSubview(headerIconView)
 
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -403,7 +403,7 @@ final class AgentTurnChangesSummaryCellView: NSTableCellView {
         overflowButton.isBordered = false
         overflowButton.refusesFirstResponder = true
         overflowButton.alignment = .left
-        overflowButton.contentTintColor = ListPaneStyle.secondaryTextColor
+        overflowButton.contentTintColor = SanttyColors.textSecondary
         overflowButton.target = self
         overflowButton.action = #selector(overflowTapped)
         overflowButton.isHidden = true

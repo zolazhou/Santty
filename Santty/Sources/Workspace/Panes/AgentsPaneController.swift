@@ -33,7 +33,6 @@ final class AgentsPaneController: PaneControlling {
     func updatePresentation(isFocused: Bool, isFloating: Bool) {
         container.isFocused = isFocused
         container.isFloating = isFloating
-        container.nameBadge.isFocused = isFocused
         updateAppearance()
     }
     func updateAppearance() { container.updateAppearance() }

@@ -129,7 +129,7 @@ private final class AgentReviewFileListCellView: NSTableCellView {
         nameLabel.stringValue = fileName.isEmpty ? file.path : fileName
 
         pathLabel.font = typography.codeFont(ofSize: max(9.5, typography.codeHeaderFontSize - 1), weight: .regular)
-        pathLabel.textColor = ListPaneStyle.tertiaryTextColor
+        pathLabel.textColor = SanttyColors.textTertiary
         if file.kind == .renamed, let previousPath = file.previousPath, !previousPath.isEmpty {
             let prevName = (previousPath as NSString).lastPathComponent
             pathLabel.stringValue = parentDir.isEmpty ? "← \(prevName)" : "\(parentDir) ← \(prevName)"
@@ -151,7 +151,7 @@ private final class AgentReviewFileListCellView: NSTableCellView {
                 string: "BIN",
                 attributes: [
                     .font: typography.codeFont(ofSize: max(9.5, typography.codeHeaderFontSize - 0.5), weight: .medium),
-                    .foregroundColor: ListPaneStyle.tertiaryTextColor,
+                    .foregroundColor: SanttyColors.textTertiary,
                 ]
             )
         } else {
@@ -172,7 +172,7 @@ private final class AgentReviewFileListCellView: NSTableCellView {
     private static func kindColor(_ kind: AgentTurnFileChangeKind, scheme: MarkdownColorScheme) -> NSColor {
         switch kind {
         case .added: scheme.diffAddedText
-        case .modified: ListPaneStyle.secondaryTextColor
+        case .modified: SanttyColors.textSecondary
         case .deleted: scheme.diffRemovedText
         case .renamed: scheme.link
         }
@@ -341,16 +341,16 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         titleIconView.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "Review Changes")?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         titleIconView.imageScaling = .scaleProportionallyDown
-        titleIconView.contentTintColor = ListPaneStyle.secondaryTextColor
+        titleIconView.contentTintColor = SanttyColors.textSecondary
         topBar.addSubview(titleIconView)
 
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = ListPaneStyle.primaryTextColor
+        titleLabel.textColor = SanttyColors.textPrimary
         titleLabel.maximumNumberOfLines = 1
         topBar.addSubview(titleLabel)
 
         fileCountLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        fileCountLabel.textColor = ListPaneStyle.secondaryTextColor
+        fileCountLabel.textColor = SanttyColors.textSecondary
         fileCountLabel.maximumNumberOfLines = 1
         topBar.addSubview(fileCountLabel)
 
@@ -378,7 +378,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close review")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
         closeButton.imageScaling = .scaleProportionallyDown
-        closeButton.contentTintColor = ListPaneStyle.secondaryTextColor
+        closeButton.contentTintColor = SanttyColors.textSecondary
         closeButton.target = self
         closeButton.action = #selector(closeTapped)
         closeButton.toolTip = "Close (Esc)"
@@ -422,13 +422,13 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         emptyDiffContainer.addSubview(emptyDiffIconView)
 
         emptyDiffTitleLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
-        emptyDiffTitleLabel.textColor = ListPaneStyle.primaryTextColor
+        emptyDiffTitleLabel.textColor = SanttyColors.textPrimary
         emptyDiffTitleLabel.alignment = .center
         emptyDiffTitleLabel.lineBreakMode = .byTruncatingMiddle
         emptyDiffContainer.addSubview(emptyDiffTitleLabel)
 
         emptyDiffDetailLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        emptyDiffDetailLabel.textColor = ListPaneStyle.secondaryTextColor
+        emptyDiffDetailLabel.textColor = SanttyColors.textSecondary
         emptyDiffDetailLabel.alignment = .center
         emptyDiffContainer.addSubview(emptyDiffDetailLabel)
     }
@@ -438,7 +438,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         button.refusesFirstResponder = true
         button.wantsLayer = true
         button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = ListPaneStyle.primaryTextColor
+        button.contentTintColor = SanttyColors.textPrimary
         button.target = self
         button.action = action
     }
