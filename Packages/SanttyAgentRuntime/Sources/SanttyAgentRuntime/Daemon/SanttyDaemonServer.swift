@@ -215,13 +215,24 @@ private actor ClientSession {
     }
 
     private func dispatch(_ request: SanttyDaemonRPCRequest) async throws -> Data {
-        func reply<T: Codable>(_ result: T) throws -> Data {
-            let data = try encoder.encode(SanttyDaemonRPCSuccess(jsonrpc: "2.0", id: request.id, result: result))
+        func reply<T: Codable>(_ result: T, compact: (() -> T?)? = nil) throws -> Data {
+            var data = try encoder.encode(SanttyDaemonRPCSuccess(jsonrpc: "2.0", id: request.id, result: result))
             let limit = SanttyDaemonWireCodec.maxResponseBytes
+            if data.count > limit, let smaller = compact?() {
+                data = try encoder.encode(SanttyDaemonRPCSuccess(jsonrpc: "2.0", id: request.id, result: smaller))
+            }
             guard data.count <= limit else {
                 throw AgentTransportError("santtyd response for '\(request.method)' exceeds the \(limit / 1_048_576) MiB limit.")
             }
             return data
+        }
+        func sessionReply(_ response: AgentSessionEnsureResponse) throws -> Data {
+            try reply(response) {
+                AgentSessionEnsureResponse(
+                    threadID: response.threadID, epoch: response.epoch, latestSeq: response.latestSeq,
+                    snapshot: response.snapshot.compactingPastTools()
+                )
+            }
         }
         let params = request.params
         switch request.method {
@@ -346,14 +357,19 @@ private actor ClientSession {
 
         case SanttyDaemonMethod.sessionEnsure:
             let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionEnsureRequest.self, from: params)
-            let res = try await manager.ensureSession(req)
-            return try reply(res)
+            return try sessionReply(await manager.ensureSession(req))
 
         case SanttyDaemonMethod.sessionSubscribe:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonSubscribeSessionParams.self, from: params)
             let payload = try await subscribeToThread(threadID: p.threadID, epoch: p.epoch, afterSeq: p.afterSeq)
             do {
-                return try reply(payload)
+                return try reply(payload) {
+                    guard let snapshot = payload.snapshot else { return nil }
+                    return AgentSessionSubscribePayload(
+                        threadID: payload.threadID, epoch: payload.epoch, latestSeq: payload.latestSeq,
+                        snapshot: snapshot.compactingPastTools(), replayedEvents: payload.replayedEvents
+                    )
+                }
             } catch {
                 await unsubscribeFromThread(threadID: p.threadID)
                 throw error
@@ -404,8 +420,7 @@ private actor ClientSession {
 
         case SanttyDaemonMethod.sessionSwitchProvider:
             let req = try SanttyDaemonWireCodec.decodeValue(AgentSessionSwitchProviderRequest.self, from: params)
-            let res = try await manager.switchProvider(req)
-            return try reply(res)
+            return try sessionReply(await manager.switchProvider(req))
 
         case SanttyDaemonMethod.sessionStop:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
@@ -514,5 +529,19 @@ private actor ClientSession {
     private func sendNotification(_ notification: SanttyDaemonRPCNotification) async {
         guard let data = try? encoder.encode(notification) else { return }
         try? await connection.sendLine(data)
+    }
+}
+
+private extension AgentThreadCoreState {
+    func compactingPastTools() -> Self {
+        // Only the wire copy uses history-sized tool details. Keep active turns and approvals intact.
+        var copy = self
+        for index in turns.indices where !turns[index].status.isActive {
+            copy.turns[index].items = turns[index].items.map { item in
+                guard case let .toolCall(call) = item else { return item }
+                return .toolCall(PersistedToolCall(from: call).toDomain())
+            }
+        }
+        return copy
     }
 }

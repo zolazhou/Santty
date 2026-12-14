@@ -306,6 +306,53 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         await adapter.finishTurn("next")
     }
 
+    func testReattachRunningTurnWithOversizedHistoricalDiffs() async throws {
+        let path = tempDir.appendingPathComponent("diffs.sock").path
+        let adapter = MockDaemonAdapter()
+        let manager = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: tempDir), adapterFactory: { _ in adapter })
+        let server = SanttyDaemonServer(socketPath: path, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let id = UUID()
+        let request = AgentSessionEnsureRequest(
+            threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .codex)), workingDirectory: tempDir.path
+        )
+        _ = try await manager.ensureSession(request)
+        let observer = try await manager.subscribeSession(threadID: id, epoch: nil, afterSeq: nil)
+        let diff = AgentFileDiff(path: "file", oldText: nil, newText: String(repeating: "x", count: 1024 * 1024))
+        let call = AgentToolCallSnapshot(id: "old", title: "Edit", diffs: Array(repeating: diff, count: 129))
+        await adapter.emit(.toolCallStarted(turnID: "past", call: call))
+        await adapter.finishTurn("past")
+        for await event in observer.events {
+            if case .turnCompleted = event.event { break }
+        }
+        await observer.unsubscribe()
+        try await manager.sendTurn(AgentSessionSendTurnRequest(
+            threadID: id, turnID: "live", displayText: "next", wireText: "next"
+        ))
+
+        let client = SanttyDaemonClient(socketPath: path, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+        let restored = try await client.ensureSession(request)
+        XCTAssertTrue(restored.snapshot.isBusy)
+        XCTAssertEqual(restored.snapshot.turns.map(\.id), ["past", "live"])
+        XCTAssertEqual(restored.snapshot.turns.first?.items, [.toolCall(PersistedToolCall(from: call).toDomain())])
+        let sub = try await client.subscribeSession(threadID: id, epoch: nil, afterSeq: nil)
+        XCTAssertTrue(sub.initial.snapshot?.isBusy == true)
+        await adapter.finishTurn("live")
+        let completion = await sub.events.first {
+            if case .turnCompleted("live", .endTurn, _) = $0.event { return true }
+            return false
+        }
+        XCTAssertNotNil(completion)
+        await sub.unsubscribe()
+        let original = try await manager.ensureSession(request)
+        guard case let .toolCall(full) = original.snapshot.turns.first?.items.first else {
+            return XCTFail("Missing original tool call")
+        }
+        XCTAssertEqual(full.diffs.count, call.diffs.count)
+    }
+
     func testSubscribeKeepsOnlyEarlyNotificationsBeyondReplay() async throws {
         let id = UUID()
         let manager = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: tempDir))

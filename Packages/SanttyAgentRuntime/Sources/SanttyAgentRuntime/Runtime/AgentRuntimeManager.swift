@@ -4,7 +4,7 @@ import Foundation
 /// SQLite instance, idle session reaping, draining support, and global session list broadcasts.
 public actor AgentRuntimeManager {
     public static let protocolVersion = 2
-    public static let binaryVersion = "1.5.0"
+    public static let binaryVersion = "1.5.1"
 
     public let daemonID: String
     public let threadStore: AgentThreadStore

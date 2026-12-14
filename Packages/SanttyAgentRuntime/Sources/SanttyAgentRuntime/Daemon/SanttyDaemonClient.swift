@@ -171,7 +171,8 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     private func establishConnection() async throws -> any SanttyDaemonLineStream {
-        let maxLineBytes = SanttyDaemonWireCodec.maxResponseBytes
+        // Older local daemons can still own running turns and send unabridged snapshots.
+        let maxLineBytes = isRemoteTransport ? SanttyDaemonWireCodec.maxResponseBytes : 256 * 1024 * 1024
         switch transportMode {
         case let .unixSocket(targetSocket, dataDirectoryPath, autoLaunch, daemonExecutableProvider):
             if let fd = try? await Task.detached(operation: { try UnixSocketSupport.connectSocket(to: targetSocket) }).value {
