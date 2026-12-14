@@ -516,6 +516,95 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     }
 
     @MainActor
+    func testComposerPastesImagesAsAttachmentsBeforePathText() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+        let editor = composer.textView
+        editor.string = "draft"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="))
+        board.setString("/tmp/example.png", forType: .string)
+        board.setData(png, forType: .png)
+        XCTAssertTrue(editor.readSelection(from: board))
+        XCTAssertEqual(editor.string, "draft")
+        let image = try XCTUnwrap(composer.attachments.first)
+        XCTAssertTrue(image.isImage)
+        XCTAssertEqual(try Data(contentsOf: image.url), png)
+
+        composer.clearAttachments()
+        board.clearContents()
+        board.writeObjects([image.url as NSURL])
+        board.setString(image.url.path, forType: .string)
+        XCTAssertTrue(editor.readSelection(from: board))
+        XCTAssertEqual(composer.attachments.map(\.url), [image.url])
+        XCTAssertEqual(editor.string, "draft")
+
+        board.clearContents()
+        board.setString("/tmp/example.png", forType: .string)
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        XCTAssertTrue(editor.readSelection(from: board))
+        XCTAssertEqual(editor.string, "draft/tmp/example.png")
+    }
+
+    @MainActor
+    func testComposerConvertsPastedTIFFToPNGAndPreservesJPEG() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+            samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        board.setData(try XCTUnwrap(bitmap.tiffRepresentation), forType: .tiff)
+        XCTAssertTrue(composer.textView.readSelection(from: board))
+        let png = try XCTUnwrap(composer.attachments.first)
+        XCTAssertEqual(png.mimeType, "image/png")
+        XCTAssertNotNil(NSBitmapImageRep(data: try Data(contentsOf: png.url)))
+
+        board.clearContents()
+        let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+        board.setData(jpeg, forType: NSPasteboard.PasteboardType("public.jpeg"))
+        XCTAssertTrue(composer.textView.readSelection(from: board))
+        let image = try XCTUnwrap(composer.attachments.last)
+        XCTAssertEqual(image.mimeType, "image/jpeg")
+        XCTAssertEqual(try Data(contentsOf: image.url), jpeg)
+        XCTAssertEqual(composer.textView.string, "")
+    }
+
+    @MainActor
+    func testComposerScrollsToLastLineOfLongDraft() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 640, height: 100))
+        let window = NSWindow(contentRect: composer.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = composer
+        composer.layoutSubtreeIfNeeded()
+        let editor = composer.textView
+        let draft = String(repeating: "一行较长的输入文本，请保留所有内容。", count: 80) + "最后一行"
+        editor.insertText(draft, replacementRange: editor.selectedRange())
+        window.setContentSize(NSSize(width: 640, height: composer.preferredHeight(forWidth: 640)))
+        composer.layoutSubtreeIfNeeded()
+
+        let manager = try XCTUnwrap(editor.layoutManager)
+        let container = try XCTUnwrap(editor.textContainer)
+        manager.ensureLayout(for: container)
+        let bottom = manager.usedRect(for: container).maxY + editor.textContainerOrigin.y
+        XCTAssertGreaterThan(bottom, editor.visibleRect.height)
+        editor.scrollRangeToVisible(editor.selectedRange())
+        XCTAssertGreaterThanOrEqual(editor.visibleRect.maxY, bottom)
+
+        _ = composer.preferredHeight(forWidth: 640)
+        composer.needsLayout = true
+        composer.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(editor.visibleRect.maxY, bottom)
+
+        editor.scroll(.zero)
+        XCTAssertEqual(editor.visibleRect.minY, 0)
+        editor.insertText("短文本", replacementRange: NSRange(location: 0, length: draft.utf16.count))
+        composer.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.frame.height, editor.visibleRect.height)
+    }
+
+    @MainActor
     func testComposerRemovesAddButtonHighlightsOnFileDragAndDisplaysDroppedFilesAtTop() throws {
         let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
         composer.layoutSubtreeIfNeeded()

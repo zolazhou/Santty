@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 
 enum AgentComposerFileDrop {
     static let draggedTypes: [NSPasteboard.PasteboardType] = [.fileURL]
@@ -109,6 +110,57 @@ final class AgentComposerTextView: NSTextView {
     override func unmarkText() {
         super.unmarkText()
         markdown.scheduleUpdate()
+    }
+
+    private static let jpeg = NSPasteboard.PasteboardType(UTType.jpeg.identifier)
+    private static let pastedImages: AgentImageAttachmentStore = {
+        // Remote sends can still be uploading after the composer clears its attachments.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("santty-paste-\(UUID().uuidString)", isDirectory: true)
+        _ = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return AgentImageAttachmentStore(directory: directory)
+    }()
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        [.png, Self.jpeg, .tiff, .fileURL] + super.readablePasteboardTypes
+    }
+
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard isEditable, let onFileDrop else {
+            return super.readSelection(from: pasteboard, type: type)
+        }
+        if type == .fileURL {
+            let urls = AgentComposerFileDrop.extractFileURLs(from: pasteboard)
+            if !urls.isEmpty, urls.allSatisfy({ AgentMimeTypeResolver.detect(pathExtension: $0.pathExtension).isImage }) {
+                return onFileDrop(urls)
+            }
+            if pasteboard.types?.contains(.string) == true {
+                return super.readSelection(from: pasteboard, type: .string)
+            }
+        }
+        guard type == .png || type == Self.jpeg || type == .tiff else {
+            return super.readSelection(from: pasteboard, type: type)
+        }
+        guard let data = pasteboard.data(forType: type),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == type.rawValue,
+              CGImageSourceGetCount(source) > 0 else { return false }
+
+        let url: URL?
+        if type == .tiff {
+            guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+            else { return false }
+            url = Self.pastedImages.archiveImageData(png, filename: "paste.png")
+        } else {
+            url = Self.pastedImages.archiveImageData(data, filename: type == .png ? "paste.png" : "paste.jpg")
+        }
+        guard let url else { return false }
+        return onFileDrop([url])
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -2069,7 +2121,7 @@ final class AgentComposerView: NSView {
     private func measuredInnerCardHeight(forWidth width: CGFloat) -> CGFloat {
         let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
         let textWidth = max(80, col.width - Self.innerInset * 2 - 12)
-        let textH = measuredTextHeight(forWidth: textWidth)
+        let textH = max(38, measuredTextHeight(forWidth: textWidth))
         let minTextH = max(34, ceil(typography.composerInputFontSize + 24.5))
         let maxTextH = ceil(148 * max(1, typography.scale))
         let clampedTextH = min(maxTextH, max(minTextH, textH))
@@ -2256,9 +2308,9 @@ final class AgentComposerView: NSView {
         let scrollH = max(28, innerH - footerH - textTopY)
         let scrollFrame = NSRect(x: 6, y: textTopY, width: max(60, innerW - 12), height: scrollH)
         scrollView.frame = scrollFrame
-        if abs(textView.frame.width - scrollFrame.width) > 0.5 {
-            textView.frame = NSRect(x: 0, y: 0, width: scrollFrame.width, height: max(scrollFrame.height, textView.frame.height))
-        }
+        let viewport = scrollView.contentSize
+        let documentHeight = max(viewport.height, measuredTextHeight(forWidth: viewport.width))
+        textView.setFrameSize(NSSize(width: viewport.width, height: documentHeight))
 
         // Footer bar inside inner card
         let footerY = innerH - footerH
@@ -2355,12 +2407,18 @@ final class AgentComposerView: NSView {
         guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
             return 38
         }
+        // Match the inset width TextKit uses when wrapping the visible draft.
         let saved = container.containerSize
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        let textWidth = width - 2 * textView.textContainerInset.width
+        if saved.width != textWidth {
+            container.containerSize = NSSize(width: textWidth, height: saved.height)
+        }
         layoutManager.ensureLayout(for: container)
         let used = layoutManager.usedRect(for: container).height + textView.textContainerInset.height * 2
-        container.containerSize = saved
-        return max(38, ceil(used))
+        if saved.width != textWidth {
+            container.containerSize = saved
+        }
+        return ceil(used)
     }
 
     private func handleTextHeightChange() {
