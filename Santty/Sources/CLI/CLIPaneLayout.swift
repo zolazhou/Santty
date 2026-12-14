@@ -4,6 +4,20 @@ import AppKit
 /// not host-view frames (which are absent or stale in inactive tabs).
 @MainActor
 enum CLIPaneLayout {
+    static func normalizedRects(in node: LayoutNode) -> [PaneID: [CGFloat]] {
+        let layout = TilingLayout.compute(
+            node: node, rect: NSRect(x: 0, y: 0, width: 1, height: 1),
+            dividerThickness: 0, minimumPaneSize: .zero
+        )
+        var rects: [PaneID: [CGFloat]] = [:]
+        for placement in layout.panePlacements where !placement.frame.isEmpty {
+            let frame = placement.frame
+            // AppKit measures from the bottom. CLI coordinates start at the top left.
+            rects[placement.paneID] = [frame.minX, max(0, 1 - frame.maxY), frame.width, frame.height]
+        }
+        return rects
+    }
+
     static func apply(_ request: CLIRequest, to node: LayoutNode, size: NSSize) throws -> LayoutNode {
         guard let id = request.paneID, node.path(to: id) != nil else { throw CLIError("Pane is not tiled.", code: "unsupported_layout") }
         if request.command == "pane.equalize" { return node.equalizingSplitFractions() }

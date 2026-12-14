@@ -25,6 +25,8 @@ struct CLIInvocation {
 
     App commands accept --socket PATH and --json. Pane commands require opt-in
     control/input permissions in Settings → General. No implicit focus or Enter.
+    list --json includes tiled pane rects [x, y, width, height] normalized to
+    each tab, with (0, 0) at the top left.
     --url requires --type browser and a full HTTP or HTTPS URL.
     Pane commands accept --request-id TOKEN to recover a result within 10 minutes
     of the same app launch. Never blindly repeat a timed-out mutation with a new ID.

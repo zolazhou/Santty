@@ -44,7 +44,10 @@ use the exact same `send-text` + `send-key Enter` sequence.
 4. Choose **Reviewer** once and reuse `reviewer_pane_id` for every round.
    - **Existing pane** — Resolve the user's UUID, pane name or unambiguous
      reference in `santty list --json`. Verify it is an `agentSession` or
-     `terminal` distinct from Editor.
+     `terminal` distinct from Editor. For requests like `让右边的 Agent 审查`,
+     use Editor as the anchor and compare pane `rect` values in its tab as
+     described in [Connect and locate](SKILL.md#connect-and-locate). Ask if
+     the location does not identify one eligible reviewer.
    - **Agent CLI name only** — For requests like `santty-review using codex`
      or `santty-review 用 claude`, start a new reviewer as described below.
      Skip pane selection even if a matching agent is already running.

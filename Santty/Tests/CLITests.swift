@@ -40,9 +40,11 @@ final class CLITests: XCTestCase {
         workspace.debugPerformCommand(withID: "pane.move.right")
         workspace.debugToggleFloatingPane()
         XCTAssertEqual(try pane().name, "API 中文")
+        XCTAssertNil(try pane().rect)
         workspace.debugToggleFloatingPane()
         workspace.debugDetachFocusedPane()
         XCTAssertEqual(try pane().name, "API 中文")
+        XCTAssertNil(try pane().rect)
         workspace.debugToggleDetachedPane(at: 0)
         workspace.debugAttachFocusedDetachedPane()
         workspace.debugFocusPane(withID: paneID)
@@ -62,7 +64,10 @@ final class CLITests: XCTestCase {
         XCTAssertTrue(json["name"] is NSNull)
         var legacy = json
         legacy.removeValue(forKey: "name")
-        XCTAssertNil(try JSONDecoder().decode(CLIPane.self, from: JSONSerialization.data(withJSONObject: legacy)).name)
+        legacy.removeValue(forKey: "rect")
+        let decoded = try JSONDecoder().decode(CLIPane.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(decoded.name)
+        XCTAssertNil(decoded.rect)
     }
 
     func testSearchThenReadUsesTheSameLineNumbers() throws {
@@ -422,6 +427,7 @@ final class CLITests: XCTestCase {
         XCTAssertEqual(response.tabs?.first?.id, workspace.debugSelectedTabID)
         XCTAssertEqual(response.tabs?.first?.panes.first?.id, workspace.debugFocusedPaneID)
         XCTAssertEqual(response.tabs?.first?.panes.first?.name, "API 中文")
+        XCTAssertEqual(response.tabs?.first?.panes.first?.rect, [0, 0, 1, 1])
         let appRead = try await run(["thread", "read", UUID().uuidString, "--app", "--json"])
         XCTAssertEqual(appRead.0, 1)
         XCTAssertEqual(try JSONDecoder().decode(CLIResponse.self, from: appRead.1).errorCode, "thread_not_found")

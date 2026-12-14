@@ -164,10 +164,11 @@ struct CLIPane: Codable, Sendable {
     let isFocused: Bool
     let isLive: Bool
     let isDetached: Bool
+    var rect: [CGFloat]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, title, name, kind, cwd, threadID, foregroundProcessGroupID, processes
-        case isFocused, isLive, isDetached
+        case isFocused, isLive, isDetached, rect
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -184,6 +185,7 @@ struct CLIPane: Codable, Sendable {
         try container.encode(isFocused, forKey: .isFocused)
         try container.encode(isLive, forKey: .isLive)
         try container.encode(isDetached, forKey: .isDetached)
+        try container.encodeIfPresent(rect, forKey: .rect)
     }
 }
 

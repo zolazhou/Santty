@@ -30,6 +30,24 @@ The default is 200 lines, the maximum is 10,000, and text is capped at 256 KiB.
 JSON reports `truncated`; plain output reports truncation on stderr. Errors exit
 with status 1. Reads are snapshots; there is no streaming/follow mode.
 
+### Locate adjacent panes
+
+`santty list --json` includes an optional `rect` on each tiled pane. Its four
+numbers are `[x, y, width, height]` in the tab's unit square. The origin is the
+top left, x increases rightward and y increases downward. Dividers take no
+space. For example, a left column with two panes stacked on its right gives
+`[0, 0, 0.5, 1]`, `[0.5, 0, 0.5, 0.5]` and `[0.5, 0.5, 0.5, 0.5]`.
+
+Compare panes within one tab only. Each background tab and the sidebar use
+their own model layout. The selected main tab reflects temporary focus zoom
+and folds. Floating, detached and zero-area panes omit `rect`. Older versions
+also omit it. To find a right neighbor, match its left edge to the source's
+right edge within floating-point tolerance and require positive vertical
+overlap. Multiple panes can share an edge. Array order carries no spatial
+meaning. Listing requires only CLI read access and preserves focus.
+
+### Search and read context
+
 To locate relevant logs efficiently, search first, then read the surrounding
 line range. `search` matches literal text (case-sensitive unless `--ignore-case`)
 across the retained buffer, returning each matching line once in buffer order.

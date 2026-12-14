@@ -100,6 +100,7 @@ final class CLIPaneTests: XCTestCase {
             XCTAssertEqual(denied.errorCode, "permission_denied")
             let list = await router.handle(CLIRequest(command: "list"), workspace: workspace)
             XCTAssertNil(list.error)
+            XCTAssertEqual(list.tabs?.first?.panes.first?.rect, [0, 0, 1, 1])
         }
         await withPermissions(control: true, input: false) { router in
             let workspace = WorkspaceViewController(); workspace.debugLoadForTesting()
@@ -235,6 +236,7 @@ final class CLIPaneTests: XCTestCase {
             XCTAssertNil(renamed.error)
             let list = try workspace.handleCLIRequest(.init(command: "list"))
             XCTAssertEqual(list.tabs?.flatMap(\.panes).first { $0.id == second.paneID }?.name, "API 中文")
+            XCTAssertEqual(list.tabs?.flatMap(\.panes).first { $0.id == second.paneID }?.rect, [0, 0, 0.5, 1])
             rename.requestID = CLIRequestToken(instance: router.instanceID).rawValue; rename.name = ""
             _ = await router.handle(rename, workspace: workspace)
             XCTAssertNil(try workspace.handleCLIRequest(.init(command: "list")).tabs?.flatMap(\.panes).first { $0.id == second.paneID }?.name)
@@ -294,8 +296,8 @@ final class CLIPaneTests: XCTestCase {
             XCTAssertEqual(workspace.debugFocusedPaneID, remotePane)
             XCTAssertFalse(workspace.debugSidebarFocused)
             let list = try workspace.handleCLIRequest(.init(command: "list"))
-            XCTAssertTrue(list.tabs?.contains { $0.workspaceID == local && $0.panes.contains { $0.id == localPane } } == true)
-            XCTAssertTrue(list.tabs?.contains { $0.region == "sidebar" && $0.panes.contains { $0.id == sidebarSplit.paneID } } == true)
+            XCTAssertEqual(list.tabs?.first { $0.workspaceID == local }?.panes.first { $0.id == localPane }?.rect, [0, 0, 1, 1])
+            XCTAssertEqual(list.tabs?.first { $0.region == "sidebar" }?.panes.first { $0.id == sidebarSplit.paneID }?.rect, [0, 0.5, 1, 0.5])
             workspace.toggleSidebar(nil)
             let focusedSidebar = await router.handle(request("focus", router: router, pane: sidebarSplit.paneID), workspace: workspace)
             XCTAssertNil(focusedSidebar.error)
@@ -344,6 +346,36 @@ final class CLIPaneTests: XCTestCase {
             workspace.finishCLIReply(requestID: last.requestID)
             XCTAssertTrue(workspace.debugDidRequestWindowClose)
         }
+    }
+
+    func testListReportsNestedRectsFromTopLeftAndExcludesFoldedPanes() throws {
+        let workspace = WorkspaceViewController()
+        workspace.debugLoadForTesting()
+        let left = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.debugSplitFocusedPane(along: .horizontal)
+        let top = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.debugSplitFocusedPane(along: .vertical)
+        let bottom = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.debugUpdateSplitFractions(at: [.child(1)], to: [0.375, 0.625])
+
+        func listedPanes() throws -> [CLIPane] {
+            let response = try workspace.handleCLIRequest(.init(command: "list"))
+            return try XCTUnwrap(response.tabs?.first(where: \.isSelected)?.panes)
+        }
+
+        let panes = try listedPanes()
+        XCTAssertEqual(panes.first { $0.id == left }?.rect, [0, 0, 0.5, 1])
+        XCTAssertEqual(panes.first { $0.id == top }?.rect, [0.5, 0, 0.5, 0.375])
+        XCTAssertEqual(panes.first { $0.id == bottom }?.rect, [0.5, 0.375, 0.5, 0.625])
+
+        workspace.debugSetPaneAutoResizeConfiguration(.init(
+            isEnabled: true, ratios: .init(horizontal: 0, vertical: 0), trigger: .unfocused), for: left)
+        workspace.debugFocusPane(withID: left)
+        workspace.debugFocusPane(withID: bottom)
+        let folded = try listedPanes()
+        XCTAssertNil(try XCTUnwrap(folded.first { $0.id == left }).rect)
+        XCTAssertEqual(folded.first { $0.id == top }?.rect, [0, 0, 1, 0.375])
+        XCTAssertEqual(workspace.debugFocusedPaneID, bottom)
     }
 
     func testLayoutDirectionsResizeClampingAndUnsupportedOverlays() async throws {

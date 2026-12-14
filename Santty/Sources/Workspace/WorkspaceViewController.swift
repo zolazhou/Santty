@@ -5695,8 +5695,12 @@ extension WorkspaceViewController {
 extension WorkspaceViewController {
     private func cliTabSnapshots() -> [CLITab] {
         func snapshot(_ tab: WorkspaceTabState, owner: LocalWorkspaceState?) -> CLITab {
-            CLITab(id: tab.id, title: tab.displayTitle,
-                isSelected: owner?.id == localWorkspaceID && tab.id == selectedTabID,
+            let isSelected = owner?.id == localWorkspaceID && tab.id == selectedTabID
+            // Only the selected tab's tiling view reflects transient zoom and folds.
+            let rendered = isSelected ? tilingView?.layoutNode : nil
+            let rects = (rendered ?? tab.layoutNode).map(CLIPaneLayout.normalizedRects(in:)) ?? [:]
+            return CLITab(id: tab.id, title: tab.displayTitle,
+                isSelected: isSelected,
                 panes: tab.paneControllers.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { pane in
                     let terminal = pane as? TerminalPaneController
                     let agentSession = pane as? AgentSessionPaneController
@@ -5706,7 +5710,8 @@ extension WorkspaceViewController {
                         threadID: agentSession?.state.threadID,
                         foregroundProcessGroupID: terminal?.herdrSession?.remote == nil ? terminal?.foregroundProcessID : nil,
                         isFocused: tab.focusedPaneID == pane.id, isLive: pane.isLive,
-                        isDetached: tab.isPaneDetached(pane.id))
+                        isDetached: tab.isPaneDetached(pane.id),
+                        rect: tab.activeFloatingPaneState?.paneID == pane.id ? nil : rects[pane.id])
                 }, workspaceID: owner?.id, workspaceName: owner?.name,
                 region: owner == nil ? "sidebar" : "main")
         }

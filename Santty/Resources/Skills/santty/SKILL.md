@@ -31,6 +31,13 @@ capabilities: use them only when the user's task authorizes the specific action.
   list --json` even if reopened in a new pane). Avoid mistaking your own agent
   transcript for the server's logs. Read only relevant panes, including inactive
   tabs; do not dump every pane. Refresh discovery if a target disappears.
+- For relative directions, compare `rect` values only within the anchor's tab.
+  Each is `[x, y, width, height]` normalized to that tab from the top left,
+  with y increasing downward. Immediate neighbors share an edge (allow small
+  rounding errors) and overlap along it beyond a single corner. For example,
+  a right neighbor starts at the anchor's x + width and overlaps vertically.
+  If coordinates are missing or several targets fit, ask for a name or UUID.
+  Never infer position from list order or change focus to probe the layout.
 
 ## Search, then read context
 
