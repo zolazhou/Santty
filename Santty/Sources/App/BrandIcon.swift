@@ -6,6 +6,7 @@ enum BrandIcon: String, CaseIterable, Sendable {
     case claudeCode = "BrandClaudeCode"
     case pi = "BrandPi"
     case opencode = "BrandOpenCode"
+    case freehand = "BrandFreehand"
     case copilot = "BrandGitHubCopilot"
     case antigravity = "BrandAntigravity"
 

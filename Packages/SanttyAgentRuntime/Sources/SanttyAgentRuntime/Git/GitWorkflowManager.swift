@@ -765,7 +765,7 @@ public actor GitWorkflowManager {
         case "opencode": "OpenCode"
         case "copilot": "GitHub Copilot"
         case "gemini": "Gemini CLI"
-        default: providerID.rawValue
+        default: NativeAgentProviderDescriptor.builtIn(for: providerID)?.displayName ?? providerID.rawValue
         }
     }
 

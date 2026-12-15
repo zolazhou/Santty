@@ -306,10 +306,8 @@ public actor AgentRuntimeManager {
         )
         let fm = FileManager.default
         var results: [AgentProviderAvailability] = []
-        var seenIDs = Set<NativeAgentProviderID>()
 
         for descriptor in NativeAgentProviderDescriptor.builtInDefaults {
-            seenIDs.insert(descriptor.id)
             let resolvedURL = try? LoginShellEnvironment.resolveExecutable(
                 named: descriptor.executableName,
                 environment: enrichedEnv,
@@ -349,18 +347,25 @@ public actor AgentRuntimeManager {
                       !manifest.id.isEmpty
                 else { continue }
                 let pid = NativeAgentProviderID(rawValue: manifest.id)
-                guard !seenIDs.contains(pid) else { continue }
+                let index = results.firstIndex { $0.providerID == pid }
+                let builtIn = index.map { results[$0] }
                 let executableExists = fm.isExecutableFile(atPath: manifest.executablePath)
-                managedEntries.append(AgentProviderAvailability(
+                let entry = AgentProviderAvailability(
                     providerID: pid,
-                    displayName: manifest.name,
+                    displayName: builtIn?.displayName ?? manifest.name,
                     protocolKind: .acp,
                     executableName: manifest.executablePath,
-                    defaultArguments: manifest.arguments ?? [],
+                    defaultArguments: manifest.arguments ?? builtIn?.defaultArguments ?? [],
                     installed: executableExists,
                     resolvedExecutablePath: executableExists ? manifest.executablePath : nil,
                     isManagedAdapter: true
-                ))
+                )
+                if let index {
+                    guard results[index].protocolKind == .acp, executableExists else { continue }
+                    results[index] = entry
+                } else {
+                    managedEntries.append(entry)
+                }
             }
             managedEntries.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
             results.append(contentsOf: managedEntries)

@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-01",
+  "date": "2026-12-15",
   "assets": [
     {
       "id": "herdr",
@@ -35,6 +35,13 @@
       "note": "官方 Brand 资源 · 深色主题版本",
       "url": "https://raw.githubusercontent.com/anomalyco/opencode/01276f906198db08d2ec7563c17ef202d3909705/packages/console/app/src/asset/brand/opencode-logo-dark.svg",
       "source": "https://opencode.ai/brand"
+    },
+    {
+      "id": "freehand",
+      "name": "Freehand",
+      "note": "Microsoft FreeHand 官方 Web 图标",
+      "url": "https://raw.githubusercontent.com/microsoft/FreeHand/a5e3ebefb17393649549ff855551e4fd74bccadc/src/freehand/web/favicon.svg",
+      "source": "https://github.com/microsoft/FreeHand/blob/a5e3ebefb17393649549ff855551e4fd74bccadc/src/freehand/web/favicon.svg"
     },
     {
       "id": "github-copilot",

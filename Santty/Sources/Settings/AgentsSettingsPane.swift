@@ -20,6 +20,7 @@ struct AgentsSettingsPane: View {
     @State private var customExecutable = ""
     @State private var customArgs = ""
     @State private var overrideDrafts: [String: String] = [:]
+    @State private var installed: [NativeAgentProviderID: Bool] = [:]
     @State private var daemonInfo = SanttyAgentServiceRegistry.shared.lastDaemonInfo
     @State private var daemonError: String?
     @State private var isCheckingDaemon = false
@@ -399,6 +400,7 @@ struct AgentsSettingsPane: View {
     @ViewBuilder
     private func builtInRow(_ descriptor: NativeAgentProviderDescriptor) -> some View {
         let key = descriptor.id.rawValue
+        let override = store.launchSpec(for: descriptor.id)?.executableOverridePath
         let binding = Binding<String>(
             get: { overrideDrafts[key] ?? store.executableOverride(for: descriptor.id) ?? "" },
             set: { newValue in
@@ -412,6 +414,11 @@ struct AgentsSettingsPane: View {
                 Text(descriptor.displayName)
                     .fontWeight(.medium)
                 Spacer()
+                if let found = installed[descriptor.id] {
+                    Text(found ? "Installed" : "Not found")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Text(protocolBadge(for: descriptor.protocolKind))
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -433,8 +440,21 @@ struct AgentsSettingsPane: View {
                     Button("Reset") { binding.wrappedValue = "" }
                 }
             }
+            if descriptor.id == .claudeCode, installed[descriptor.id] == false, binding.wrappedValue.isEmpty {
+                Button("Find Claude Agent in ACP Adapters…") {
+                    registryQuery = key
+                    detail = .adapters
+                    Task { await store.refreshRegistry() }
+                }
+            }
         }
         .padding(.vertical, 2)
+        .task(id: override) {
+            let found = await Task.detached(priority: .utility) {
+                (try? LoginShellEnvironment.resolveExecutable(named: descriptor.executableName, overridePath: override)) != nil
+            }.value
+            if !Task.isCancelled { installed[descriptor.id] = found }
+        }
     }
 
     @ViewBuilder

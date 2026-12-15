@@ -10,7 +10,9 @@ public struct NativeAgentProviderID: RawRepresentable, Codable, Sendable, Hashab
     public static let antigravity = Self(rawValue: "antigravity")
     public static let codex = Self(rawValue: "codex")
     public static let pi = Self(rawValue: "pi")
+    public static let claudeCode = Self(rawValue: "claude-acp")
     public static let opencode = Self(rawValue: "opencode")
+    public static let freehand = Self(rawValue: "freehand")
     public static let copilot = Self(rawValue: "copilot")
     public static let gemini = Self(rawValue: "gemini")
 }
@@ -470,10 +472,40 @@ public struct NativeAgentProviderDescriptor: Codable, Sendable, Equatable {
         protocolKind: .piRPC
     )
 
+    public static let claudeCode = NativeAgentProviderDescriptor(
+        id: .claudeCode,
+        displayName: "Claude Code",
+        brandIconID: "claudecode",
+        executableName: "claude-agent-acp",
+        defaultArguments: [],
+        protocolKind: .acp
+    )
+
+    public static let opencode = NativeAgentProviderDescriptor(
+        id: .opencode,
+        displayName: "OpenCode",
+        brandIconID: "opencode",
+        executableName: "opencode",
+        defaultArguments: ["acp", "--pure"],
+        protocolKind: .acp
+    )
+
+    public static let freehand = NativeAgentProviderDescriptor(
+        id: .freehand,
+        displayName: "Freehand",
+        brandIconID: "freehand",
+        executableName: "freehand",
+        defaultArguments: ["acp"],
+        protocolKind: .acp
+    )
+
     public static let builtInDefaults: [NativeAgentProviderDescriptor] = [
         .antigravity,
         .codex,
         .pi,
+        .claudeCode,
+        .opencode,
+        .freehand,
     ]
 
     public static func builtIn(for id: NativeAgentProviderID) -> NativeAgentProviderDescriptor? {

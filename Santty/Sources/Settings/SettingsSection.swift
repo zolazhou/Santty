@@ -66,7 +66,7 @@ enum SettingsDetail: String, CaseIterable {
     var keywords: String {
         switch self {
         case .shell: "CLI PATH zsh install"
-        case .builtIn: "Codex Pi Antigravity executable"
+        case .builtIn: NativeAgentProviderDescriptor.builtInDefaults.map(\.displayName).joined(separator: " ") + " executable"
         case .adapters: "registry install"
         case .commands: "ACP executable arguments"
         case .skill: "Codex Claude Code install permissions"

@@ -1,5 +1,24 @@
 # Agents
 
+## Agent Chat
+
+Open **New Agent Pane** and press **⌘/** to choose an agent. Santty includes
+Antigravity, Codex, pi, Claude Code, OpenCode and Freehand in the picker.
+**Settings → Agents → Built-in Agents** shows which executables Santty can
+find on this Mac and lets you override their paths.
+
+| Agent | Default command | Setup |
+| --- | --- | --- |
+| Claude Code | `claude-agent-acp` | Install **Claude Agent** from **ACP Adapters** or provide the [ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) executable. The interactive `claude` command alone cannot serve this connection. |
+| OpenCode | `opencode acp --pure` | Run `opencode auth login` if needed. The built-in command skips external plugins. To use them, add `opencode` with the argument `acp` in **Custom Commands**. |
+| Freehand | `freehand acp` | Run `freehand login` in a terminal before starting a chat. |
+
+An installed ACP adapter with the same ID supplies its own command and arguments
+unless you set an explicit executable path. Remote workspaces use programs
+installed on the remote host.
+
+## Herdr agent tracking
+
 **Show Agents** (⌘⇧M by default) is available from the Pane menu, command palette and the
 toolbar’s Agents button (with an unread badge when reports exist). It follows
 program status from herdr-core across local and remote machines, including while
@@ -25,7 +44,7 @@ unread state are local to this app, kept in memory with a 256-message limit.
 Use **Pane → New Agents Pane** for an Agents list beside your terminals, or
 **Pane → Sidebar → Add Agents** for a persistent sidebar list. Both show Agents
 with per-agent message popovers, share live updates and navigation, and restore
-with the saved layout. Codex, Claude Code, pi, OpenCode, GitHub Copilot and
+with the saved layout. Codex, Claude Code, pi, OpenCode, Freehand, GitHub Copilot and
 Antigravity use local brand icons; status dots remain separate from agent identity. Unknown
 agent types retain their reported names and a generic icon. Herdr workspaces
 also use their brand icon in the Workspaces list, picker and command palette.

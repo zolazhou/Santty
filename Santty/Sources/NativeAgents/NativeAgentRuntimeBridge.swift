@@ -10,6 +10,7 @@ extension NativeAgentProviderDescriptor {
         case "pi": return .pi
         case "claudecode", "claude": return .claudeCode
         case "opencode": return .opencode
+        case "freehand": return .freehand
         case "copilot": return .copilot
         default: return nil
         }
@@ -29,6 +30,7 @@ extension NativeAgentProviderDescriptor {
         case .pi: "pi"
         case .claudeCode: "claudecode"
         case .opencode: "opencode"
+        case .freehand: "freehand"
         case .copilot: "copilot"
         case .herdr: "herdr"
         case nil: nil
@@ -60,68 +62,68 @@ extension NativeAgentSettingsStore {
             }
         }
         let overridePath = isRemote ? nil : executableOverride(for: providerID)
-        switch providerID {
-        case .antigravity, .codex, .pi:
-            return AgentProviderLaunchSpec.builtIn(
-                for: providerID,
-                executableOverridePath: overridePath,
-                extraEnvironment: extraEnv
-            )
-        default:
-            if let managed = installedManagedAdapters.first(where: { NativeAgentProviderID(rawValue: $0.id) == providerID }) {
-                if isRemote {
-                    let remoteBinaryName = (managed.executablePath as NSString).lastPathComponent
-                    return AgentProviderLaunchSpec(
-                        providerID: providerID,
-                        displayName: managed.name,
-                        protocolKind: .acp,
-                        executableName: remoteBinaryName.isEmpty ? providerID.rawValue : remoteBinaryName,
-                        defaultArguments: managed.arguments,
-                        executableOverridePath: nil,
-                        extraEnvironment: [:]
-                    )
-                }
-                var mergedEnv = managed.environment
-                for (k, v) in extraEnv where k != "SANTTY_CONTROL_SOCKET" || mergedEnv[k]?.isEmpty != false {
-                    mergedEnv[k] = v
-                }
+        let managed = installedManagedAdapters.first { NativeAgentProviderID(rawValue: $0.id) == providerID }
+        let builtIn = AgentProviderLaunchSpec.builtIn(
+            for: providerID,
+            executableOverridePath: overridePath,
+            extraEnvironment: extraEnv
+        )
+        if let builtIn, isRemote || overridePath != nil || managed == nil || builtIn.protocolKind != .acp {
+            return builtIn
+        }
+        if let managed {
+            if isRemote {
+                let remoteBinaryName = (managed.executablePath as NSString).lastPathComponent
                 return AgentProviderLaunchSpec(
                     providerID: providerID,
-                    displayName: managed.name,
+                    displayName: builtIn?.displayName ?? managed.name,
                     protocolKind: .acp,
-                    executableName: managed.executablePath,
+                    executableName: remoteBinaryName.isEmpty ? providerID.rawValue : remoteBinaryName,
                     defaultArguments: managed.arguments,
-                    executableOverridePath: managed.executablePath,
-                    extraEnvironment: mergedEnv
+                    executableOverridePath: nil,
+                    extraEnvironment: [:]
                 )
             }
-            if let custom = customAgents.first(where: { NativeAgentProviderID(rawValue: $0.id) == providerID }) {
-                if isRemote {
-                    let remoteBinaryName = custom.executablePath.hasPrefix("/")
-                        ? (custom.executablePath as NSString).lastPathComponent
-                        : custom.executablePath
-                    return AgentProviderLaunchSpec(
-                        providerID: providerID,
-                        displayName: custom.name,
-                        protocolKind: .acp,
-                        executableName: remoteBinaryName,
-                        defaultArguments: custom.arguments,
-                        executableOverridePath: nil,
-                        extraEnvironment: [:]
-                    )
-                }
+            var mergedEnv = managed.environment
+            for (k, v) in extraEnv where k != "SANTTY_CONTROL_SOCKET" || mergedEnv[k]?.isEmpty != false {
+                mergedEnv[k] = v
+            }
+            return AgentProviderLaunchSpec(
+                providerID: providerID,
+                displayName: builtIn?.displayName ?? managed.name,
+                protocolKind: .acp,
+                executableName: managed.executablePath,
+                defaultArguments: managed.arguments,
+                executableOverridePath: managed.executablePath,
+                extraEnvironment: mergedEnv
+            )
+        }
+        if let custom = customAgents.first(where: { NativeAgentProviderID(rawValue: $0.id) == providerID }) {
+            if isRemote {
+                let remoteBinaryName = custom.executablePath.hasPrefix("/")
+                    ? (custom.executablePath as NSString).lastPathComponent
+                    : custom.executablePath
                 return AgentProviderLaunchSpec(
                     providerID: providerID,
                     displayName: custom.name,
                     protocolKind: .acp,
-                    executableName: custom.executablePath,
+                    executableName: remoteBinaryName,
                     defaultArguments: custom.arguments,
-                    executableOverridePath: custom.executablePath.hasPrefix("/") ? custom.executablePath : nil,
-                    extraEnvironment: extraEnv
+                    executableOverridePath: nil,
+                    extraEnvironment: [:]
                 )
             }
-            return nil
+            return AgentProviderLaunchSpec(
+                providerID: providerID,
+                displayName: custom.name,
+                protocolKind: .acp,
+                executableName: custom.executablePath,
+                defaultArguments: custom.arguments,
+                executableOverridePath: custom.executablePath.hasPrefix("/") ? custom.executablePath : nil,
+                extraEnvironment: extraEnv
+            )
         }
+        return nil
     }
 }
 

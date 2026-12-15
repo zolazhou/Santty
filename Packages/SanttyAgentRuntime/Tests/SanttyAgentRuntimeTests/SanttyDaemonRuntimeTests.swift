@@ -920,7 +920,10 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertFalse(agyEntry.installed)
         XCTAssertNil(agyEntry.resolvedExecutablePath)
 
-        let opencodeEntry = try XCTUnwrap(probed.first(where: { $0.providerID == NativeAgentProviderID(rawValue: "opencode") }))
+        XCTAssertEqual(probed.filter { $0.providerID == .opencode }.count, 1)
+        XCTAssertEqual(probed.first { $0.providerID == .claudeCode }?.executableName, "claude-agent-acp")
+        XCTAssertEqual(probed.first { $0.providerID == .freehand }?.defaultArguments, ["acp"])
+        let opencodeEntry = try XCTUnwrap(probed.first(where: { $0.providerID == .opencode }))
         XCTAssertTrue(opencodeEntry.installed)
         XCTAssertTrue(opencodeEntry.isManagedAdapter)
         XCTAssertEqual(opencodeEntry.displayName, "OpenCode")

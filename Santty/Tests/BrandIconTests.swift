@@ -7,9 +7,10 @@ final class BrandIconTests: XCTestCase {
     func testKnownAgentAliasesAndUnknownTypesPreserveReportedIdentity() throws {
         let groups: [(BrandIcon, String, [String])] = [
             (.codex, "Codex", ["codex", "CODEX"]),
-            (.claudeCode, "Claude Code", ["claude", "claude-code", "claude_code", "claude code"]),
+            (.claudeCode, "Claude Code", ["claude", "claude-code", "claude_code", "claude code", "claude-acp"]),
             (.pi, "pi", ["pi", "pi-coding-agent"]),
             (.opencode, "OpenCode", ["opencode", "open-code"]),
+            (.freehand, "Freehand", ["freehand", "FreeHand"]),
             (.copilot, "GitHub Copilot", ["copilot", "github-copilot", "github_copilot", "github copilot", "copilot-cli"]),
             (.antigravity, "Antigravity", ["antigravity", "ANTIGRAVITY", "google-antigravity", "google_antigravity", "google antigravity", "agy"]),
         ]
@@ -28,6 +29,14 @@ final class BrandIconTests: XCTestCase {
             XCTAssertEqual(kind.displayName, raw)
         }
         XCTAssertEqual(AgentKind(rawValue: "").displayName, "Agent")
+    }
+
+    func testBuiltInAgentIconsMatchSessionList() throws {
+        for descriptor in NativeAgentProviderDescriptor.builtInDefaults {
+            let icon = try XCTUnwrap(descriptor.brandIcon, descriptor.displayName)
+            XCTAssertEqual(AgentKind(rawValue: descriptor.id.rawValue).brandIcon, icon)
+            XCTAssertNotNil(icon.image(size: 24), descriptor.displayName)
+        }
     }
 
     func testEveryBundledIconRendersAndSizingDoesNotMutateSharedImages() throws {

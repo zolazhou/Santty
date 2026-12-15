@@ -33,10 +33,11 @@ struct AgentKind: RawRepresentable, Codable, Sendable, Equatable {
     static let codex = Self(rawValue: "codex")
     var brandIcon: BrandIcon? {
         switch rawValue {
-        case "claude", "claude-code", "claude_code", "claude code": .claudeCode
+        case "claude", "claude-code", "claude_code", "claude code", "claude-acp": .claudeCode
         case "codex": .codex
         case "pi", "pi-coding-agent": .pi
         case "opencode", "open-code": .opencode
+        case "freehand": .freehand
         case "copilot", "github-copilot", "github_copilot", "github copilot", "copilot-cli": .copilot
         case "antigravity", "google-antigravity", "google_antigravity", "google antigravity", "agy": .antigravity
         default: nil
@@ -49,6 +50,7 @@ struct AgentKind: RawRepresentable, Codable, Sendable, Equatable {
         case .codex: return "Codex"
         case .pi: return "pi"
         case .opencode: return "OpenCode"
+        case .freehand: return "Freehand"
         case .copilot: return "GitHub Copilot"
         case .antigravity: return "Antigravity"
         case .herdr, nil:

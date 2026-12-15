@@ -126,6 +126,49 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     }
 
     @MainActor
+    func testBuiltInACPAgentsUseHostCommandsAndKeepManagedInstalls() async throws {
+        let suite = "Santty.BuiltInACP.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = NativeAgentSettingsStore(defaults: defaults, installer: ManagedAdapterInstaller(baseDirectory: root))
+        let commands: [(NativeAgentProviderID, String, String, [String])] = [
+            (.claudeCode, "Claude Code", "claude-agent-acp", []),
+            (.opencode, "OpenCode", "opencode", ["acp", "--pure"]),
+            (.freehand, "Freehand", "freehand", ["acp"]),
+        ]
+        for (id, name, executable, arguments) in commands {
+            XCTAssertEqual(store.descriptor(for: id)?.displayName, name)
+            XCTAssertEqual(SettingsDestination.results(for: name).first?.detail, .builtIn)
+            let spec = try XCTUnwrap(store.launchSpec(for: id))
+            XCTAssertEqual(spec.protocolKind, .acp)
+            XCTAssertEqual(spec.executableName, executable)
+            XCTAssertEqual(spec.defaultArguments, arguments)
+            XCTAssertNotNil(store.makeAdapter(for: id))
+        }
+
+        let directory = root.appendingPathComponent("claude-acp")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let manifest = InstalledManagedAdapter(
+            id: "claude-acp", name: "Claude Agent", version: "1", executablePath: "/usr/bin/true",
+            arguments: ["--managed"], environment: ["TEST": "local"], installKind: .binary, installedAt: Date()
+        )
+        try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent("manifest.json"))
+        await store.refreshInstalledAdapters()
+        XCTAssertEqual(store.allAvailableDescriptors().filter { $0.id == .claudeCode }.count, 1)
+        let managed = try XCTUnwrap(store.launchSpec(for: .claudeCode))
+        XCTAssertEqual(managed.executableOverridePath, manifest.executablePath)
+        XCTAssertEqual(managed.defaultArguments, manifest.arguments)
+        XCTAssertEqual(managed.extraEnvironment["TEST"], "local")
+        store.setExecutableOverride("/custom/claude-agent-acp", for: .claudeCode)
+        XCTAssertEqual(store.launchSpec(for: .claudeCode)?.executableOverridePath, "/custom/claude-agent-acp")
+        XCTAssertEqual(store.launchSpec(for: .claudeCode, isRemote: true), .builtIn(for: .claudeCode))
+    }
+
+    @MainActor
     func testNativeAgentSettingsStoreCustomAgentAndOverrides() {
         let suiteName = "Santty.NativeAgentSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
