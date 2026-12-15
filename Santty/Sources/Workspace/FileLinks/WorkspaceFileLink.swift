@@ -1,11 +1,53 @@
 import Darwin
 import Foundation
+import UniformTypeIdentifiers
 
 /// A validated local file or directory target with optional 1-based line and column coordinates.
 struct WorkspaceFileLink: Sendable, Equatable, Hashable {
     let fileURL: URL
     let line: Int?
     let column: Int?
+
+    enum Kind {
+        case html, text, other, unknown
+    }
+
+    static func kind(forPath path: String) -> Kind {
+        let ext = (path as NSString).pathExtension.lowercased()
+        if ["html", "htm", "xhtml"].contains(ext) { return .html }
+        // macOS can associate TypeScript's extension with MPEG transport streams.
+        if ["ts", "tsx", "jsx", "md", "toml", "yaml", "yml"].contains(ext) { return .text }
+        guard !ext.isEmpty, let type = UTType(filenameExtension: ext), !type.isDynamic else { return .unknown }
+        if type.conforms(to: .html) { return .html }
+        if type.conforms(to: .image) { return .other }
+        if type.conforms(to: .text) || type.conforms(to: .json) || type.conforms(to: .xml) { return .text }
+        return .other
+    }
+
+    var localKind: Kind {
+        guard fileURL.isFileURL, !fileURL.hasDirectoryPath else { return .other }
+        let kind = Self.kind(forPath: fileURL.path)
+        guard kind != .other else { return .other }
+        let url = fileURL.resolvingSymlinksInPath()
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]) else {
+            return kind == .text ? .text : .other
+        }
+        guard values.isRegularFile == true else { return .other }
+        if kind == .html { return .html }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return .other }
+        defer { try? handle.close() }
+        do {
+            let sample = try handle.read(upToCount: 8192) ?? Data()
+            guard !sample.contains(0) else { return .other }
+            if kind == .text { return .text }
+            // A bounded read can end partway through a UTF-8 character.
+            let text = String(decoding: sample, as: UTF8.self)
+            let complete = text.dropLast(sample.count == 8192 ? 1 : 0)
+            return complete.contains("\u{FFFD}") || sample.contains(where: { $0 < 9 }) ? .other : .text
+        } catch {
+            return .other
+        }
+    }
 
     var tooltipText: String {
         let base = (fileURL.path as NSString).abbreviatingWithTildeInPath

@@ -151,6 +151,7 @@ final class WorkspaceFileLinkTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testOpenerRanksDeepestMatchingCWDAndRespectsPathBoundaries() async {
         let paneOther = UUID()
         let panePrefixTrap = UUID()
@@ -196,12 +197,12 @@ final class WorkspaceFileLinkTests: XCTestCase {
         let repo2Outcome = await opener.open(repo2Link, candidates: hints)
         XCTAssertEqual(repo2Outcome, .openedInNeovim(paneID: panePrefixTrap, socketPath: "/tmp/repo2.sock"))
 
-        // Directory link -> also opens in Neovim when available
-        let dirLink = WorkspaceFileLink(fileURL: URL(fileURLWithPath: "/tmp/repo/packages/web"), line: nil, column: nil)
+        let dirLink = WorkspaceFileLink(fileURL: FileManager.default.temporaryDirectory, line: nil, column: nil)
         let dirOutcome = await opener.open(dirLink, candidates: hints)
-        XCTAssertEqual(dirOutcome, .openedInNeovim(paneID: paneNestedPackage, socketPath: "/tmp/web.sock"))
+        XCTAssertEqual(dirOutcome, .fellBackToSystem(dirLink.fileURL))
     }
 
+    @MainActor
     func testOpenerSkipsBlockedNeovimFailsOverAndFallsBackToSystem() async {
         let blockedPane = UUID()
         let failingPane = UUID()
@@ -247,6 +248,92 @@ final class WorkspaceFileLinkTests: XCTestCase {
         )
         let fallbackOutcome = await fallbackOpener.open(link, candidates: hints)
         XCTAssertEqual(fallbackOutcome, .fellBackToSystem(link.fileURL))
+    }
+
+    @MainActor
+    func testOnlyTextFilesCollectNeovimHints() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let opener = WorkspaceFileLinkOpener(fallbackOpenURL: { _ in true })
+        var searches = 0
+        func candidates() -> [NeovimPaneProcessHint] { searches += 1; return [] }
+        for name in ["sample.png", "sample.pdf", "sample.zip", "binary", "binary.txt"] {
+            let url = root.appendingPathComponent(name)
+            try (name.hasPrefix("binary") ? Data([1, 0, 3]) : Data("sample".utf8)).write(to: url)
+            let outcome = await opener.open(.init(fileURL: url, line: nil, column: nil), candidates: candidates())
+            XCTAssertEqual(outcome, .fellBackToSystem(url))
+        }
+        XCTAssertEqual(searches, 0)
+        let names = ["README", ".env", "main.ts", "data.json", "文档.md", "app.swift"]
+        for name in names {
+            let url = root.appendingPathComponent(name)
+            try Data(String(repeating: "文", count: 3000).utf8).write(to: url)
+            _ = await opener.open(.init(fileURL: url, line: nil, column: nil), candidates: candidates())
+        }
+        XCTAssertEqual(searches, names.count)
+    }
+
+    @MainActor
+    func testHTMLLinkOpensBrowserAlongsideSourceWithRelativeResources() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("预览 page.HTM")
+        try Data("body { color: rgb(1, 2, 3) }".utf8).write(to: root.appendingPathComponent("test.css"))
+        try Data("""
+            <link rel="stylesheet" href="test.css">
+            <body onload="document.title = getComputedStyle(document.body).color">Preview</body>
+            """.utf8).write(to: url)
+        let controller = WorkspaceViewController()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        controller.debugLoadForTesting()
+        defer { window.contentViewController = nil }
+        controller.fileLinkOpener = WorkspaceFileLinkOpener(fallbackOpenURL: { _ in XCTFail(); return false })
+        let source = try XCTUnwrap(controller.debugFocusedPaneID)
+        let result = await controller.openFileLinkAsync(.init(fileURL: url, line: nil, column: nil), fromPaneID: source)
+        let id = try XCTUnwrap(controller.debugFocusedPaneID)
+        XCTAssertEqual(result, .openedInBrowser(paneID: id))
+        XCTAssertTrue(controller.debugSelectedTabPaneIsTiled(source))
+        let browser = try XCTUnwrap(controller.debugPaneController(for: id) as? BrowserPaneController)
+        XCTAssertEqual(browser.displayTitle, url.lastPathComponent)
+        let webView = browser.browserHostView.webView
+        let deadline = Date().addingTimeInterval(10)
+        while webView.title != "rgb(1, 2, 3)", Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(webView.title, "rgb(1, 2, 3)")
+    }
+
+    @MainActor
+    func testRemoteHTMLOpensFromServiceWithoutLocalFileAccessOrNeovim() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("<title>Remote preview</title>".utf8).write(to: root.appendingPathComponent("page.html"))
+        let pane = AgentSessionPaneController(
+            providerID: .codex, workingDirectory: root.path,
+            remote: HerdrRemote(id: "test-core", name: "Test"),
+            sessionService: InProcessAgentSessionService()
+        )
+        let browser = BrowserPaneController()
+        pane.onResolveRemoteNeovimHints = { _, _ in XCTFail("HTML must skip Neovim"); return [] }
+        pane.onOpenRemoteHTML = { _, file in
+            browser.loadRemoteHTML(file)
+            return true
+        }
+        let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        let link = try XCTUnwrap(MarkdownFileLink.parse(destination: "./page.html"))
+        host.timelineView.onOpenFileLink?(link)
+        let webView = browser.browserHostView.webView
+        let deadline = Date().addingTimeInterval(10)
+        while webView.title != "Remote preview", Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(webView.title, "Remote preview")
+        XCTAssertFalse(webView.url?.isFileURL == true)
     }
 
     func testRealNeovimRPCProbeDiscoveryOpenFileAndDirectory() throws {

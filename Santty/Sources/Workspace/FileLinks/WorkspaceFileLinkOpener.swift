@@ -1,12 +1,11 @@
 import AppKit
 import Foundation
 
-/// Coordinates locating running local Neovim instances across candidate panes,
-/// ranking the best match for a clicked file link, dispatching the RPC open request,
-/// and falling back to `NSWorkspace.shared.open(_:)` when no Neovim instance succeeds.
+/// Routes local links before inspecting terminal processes for a text editor.
 final class WorkspaceFileLinkOpener: Sendable {
     enum Outcome: Equatable, Sendable {
         case openedInNeovim(paneID: PaneID, socketPath: String)
+        case openedInBrowser(paneID: PaneID)
         case fellBackToSystem(URL)
         case failed
     }
@@ -42,22 +41,31 @@ final class WorkspaceFileLinkOpener: Sendable {
         self.fallbackOpenURL = fallbackOpenURL
     }
 
+    @MainActor
     func open(
         _ link: WorkspaceFileLink,
-        candidates: [NeovimPaneProcessHint]
+        candidates: @autoclosure () -> [NeovimPaneProcessHint],
+        openHTML: (URL) -> PaneID? = { _ in nil }
     ) async -> Outcome {
+        let kind = await Task.detached(priority: .userInitiated) { link.localKind }.value
+        guard !Task.isCancelled else { return .failed }
+        if kind == .html {
+            guard let paneID = openHTML(link.fileURL) else { return .failed }
+            return .openedInBrowser(paneID: paneID)
+        }
+        let candidates = kind == .text ? candidates() : []
         if !candidates.isEmpty {
-            let discovered = await Task.detached(priority: .userInitiated) { [discoverSockets, probeInstance] in
-                await Self.probeCandidates(
+            let ranked = await Task.detached(priority: .userInitiated) { [discoverSockets, probeInstance] in
+                let discovered = await Self.probeCandidates(
                     candidates,
                     discoverSockets: discoverSockets,
                     probeInstance: probeInstance
                 )
+                return Self.rankCandidates(discovered, for: link.fileURL)
             }.value
 
             if Task.isCancelled { return .failed }
 
-            let ranked = Self.rankCandidates(discovered, for: link.fileURL)
             if !ranked.isEmpty {
                 let opened: (PaneID, String)? = await Task.detached(priority: .userInitiated) { [openInNeovim] in
                     for candidate in ranked {
@@ -85,9 +93,7 @@ final class WorkspaceFileLinkOpener: Sendable {
         }
 
         if Task.isCancelled { return .failed }
-        let didOpen = await MainActor.run {
-            fallbackOpenURL(link.fileURL)
-        }
+        let didOpen = fallbackOpenURL(link.fileURL)
         return didOpen ? .fellBackToSystem(link.fileURL) : .failed
     }
 

@@ -138,7 +138,7 @@ final class AgentRemoteFilePreviewController: NSObject, NSWindowDelegate {
 
         if file.truncated {
             let total = ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file)
-            statusBannerLabel.stringValue = "Read-only preview truncated to first 256 KB (total \(total))."
+            statusBannerLabel.stringValue = "Read-only preview truncated (total \(total))."
             statusBannerLabel.isHidden = false
         } else {
             statusBannerLabel.stringValue = ""

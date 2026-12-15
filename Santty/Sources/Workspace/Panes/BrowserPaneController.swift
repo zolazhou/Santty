@@ -478,16 +478,33 @@ final class BrowserPaneController: NSObject, PaneControlling, WKNavigationDelega
 
     func loadURL(_ url: URL, focus: Bool) {
         lastRequestedURL = url
+        beginLoad(address: url.absoluteString)
+        if url.isFileURL {
+            let directory = url.deletingLastPathComponent()
+            browserHostView.webView.loadFileURL(url, allowingReadAccessTo: directory.path == "/" ? url : directory)
+        } else {
+            browserHostView.webView.load(URLRequest(url: url))
+        }
+        if focus { browserHostView.window?.makeFirstResponder(browserHostView.webView) }
+        displayTitle = url.isFileURL ? url.lastPathComponent : (url.host ?? url.absoluteString)
+        onTitleChange?(id)
+    }
+
+    func loadRemoteHTML(_ file: AgentWorkspaceFileContent) {
+        // A remote path must never grant WebKit access to a local directory.
+        beginLoad(address: "about:blank")
+        browserHostView.webView.loadHTMLString(file.content, baseURL: nil)
+        displayTitle = (file.resolvedPath as NSString).lastPathComponent
+        onTitleChange?(id)
+    }
+
+    private func beginLoad(address: String) {
         loadState = .loading
         browserHostView.showWebView()
         browserHostView.showError(nil)
         browserHostView.locationBar.resetProgress()
         browserHostView.locationBar.setVisible(true, animated: true)
-        if !isAddressFieldEditing { browserHostView.addressField.stringValue = url.absoluteString }
-        browserHostView.webView.load(URLRequest(url: url))
-        if focus { browserHostView.window?.makeFirstResponder(browserHostView.webView) }
-        displayTitle = url.host ?? url.absoluteString
-        onTitleChange?(id)
+        if !isAddressFieldEditing { browserHostView.addressField.stringValue = address }
     }
 
     private static func normalizedURL(from rawURL: String) -> URL? {

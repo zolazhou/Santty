@@ -1547,6 +1547,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         pane.onOpenFileLink = { [weak self] sourcePaneID, link in
             self?.openFileLink(link, fromPaneID: sourcePaneID)
         }
+        pane.onOpenRemoteHTML = { [weak self] sourcePaneID, file in
+            self?.openHTML(fromPaneID: sourcePaneID) { $0.loadRemoteHTML(file) } != nil
+        }
         pane.onResolveRemoteNeovimHints = { [weak self] sourcePaneID, coreID in
             self?.remoteNeovimPaneHints(fromPaneID: sourcePaneID, remoteCoreID: coreID) ?? []
         }
@@ -4458,8 +4461,11 @@ extension WorkspaceViewController {
             candidateTab = tabState(containing: sourcePaneID)
         }
 
-        let hints = neovimCandidateHints(in: candidateTab, excluding: sourcePaneID)
-        let outcome = await fileLinkOpener.open(link, candidates: hints)
+        let outcome = await fileLinkOpener.open(
+            link, candidates: neovimCandidateHints(in: candidateTab, excluding: sourcePaneID)
+        ) { url in
+            self.openHTML(fromPaneID: sourcePaneID) { $0.loadURL(url, focus: false) }
+        }
         guard !Task.isCancelled, !isClosingWindow else { return outcome }
 
         if case let .openedInNeovim(targetPaneID, _) = outcome,
@@ -4468,6 +4474,18 @@ extension WorkspaceViewController {
             focusPane(withID: targetPaneID)
         }
         return outcome
+    }
+
+    private func openHTML(fromPaneID source: PaneID, load: (BrowserPaneController) -> Void) -> PaneID? {
+        guard !isClosingWindow, let tab = tabState(containing: source),
+              tab === selectedTabState || (tab === sidebar.tab && sidebar.isVisible),
+              let anchor = tab.isPaneTiled(source) ? source : tab.lastFocusedTiledPaneID else { return nil }
+        focusPane(withID: anchor)
+        guard activePaneTab === tab, tab.focusedPaneID == anchor else { return nil }
+        let browser = makeBrowserPaneController()
+        load(browser)
+        splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) { browser }
+        return tab.containsPane(withID: browser.id) ? browser.id : nil
     }
 
     private func neovimCandidateHints(

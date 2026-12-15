@@ -467,6 +467,7 @@ final class AgentSessionPaneController: PaneControlling {
     var onAgentStatusChange: ((PaneID, NativeAgentSessionUpdate) -> Void)?
     var onNotableTransition: ((PaneID, AgentNotableTransition) -> Void)?
     var onOpenFileLink: ((PaneID, WorkspaceFileLink) -> Void)?
+    var onOpenRemoteHTML: ((PaneID, AgentWorkspaceFileContent) -> Bool)?
     var onResolveRemoteNeovimHints: ((PaneID, String) -> [(paneID: PaneID, pid: Int32)])?
     var onFocusRemotePane: ((PaneID) -> Void)?
     var canOpenFork: (() -> Bool)?
@@ -1920,19 +1921,33 @@ final class AgentSessionPaneController: PaneControlling {
         guard !isClosed, let remote else { return }
         remoteFileOpenTask?.cancel()
         let service = sessionService
-        let hints = onResolveRemoteNeovimHints?(id, remote.id) ?? []
-        let preferredPIDs = hints.map(\.pid)
         let remoteName = remote.name
 
         remoteFileOpenTask = Task { @MainActor [weak self] in
-            guard let self, !self.isClosed else { return }
-            // 1. First try opening directly in a running Neovim instance on the remote Linux host.
-            if let nvimResult = try? await service.openFileInHostNeovim(
+            guard !Task.isCancelled, self?.isClosed == false else { return }
+            let kind = WorkspaceFileLink.kind(forPath: path)
+            let result: Result<AgentWorkspaceFileContent?, Error>
+            do {
+                result = .success(try await service.readWorkspaceFile(
+                    workingDirectory: workingDirectory, path: path,
+                    maxBytes: kind == .html ? 512 * 1024 : 256 * 1024
+                ))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !Task.isCancelled, !self.isClosed else { return }
+            let file = try? result.get()
+            if kind == .html, let file, !file.isBinary, !file.truncated,
+               self.onOpenRemoteHTML?(self.id, file) == true { return }
+
+            let useEditor = file?.isBinary == false && (kind == .text || kind == .unknown)
+            let hints = useEditor ? self.onResolveRemoteNeovimHints?(self.id, remote.id) ?? [] : []
+            if useEditor, let nvimResult = try? await service.openFileInHostNeovim(
                 workingDirectory: workingDirectory,
                 path: path,
                 line: line,
                 column: column,
-                preferredPIDs: preferredPIDs
+                preferredPIDs: hints.map(\.pid)
             ), nvimResult.opened {
                 guard !Task.isCancelled, !self.isClosed else { return }
                 let matchedPID = nvimResult.matchedPreferredPID ?? nvimResult.pid
@@ -1946,7 +1961,6 @@ final class AgentSessionPaneController: PaneControlling {
 
             guard !Task.isCancelled, !self.isClosed else { return }
 
-            // 2. Fall back to a read-only preview panel fetched via `workspace.readFile`.
             self.remoteFilePreviewController?.close()
             let preview = AgentRemoteFilePreviewController(
                 remoteName: remoteName,
@@ -1961,20 +1975,12 @@ final class AgentSessionPaneController: PaneControlling {
             self.remoteFilePreviewController = preview
             preview.show(in: self.container.window)
 
-            do {
-                if let content = try await service.readWorkspaceFile(
-                    workingDirectory: workingDirectory,
-                    path: path,
-                    maxBytes: 256 * 1024
-                ) {
-                    guard !Task.isCancelled, !self.isClosed, self.remoteFilePreviewController === preview else { return }
-                    preview.display(file: content)
-                } else {
-                    guard !Task.isCancelled, !self.isClosed, self.remoteFilePreviewController === preview else { return }
-                    preview.displayError("File not found on \(remoteName): \(path)")
-                }
-            } catch {
-                guard !Task.isCancelled, !self.isClosed, self.remoteFilePreviewController === preview else { return }
+            switch result {
+            case .success(let content?):
+                preview.display(file: content)
+            case .success(nil):
+                preview.displayError("File not found on \(remoteName): \(path)")
+            case .failure(let error):
                 preview.displayError("Failed reading file from \(remoteName): \(error.localizedDescription)")
             }
         }
