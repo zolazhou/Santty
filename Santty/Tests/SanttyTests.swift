@@ -744,6 +744,7 @@ final class SanttyTests: XCTestCase {
                 let effects = view.subviews.compactMap { $0 as? NSGlassEffectView }
                 XCTAssertEqual(effects.count, glass ? 1 : 0, "\(view)")
                 if let effect = effects.first {
+                    XCTAssertEqual(effect.style, view === composer.outerCardAnchorView ? .clear : .regular)
                     XCTAssertEqual(effect.frame, view === toolbar ? toolbar.workspaceSwitcher.frame : view.bounds)
                     XCTAssertNil(effect.hitTest(.zero))
                 }
@@ -761,7 +762,11 @@ final class SanttyTests: XCTestCase {
             XCTAssertEqual(vibrancy.isHidden, glass)
             let inner = composer.completionAnchorView
             XCTAssertFalse(inner.subviews.contains { $0 is NSGlassEffectView })
-            XCTAssertEqual(inner.layer?.backgroundColor, NSColor.white.withAlphaComponent(0.085).cgColor)
+            composer.setPaneFileDragActive(true)
+            XCTAssertEqual(inner.layer?.borderWidth, 1.5)
+            composer.setPaneFileDragActive(false)
+            XCTAssertEqual(inner.layer?.backgroundColor, glass ? nil : NSColor.white.withAlphaComponent(0.085).cgColor)
+            XCTAssertEqual(inner.layer?.borderColor, NSColor.white.withAlphaComponent(glass ? 0.07 : 0.13).cgColor)
             XCTAssertEqual(inner.layer?.borderWidth, 1)
         }
     }

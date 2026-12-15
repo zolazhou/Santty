@@ -1595,7 +1595,7 @@ private final class AgentComposerAttachmentItemView: NSView {
 ///   and expands upward to host embedded permission approvals (`AgentApprovalPanelView`), inline `@`
 ///   file completions (`AgentComposerCompletionPanelView`), or the embedded `CommandPaletteView`
 ///   (`/` Commands, `$` Skills, `/sessions`).
-/// - Lighter inner rounded input card: optional top dropped-files strip + multiline IME-safe text view
+/// - Rounded input card: optional top dropped-files strip + multiline IME-safe text view
 ///   + footer bar with searchable Model/Reasoning pill, Permission mode selector, and Send/Stop button.
 @MainActor
 final class AgentComposerView: NSView {
@@ -2324,7 +2324,11 @@ final class AgentComposerView: NSView {
         if let isFloating {
             isFloatingPane = isFloating
         }
-        let glass = outerCardView.updateGlassBackground(cornerRadius: 16) != nil
+        let background = outerCardView.updateGlassBackground(cornerRadius: 16)
+        if #available(macOS 26.0, *), let effect = background as? NSGlassEffectView {
+            effect.style = .clear
+        }
+        let glass = background != nil
         outerGlassView.isHidden = glass
         outerTintView.isHidden = glass
 
@@ -2340,9 +2344,9 @@ final class AgentComposerView: NSView {
                 innerCardView.layer?.borderWidth = 1.5
                 innerCardView.layer?.borderColor = accent.withAlphaComponent(0.85).cgColor
             } else {
-                innerCardView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.085).cgColor
+                innerCardView.layer?.backgroundColor = glass ? nil : NSColor.white.withAlphaComponent(0.085).cgColor
                 innerCardView.layer?.borderWidth = 1
-                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(glass ? 0.07 : 0.13).cgColor
             }
             attachmentDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         }
