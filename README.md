@@ -221,8 +221,12 @@ The official builds read their appcast from:
 https://github.com/zolazhou/Santty/releases/latest/download/appcast.xml
 ```
 
-So every GitHub release must include both `Santty.zip` and `appcast.xml` as
-assets.
+Each GitHub release includes `Santty.zip` and `appcast.xml` for Sparkle.
+macOS gets `santtyd` inside Santty.app. Linux hosts use the standalone
+`santtyd-linux-x86_64` and `santtyd-linux-aarch64` assets. Keep these names
+unchanged so `santtyd update` can download the matching executable.
+Use `santtyd update --tag v1.5.0` to select a specific Santty release.
+The daemon reports its own binary and protocol versions.
 
 #### One-Time Key Setup
 
@@ -248,17 +252,21 @@ Put the printed public key into `TUIST_SANTTY_SPARKLE_PUBLIC_KEY` in
    mise run tuist:generate
    ```
 
-2. Publish the release (requires the authenticated [GitHub CLI](https://cli.github.com/)):
+2. Install the matching open-source Swift toolchain and Static Linux SDK
+   as described in [the Linux build script](Scripts/build-santtyd-linux.sh).
+   To check both architectures locally, run `mise run santtyd:build-linux`.
+   The macOS-only `release:package` task does not need this SDK.
+
+3. Commit and push the release changes. With a clean working tree and an
+   authenticated [GitHub CLI](https://cli.github.com/), run the following command.
 
    ```sh
    mise run release:publish
    ```
 
-   This runs the full packaging pipeline from "Package a Local Release" above
-   (archive, Developer ID export, notarization, zip, `build/appcast.xml` with
-   the EdDSA signature from the keychain), then creates a GitHub release
-   tagged `v<CFBundleShortVersionString>` with `Santty.zip` and `appcast.xml`
-   as assets and auto-generated notes.
+   This builds both Linux binaries in `build/santtyd-linux/`, runs
+   `release:package`, and publishes all four assets with generated notes.
+   The tag `v<CFBundleShortVersionString>` targets the commit being built.
 
 Older builds pick up the update on their next scheduled check, or immediately
 via Santty menu → Check for Updates....

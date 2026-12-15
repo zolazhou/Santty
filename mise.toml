@@ -109,9 +109,18 @@ depends = ["release:zip"]
 run = '"$SPARKLE_BIN/generate_appcast" build'
 
 [tasks."release:publish"]
-description = "Package and publish a GitHub release tagged from CFBundleShortVersionString"
-depends = ["release:package"]
+description = "Publish Santty, Sparkle appcast and both static Linux santtyd binaries"
 run = '''
-VERSION=$(grep -m1 '"CFBundleShortVersionString":' Project.swift | sed -E 's/.*: "([^"]+)".*/\1/')
-gh release create "v$VERSION" build/Santty.zip build/appcast.xml --title "Santty $VERSION" --generate-notes
+set -eu
+if [ -n "$(git status --porcelain)" ]; then
+  echo "Commit or stash pending changes before publishing." >&2
+  exit 1
+fi
+COMMIT=$(git rev-parse HEAD)
+mise run santtyd:build-linux
+mise run release:package
+VERSION=$(plutil -extract CFBundleShortVersionString raw build/export/Santty.app/Contents/Info.plist)
+gh release create "v$VERSION" build/Santty.zip build/appcast.xml \
+  build/santtyd-linux/santtyd-linux-x86_64 build/santtyd-linux/santtyd-linux-aarch64 \
+  --target "$COMMIT" --title "Santty $VERSION" --generate-notes
 '''
