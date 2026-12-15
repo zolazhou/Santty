@@ -123,6 +123,10 @@ public final class InProcessAgentSessionService: AgentSessionService, Sendable {
         try await manager.sendTurn(request)
     }
 
+    public func refreshSubscriptionUsage(threadID: UUID) async throws {
+        await manager.refreshSubscriptionUsage(threadID: threadID)
+    }
+
     public func cancelTurn(threadID: UUID) async throws {
         try await manager.cancelTurn(threadID: threadID)
     }

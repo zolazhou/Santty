@@ -11,6 +11,7 @@ public actor ACPAdapter: AgentProviderAdapter {
     private let continuation: AsyncStream<AgentSessionEvent>.Continuation
     private let transportFactory: TransportFactory
 
+    private var subscriptionMonitor: SubscriptionMonitor?
     private var rpcClient: JSONRPCClient?
     private var sessionID: String?
     private var workingDirectory: String = ""
@@ -233,6 +234,16 @@ public actor ACPAdapter: AgentProviderAdapter {
                 selectedModelID: startResult.selectedModelID,
                 selectedReasoningEffort: startResult.selectedReasoningEffort
             ))
+            if initResult.supportsQuota {
+                subscriptionMonitor = SubscriptionMonitor(.acp(client), events: continuation)
+            } else if providerID == .antigravity,
+                      let version = initResult.serverVersion,
+                      version.compare("1.5.22", options: .numeric) != .orderedAscending,
+                      let config = (transport as? StdioLineTransport)?.configuration,
+                      config.arguments == NativeAgentProviderDescriptor.antigravity.defaultArguments {
+                subscriptionMonitor = SubscriptionMonitor(.antigravity(config), events: continuation)
+            }
+            await refreshSubscriptionUsage()
             return startResult
         } catch {
             await client.close()
@@ -289,6 +300,7 @@ public actor ACPAdapter: AgentProviderAdapter {
             let usage = parseUsage(raw["usage"])
             activeTurnID = nil
             continuation.yield(.turnCompleted(turnID: request.turnID, stopReason: stopReason, usage: usage))
+            await subscriptionMonitor?.refresh(afterTurn: true)
         } catch {
             activeTurnID = nil
             if let transportError = error as? AgentTransportError, transportError.kind == .closed {
@@ -452,9 +464,15 @@ public actor ACPAdapter: AgentProviderAdapter {
         }
     }
 
+    public func refreshSubscriptionUsage() async {
+        await subscriptionMonitor?.refresh()
+    }
+
     public func stop() async {
         guard !isStopped else { return }
         isStopped = true
+        await subscriptionMonitor?.stop()
+        subscriptionMonitor = nil
         sessionAllowedCommandPrefixes.removeAll()
         cancelAllPendingApprovals()
         cancelAllPendingQuestions()
@@ -466,8 +484,11 @@ public actor ACPAdapter: AgentProviderAdapter {
         continuation.finish()
     }
 
-    private func handleNotification(_ notification: JSONRPCNotification) {
+    private func handleNotification(_ notification: JSONRPCNotification) async {
         switch notification.method {
+        case "quota/status_update", "auth/status_update":
+            await subscriptionMonitor?.receive(notification)
+
         case "session/update":
             if let update = notification.params?["update"] ?? notification.params {
                 let kind = update["sessionUpdate"]?.stringValue ?? update["session_update"]?.stringValue

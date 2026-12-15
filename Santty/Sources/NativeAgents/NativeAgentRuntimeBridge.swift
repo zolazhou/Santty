@@ -169,6 +169,7 @@ final class UnavailableRemoteAgentSessionService: AgentSessionService, Sendable 
     func ensureSession(_ request: AgentSessionEnsureRequest) async throws -> AgentSessionEnsureResponse { throw unavailableError() }
     func subscribeSession(threadID: UUID, epoch: UInt64?, afterSeq: UInt64?) async throws -> AgentSessionSubscription { throw unavailableError() }
     func sendTurn(_ request: AgentSessionSendTurnRequest) async throws { throw unavailableError() }
+    func refreshSubscriptionUsage(threadID: UUID) async throws { throw unavailableError() }
     func cancelTurn(threadID: UUID) async throws {}
     func respondToApproval(threadID: UUID, requestID: String, decision: AgentApprovalDecision) async throws -> AgentInteractionRespondStatus { .notFound }
     func respondToQuestion(threadID: UUID, requestID: String, resolution: AgentQuestionResolution) async throws -> AgentInteractionRespondStatus { .notFound }

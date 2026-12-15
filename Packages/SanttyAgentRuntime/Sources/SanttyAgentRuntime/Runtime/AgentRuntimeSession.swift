@@ -369,9 +369,10 @@ public actor AgentRuntimeSession {
                     afterSeq: requestedAfterSeq,
                     limit: Self.maxInMemoryRingEvents
                 )
-                if let firstStored = stored.first,
+                if requestedEpoch == epoch, let firstStored = stored.first,
                    firstStored.seq == requestedAfterSeq + 1,
-                   stored.last?.seq == seq {
+                   stored.last?.seq == seq,
+                   UInt64(stored.count) == seq - requestedAfterSeq {
                     let missed = stored.map {
                         AgentSessionEventEnvelope(
                             threadID: threadID,
@@ -548,6 +549,10 @@ public actor AgentRuntimeSession {
         }
     }
 
+    public func refreshSubscriptionUsage() async {
+        await adapter?.refreshSubscriptionUsage()
+    }
+
     public func cancelTurn() async throws {
         lastActivityAt = Date()
         if let activeAdapter = adapter {
@@ -722,7 +727,12 @@ public actor AgentRuntimeSession {
     }
 
     private func recordAndBroadcast(_ event: AgentSessionEvent) async {
-        lastActivityAt = Date()
+        // Account limits are live connection state, excluded from history and idle activity.
+        if case .subscriptionUsageUpdated = event {
+            guard case .ready = core.connectionState else { return }
+        } else {
+            lastActivityAt = Date()
+        }
         let result = core.apply(event)
 
         // Track resolved IDs so multi-client duplicate submissions stay idempotent.

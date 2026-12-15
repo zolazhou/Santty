@@ -414,6 +414,13 @@ private final class AgentComposerPillControl: NSControl {
     private var isHovered = false
     private var chromeScale: CGFloat = 1
     var isActivePopover = false { didSet { updateAppearance() } }
+    var iconOnly = false {
+        didSet {
+            guard oldValue != iconOnly else { return }
+            labelField.isHidden = iconOnly
+            needsLayout = true
+        }
+    }
     var showsBackgroundWhenIdle = false { didSet { updateAppearance() } }
     var onPress: (() -> Void)?
 
@@ -514,8 +521,8 @@ private final class AgentComposerPillControl: NSControl {
 
     override func layout() {
         super.layout()
-        var x: CGFloat = 10
         let iconSize = ceil(13 * chromeScale)
+        var x: CGFloat = iconOnly ? floor((bounds.width - iconSize) / 2) : 10
         if !leadingIconView.isHidden {
             leadingIconView.frame = NSRect(x: x, y: floor((bounds.height - iconSize) / 2), width: iconSize, height: iconSize)
             x += iconSize + 5
@@ -555,6 +562,11 @@ private final class AgentComposerPillControl: NSControl {
 
     override func mouseDown(with event: NSEvent) {
         onPress?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return onPress != nil
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1212,6 +1224,110 @@ private final class AgentContextUsagePopoverView: NSView {
     }
 }
 
+private extension AgentSubscriptionUsage.Window {
+    var percentText: String {
+        if usedPercent > 0 && usedPercent < 1 { return "<1%" }
+        if usedPercent < 100 && usedPercent > 99 { return ">99%" }
+        return "\(Int(usedPercent.rounded()))%"
+    }
+}
+
+@MainActor
+final class AgentSubscriptionUsageView: NSView {
+    private let scroll = NSScrollView()
+    private let rows = FlippedContainerView()
+    private let refresh = NSButton(title: "", target: nil, action: nil)
+    private let footer = NSTextField(labelWithString: "")
+    private var usage: AgentSubscriptionUsage?
+    private var typography = AgentPaneTypography.default
+    var onRefresh: (() -> Void)?
+    private(set) var preferredSize = NSSize.zero
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = rows
+        addSubview(scroll)
+        addSubview(footer)
+        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh subscription usage")
+        refresh.isBordered = false
+        refresh.contentTintColor = SanttyColors.textSecondary
+        refresh.toolTip = "Refresh subscription usage"
+        refresh.target = self
+        refresh.action = #selector(refreshTapped)
+        addSubview(refresh)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func refreshTapped() { onRefresh?() }
+
+    func update(_ usage: AgentSubscriptionUsage, typography: AgentPaneTypography) {
+        guard usage != self.usage || typography != self.typography else { return }
+        self.usage = usage
+        self.typography = typography
+        rows.subviews = []
+        let scale = typography.chromeScale
+        let width = ceil(288 * scale)
+        let pad = ceil(14 * scale)
+        let inner = width - 2 * pad
+        var y = pad
+        func label(_ text: String, size: CGFloat = 12, color: NSColor = SanttyColors.textSecondary,
+                   bold: Bool = false, right: Bool = false, reserve: CGFloat = 0) {
+            let field = NSTextField(labelWithString: text)
+            field.font = typography.bodyFont(ofSize: size * scale, weight: bold ? .semibold : .regular)
+            field.textColor = color
+            field.alignment = right ? .right : .left
+            field.maximumNumberOfLines = 1
+            field.lineBreakMode = .byTruncatingTail
+            field.toolTip = text
+            field.frame = NSRect(x: pad, y: y, width: inner - reserve * scale, height: ceil(19 * scale))
+            rows.addSubview(field)
+        }
+
+        let plan = usage.plan.map { " · " + $0.replacingOccurrences(of: "_", with: " ").capitalized } ?? ""
+        label("Subscription usage" + plan, size: 13, color: SanttyColors.textPrimary, bold: true)
+        y += ceil(25 * scale)
+        for window in usage.windows {
+            let fraction = window.usedPercent / 100
+            label("\(window.pool) · \(window.label)", color: SanttyColors.textPrimary, reserve: 57)
+            label(window.percentText, color: AgentContextUsageFormatter.accentTextColor(for: fraction),
+                  bold: true, right: true)
+            y += ceil(20 * scale)
+            for fill in [false, true] {
+                let bar = NSBox()
+                bar.boxType = .custom
+                bar.borderWidth = 0
+                bar.cornerRadius = 2 * scale
+                bar.fillColor = fill ? AgentContextUsageFormatter.ringColor(for: fraction) : .white.withAlphaComponent(0.12)
+                bar.frame = NSRect(x: pad, y: y, width: inner * (fill ? CGFloat(fraction) : 1), height: 4 * scale)
+                rows.addSubview(bar)
+            }
+            y += ceil(9 * scale)
+            if let date = window.resetsAt {
+                label("Resets " + date.formatted(date: .abbreviated, time: .shortened), size: 11)
+                y += ceil(17 * scale)
+            }
+            y += ceil(10 * scale)
+        }
+        rows.frame = NSRect(x: 0, y: 0, width: width, height: y)
+        let height = min(420, y)
+        scroll.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        footer.stringValue = "Updated " + usage.checkedAt.formatted(date: .abbreviated, time: .standard)
+        footer.font = typography.bodyFont(ofSize: 11 * scale, weight: .regular)
+        footer.textColor = SanttyColors.textSecondary
+        footer.frame = NSRect(x: pad, y: height + 5 * scale, width: inner - 26 * scale, height: 18 * scale)
+        refresh.frame = NSRect(x: width - pad - 24 * scale, y: height, width: 26 * scale, height: 26 * scale)
+        preferredSize = NSSize(width: width, height: height + 34 * scale)
+    }
+}
+
 @MainActor
 final class FlippedContainerView: NSView {
     override var isFlipped: Bool { true }
@@ -1513,6 +1629,14 @@ final class AgentComposerView: NSView {
     // Footer controls inside inner card
     private let modelPill = AgentComposerPillControl()
     private let contextUsageView = AgentComposerContextUsageView()
+    private let subscriptionPill = AgentComposerPillControl()
+    private var hasSubscriptionPercent = false
+    var subscriptionUsageAnchorView: NSView { subscriptionPill }
+    var onOpenSubscriptionUsage: (() -> Void)?
+
+    func setSubscriptionPopoverOpen(_ open: Bool) {
+        subscriptionPill.isActivePopover = open
+    }
     private let permissionPill = AgentComposerPillControl()
     private let sendButton = NSButton(title: "", target: nil, action: nil)
 
@@ -1713,6 +1837,15 @@ final class AgentComposerView: NSView {
             self?.onOpenContextUsage?()
         }
         innerCardView.addSubview(contextUsageView)
+
+        subscriptionPill.isHidden = true
+        subscriptionPill.setAccessibilityElement(true)
+        subscriptionPill.setAccessibilityRole(.button)
+        subscriptionPill.onPress = { [weak self] in
+            self?.onFocusRequest?()
+            self?.onOpenSubscriptionUsage?()
+        }
+        innerCardView.addSubview(subscriptionPill)
 
         permissionPill.toolTip = "Permissions (⇧Tab to cycle, ⌘⇧L for menu)"
         permissionPill.onPress = { [weak self] in
@@ -2086,6 +2219,24 @@ final class AgentComposerView: NSView {
             contextUsageView.isHidden = true
         }
 
+        if let usage = state.subscriptionUsage {
+            let primary = usage.primary(for: state.selectedModelID)
+            hasSubscriptionPercent = primary != nil
+            let percent = primary?.percentText ?? ""
+            let title = NSAttributedString(string: percent, attributes: [
+                .font: typography.monospacedDigitFont(ofSize: typography.composerContextUsageFontSize, weight: .medium),
+                .foregroundColor: AgentContextUsageFormatter.accentTextColor(for: primary.map { $0.usedPercent / 100 }),
+            ])
+            subscriptionPill.configure(leadingSymbol: "chart.bar.fill", attributedTitle: title,
+                                       showsChevron: false, chromeScale: typography.chromeScale)
+            let detail = primary.map { "\n\($0.pool) · \($0.label) · \(percent) used" } ?? ""
+            subscriptionPill.toolTip = "Subscription usage" + detail
+            subscriptionPill.setAccessibilityLabel("Subscription usage" + detail)
+        } else {
+            subscriptionPill.toolTip = nil
+            subscriptionPill.isHidden = true
+        }
+
         // Permission mode pill
         let availablePermissionModes = state.availablePermissionModes
         if availablePermissionModes.isEmpty {
@@ -2345,23 +2496,25 @@ final class AgentComposerView: NSView {
             && desiredContextW > 0
             && totalLeftAvail >= minModelWidthWithContext + contextGap + desiredContextW
 
-        if showContext {
-            let modelMaxW = max(0, totalLeftAvail - contextGap - desiredContextW)
-            let modelW = min(modelMaxW, modelPill.fittingWidth(maxWidth: modelMaxW))
-            modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
-            contextUsageView.isHidden = false
-            contextUsageView.frame = NSRect(
-                x: modelPill.frame.maxX + contextGap,
-                y: buttonCenterY,
-                width: desiredContextW,
-                height: pillH
-            )
-        } else {
-            let modelW = totalLeftAvail > 0 ? min(totalLeftAvail, modelPill.fittingWidth(maxWidth: totalLeftAvail)) : 0
-            modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
-            contextUsageView.isHidden = true
-            contextUsageView.frame = .zero
-        }
+        let afterContext = totalLeftAvail - (showContext ? contextGap + desiredContextW : 0)
+        let room = afterContext - minModelWidthWithContext - contextGap
+        let showSubscription = lastState?.subscriptionUsage != nil && room >= pillH
+        let fullWidth = subscriptionPill.fittingWidth(maxWidth: .greatestFiniteMagnitude)
+        let compact = room < fullWidth || !hasSubscriptionPercent
+        let subscriptionW = compact ? pillH : fullWidth
+        let modelMaxW = afterContext - (showSubscription ? contextGap + subscriptionW : 0)
+        let modelW = modelPill.fittingWidth(maxWidth: modelMaxW)
+        modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
+        contextUsageView.isHidden = !showContext
+        contextUsageView.frame = showContext
+            ? NSRect(x: modelPill.frame.maxX + contextGap, y: buttonCenterY, width: desiredContextW, height: pillH)
+            : .zero
+        let afterModel = showContext ? contextUsageView.frame.maxX : modelPill.frame.maxX
+        subscriptionPill.isHidden = !showSubscription
+        subscriptionPill.iconOnly = compact
+        subscriptionPill.frame = showSubscription
+            ? NSRect(x: afterModel + contextGap, y: buttonCenterY, width: subscriptionW, height: pillH)
+            : .zero
     }
 
     private func updateSendButtonAppearance() {

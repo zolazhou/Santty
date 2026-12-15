@@ -76,6 +76,13 @@ private actor ControlledIntegrationAdapter: AgentProviderAdapter {
         }
     }
 
+    func refreshSubscriptionUsage() async {
+        let usage = AgentSubscriptionUsage.codex(.object([
+            "rateLimits": .object(["primary": .object(["usedPercent": .int(42)])]),
+        ]))
+        continuation.yield(.subscriptionUsageUpdated(usage))
+    }
+
     func cancelTurn() async throws {
         cancelCount += 1
         for (tid, waiter) in turnWaiters {
@@ -123,6 +130,40 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
         super.tearDown()
+    }
+
+    func testSubscriptionRefreshReachesLiveDaemonViewersWithoutPersistingQuota() async throws {
+        let socket = tempDir.appendingPathComponent("quota.sock").path
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        let manager = AgentRuntimeManager(threadStore: store, adapterFactory: { _ in ControlledIntegrationAdapter() })
+        let server = SanttyDaemonServer(socketPath: socket, manager: manager)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let client = SanttyDaemonClient(socketPath: socket, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+        let id = UUID()
+        let request = AgentSessionEnsureRequest(threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .codex)),
+                                                workingDirectory: tempDir.path)
+        let initial = try await client.ensureSession(request)
+        let sub = try await client.subscribeSession(threadID: id, epoch: initial.epoch, afterSeq: initial.latestSeq)
+        let received = expectation(description: "subscription usage forwarded")
+        let reader = Task {
+            for await envelope in sub.events {
+                if case let .subscriptionUsageUpdated(usage) = envelope.event {
+                    XCTAssertEqual(usage?.windows.first?.usedPercent, 42)
+                    received.fulfill()
+                    break
+                }
+            }
+        }
+        defer { reader.cancel() }
+        try await client.refreshSubscriptionUsage(threadID: id)
+        await fulfillment(of: [received], timeout: 3)
+        let live = try await client.ensureSession(request)
+        XCTAssertEqual(live.snapshot.subscriptionUsage?.windows.first?.usedPercent, 42)
+        let stored = await store.loadSessionEvents(threadID: id, epoch: initial.epoch, afterSeq: 0)
+        XCTAssertFalse(stored.contains { if case .subscriptionUsageUpdated = $0.event { return true }; return false })
+        await sub.unsubscribe()
     }
 
     func testForkWhileParentRunsOpensOneIndependentPaneOverDaemon() async throws {

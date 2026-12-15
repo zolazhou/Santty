@@ -534,6 +534,133 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         _ = await collector.value
     }
 
+    // MARK: - Subscription usage
+
+    func testCodexQuotaMergesSparseUpdatesAndKeepsModelBucketsSeparate() throws {
+        let initial = try XCTUnwrap(AgentSubscriptionUsage.codex(.object([
+            "rateLimits": .object(["primary": .object(["usedPercent": .int(88)])]),
+            "rateLimitsByLimitId": .object([
+                "codex": .object([
+                    "planType": .string("pro"),
+                    "primary": .object(["usedPercent": .int(20), "windowDurationMins": .int(300)]),
+                    "secondary": .object(["usedPercent": .int(80), "windowDurationMins": .int(10080)]),
+                ]),
+                "special": .object([
+                    "normalModelSlug": .string("fast-model"),
+                    "primary": .object(["usedPercent": .int(12), "windowDurationMins": .int(10080)]),
+                ]),
+            ]),
+        ])))
+        let update = try XCTUnwrap(AgentSubscriptionUsage.codex(.object([
+            "rateLimits": .object([
+                "limitId": .string("codex"), "planType": .null,
+                "primary": .object(["usedPercent": .int(35)]), "secondary": .null,
+            ]),
+        ]), updating: initial))
+        XCTAssertEqual(update.windows.count, 3)
+        XCTAssertEqual(update.plan, "pro")
+        XCTAssertEqual(update.primary(for: "gpt-5")?.usedPercent, 35)
+        XCTAssertEqual(update.primary(for: "gpt-5")?.label, "5 hours")
+        XCTAssertEqual(update.primary(for: "fast-model")?.label, "Weekly")
+        XCTAssertTrue(update.windows.contains { $0.usedPercent == 80 })
+        let event = AgentSessionEvent.subscriptionUsageUpdated(update)
+        XCTAssertEqual(try JSONDecoder().decode(AgentSessionEvent.self, from: JSONEncoder().encode(event)), event)
+    }
+
+    func testACPQuotaReadsAfterSessionAndEmptyPushClearsSnapshot() async throws {
+        let transport = Phase3MockLineTransport()
+        let adapter = ACPAdapter(providerID: .init(rawValue: "test-acp")) { _ in transport }
+        let read = expectation(description: "quota read")
+        let cleared = expectation(description: "quota cleared")
+        transport.setOnSend { [weak transport] data in
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = obj["id"] as? Int else { return }
+            let result: [String: Any]
+            switch obj["method"] as? String {
+            case "initialize": result = ["protocolVersion": 1, "agentCapabilities": ["quota": [String: Any]()]]
+            case "session/new": result = ["sessionId": "acp"]
+            case "quota/status":
+                result = ["pools": [["poolId": "plan", "meters": [
+                    ["meterId": "weekly", "window": "P7D", "used": 3, "limit": 4],
+                    ["meterId": "session", "window": "PT5H", "usedPercent": 22.5, "resetsAt": "2099-01-01T00:00:00.123Z"],
+                ]]]]
+            default: result = [:]
+            }
+            try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": result])
+        }
+        let collector = Task {
+            for await event in adapter.events {
+                guard case let .subscriptionUsageUpdated(usage) = event else { continue }
+                if let usage {
+                    XCTAssertEqual(usage.windows.first?.usedPercent, 75)
+                    XCTAssertEqual(usage.primary(for: nil)?.usedPercent, 22.5)
+                    XCTAssertNotNil(usage.primary(for: nil)?.resetsAt)
+                    read.fulfill()
+                } else {
+                    cleared.fulfill()
+                }
+            }
+        }
+        _ = try await adapter.startSession(.init(workingDirectory: "/tmp"))
+        await fulfillment(of: [read], timeout: 3)
+        try transport.pushIncoming(["jsonrpc": "2.0", "method": "quota/status_update", "params": ["pools": []]])
+        await fulfillment(of: [cleared], timeout: 3)
+        await adapter.stop()
+        await collector.value
+    }
+
+    @MainActor
+    func testSubscriptionPillTracksAntigravityModelAndAvailableSpace() throws {
+        let json = """
+        {"command":{"data":{"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2099-05-10T12:00:00Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.875,"reset_time":"1970-01-01T00:00:00Z"}]},
+          {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-5h","window":"5h","remaining_fraction":0.125},
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":-0.1}]}
+        ]}}}
+        """
+        let usage = try XCTUnwrap(AgentSubscriptionUsage.antigravity(JSONDecoder().decode(AgentJSONValue.self, from: Data(json.utf8))))
+        XCTAssertEqual(usage.windows.count, 3)
+        XCTAssertEqual(usage.primary(for: "gemini-pro")?.usedPercent, 12.5)
+        XCTAssertNil(usage.primary(for: "gemini-pro")?.resetsAt)
+        XCTAssertEqual(usage.primary(for: "gpt-5")?.usedPercent, 87.5)
+        XCTAssertNil(usage.primary(for: "unknown"))
+        let state = AgentThreadState(providerID: .antigravity, workingDirectory: "/tmp")
+        state.apply(.modelChanged(modelID: "gemini-pro", reasoningEffort: nil))
+        state.apply(.contextUsageUpdated(.init(usedTokens: 100, contextWindow: 200)))
+        state.apply(.subscriptionUsageUpdated(usage))
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 720, height: 120))
+        let anchor = composer.subscriptionUsageAnchorView
+        composer.update(state: state)
+        composer.layoutSubtreeIfNeeded()
+        XCTAssertFalse(anchor.isHidden)
+        XCTAssertTrue(anchor.toolTip?.contains("13%") == true)
+        XCTAssertGreaterThanOrEqual(anchor.frame.minX, composer.contextUsageFrame.maxX)
+        let full = anchor.frame.width
+        XCTAssertGreaterThan(full, anchor.frame.height)
+        let panel = AgentSubscriptionUsageView(frame: .zero)
+        panel.update(usage, typography: .default)
+        XCTAssertGreaterThan(panel.preferredSize.height, 150)
+        state.apply(.modelChanged(modelID: "claude-opus", reasoningEffort: nil))
+        composer.update(state: state)
+        XCTAssertTrue(anchor.toolTip?.contains("88%") == true)
+        var sawCompact = false
+        for width in stride(from: 420, through: 140, by: -10) {
+            composer.setFrameSize(NSSize(width: width, height: 120))
+            composer.layoutSubtreeIfNeeded()
+            if !anchor.isHidden && anchor.frame.width < full {
+                sawCompact = true
+                XCTAssertGreaterThanOrEqual(anchor.frame.minX, composer.contextUsageFrame.maxX)
+            }
+        }
+        XCTAssertTrue(sawCompact)
+        XCTAssertTrue(anchor.isHidden)
+        state.prepareProviderSwitch(to: .pi)
+        XCTAssertNil(state.subscriptionUsage)
+    }
+
     // MARK: - Context Usage Reporting (ACP, Codex, Pi, State & Composer UI)
 
     func testACPUsageUpdateParsingAndReplaySuppressionPreservation() async throws {
@@ -665,6 +792,9 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         let transport = Phase3MockLineTransport()
         let adapter = CodexAppServerAdapter { _ in transport }
         let contextUpdated = expectation(description: "codex emits contextUsageUpdated")
+        let quotaRead = expectation(description: "initial subscription snapshot")
+        let quotaUpdated = expectation(description: "subscription push")
+        let quotaCleared = expectation(description: "account change clears subscription")
         let turnFinished = expectation(description: "codex turn finished")
 
         transport.setOnSend { [weak transport] data in
@@ -681,8 +811,14 @@ final class NativeAgentsPhase3Tests: XCTestCase {
                 try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["thread": ["id": "thr_ctx"]]])
             case "skills/list":
                 try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
+            case "account/rateLimits/read":
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": [
+                    "rateLimits": ["primary": ["usedPercent": 20, "windowDurationMins": 300]],
+                ]])
             case "turn/start":
                 try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": ["turn": ["id": "srv_ctx"]]])
+                try? transport?.pushIncoming(["jsonrpc": "2.0", "method": "account/rateLimits/updated",
+                                              "params": ["rateLimits": ["primary": ["usedPercent": 40]]]])
                 try? transport?.pushIncoming([
                     "jsonrpc": "2.0",
                     "method": "thread/tokenUsage/updated",
@@ -712,7 +848,16 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         }
 
         let collector = Task {
+            var receivedInitial = false
             for await event in adapter.events {
+                if case let .subscriptionUsageUpdated(snapshot) = event {
+                    if snapshot == nil { quotaCleared.fulfill() }
+                    if !receivedInitial, snapshot?.windows.first?.usedPercent == 20 {
+                        receivedInitial = true
+                        quotaRead.fulfill()
+                    }
+                    if snapshot?.windows.first?.usedPercent == 40 { quotaUpdated.fulfill() }
+                }
                 if case let .contextUsageUpdated(usage) = event,
                    usage.usedTokens == 97_000,
                    usage.contextWindow == 475_000
@@ -726,8 +871,11 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         }
 
         _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo"))
+        await fulfillment(of: [quotaRead], timeout: 3)
         try await adapter.sendPrompt(.init(turnID: "t-ctx", text: "Hello"))
-        await fulfillment(of: [contextUpdated, turnFinished], timeout: 3.0)
+        await fulfillment(of: [contextUpdated, turnFinished, quotaUpdated], timeout: 3.0)
+        try transport.pushIncoming(["jsonrpc": "2.0", "method": "account/updated", "params": [:]])
+        await fulfillment(of: [quotaCleared], timeout: 3)
         await adapter.stop()
         _ = await collector.value
     }

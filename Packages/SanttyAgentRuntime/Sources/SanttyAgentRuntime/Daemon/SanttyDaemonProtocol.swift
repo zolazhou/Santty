@@ -70,6 +70,7 @@ public enum SanttyDaemonMethod {
     public static let turnCancel = "turn.cancel"
     public static let approvalRespond = "approval.respond"
     public static let questionRespond = "question.respond"
+    public static let sessionRefreshSubscriptionUsage = "session.refreshSubscriptionUsage"
     public static let sessionSetModel = "session.setModel"
     public static let sessionSetPermissionMode = "session.setPermissionMode"
     public static let sessionSwitchProvider = "session.switchProvider"

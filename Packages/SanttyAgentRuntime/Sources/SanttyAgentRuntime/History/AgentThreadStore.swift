@@ -387,6 +387,7 @@ public actor AgentThreadStore {
         event: AgentSessionEvent,
         at now: Date = .now
     ) throws {
+        if case .subscriptionUsageUpdated = event { return }
         let db = try openDatabaseIfNeeded()
         let eventJSON = try encodeJSONString(event)
         try db.run(

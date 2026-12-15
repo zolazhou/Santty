@@ -312,6 +312,9 @@ final class AgentSessionPaneController: PaneControlling {
     private var persistTask: Task<Void, Never>?
     private var modelPickerPopover: AgentModelPickerPopoverController?
     private var modelProbeTasks: [NativeAgentProviderID: Task<Void, Never>] = [:]
+    private var subscriptionPanel: AgentFloatingPanelController?
+    private var subscriptionView: AgentSubscriptionUsageView?
+    private var lastSubscriptionDismissTime: CFAbsoluteTime = 0
     private var contextUsagePopover: AgentContextUsagePopoverController?
     private var lastContextUsageToggleDismissTime: CFAbsoluteTime = 0
     private var permissionPickerPopover: AgentPermissionPickerPopoverController?
@@ -475,6 +478,7 @@ final class AgentSessionPaneController: PaneControlling {
     var hasPresentedFloatingPicker: Bool {
         modelPickerPopover?.isShown == true
             || contextUsagePopover?.isShown == true
+            || subscriptionPanel?.isShown == true
             || permissionPickerPopover?.isShown == true
             || diffReviewController?.isShown == true
             || gitCommitPopover?.isShown == true
@@ -613,6 +617,7 @@ final class AgentSessionPaneController: PaneControlling {
         )
         container.applyTypography(next, notify: false)
         diffReviewController?.contentView.applyTypography(next)
+        updateSubscriptionUsage()
         if let contextUsagePopover, contextUsagePopover.isShown, let usage = state.contextUsage, usage.hasMeaningfulData {
             contextUsagePopover.update(usage: usage, typography: next)
         }
@@ -1495,6 +1500,61 @@ final class AgentSessionPaneController: PaneControlling {
         editor.insertPaletteResult(text, replacing: editor.selectedRange())
     }
 
+    private func updateSubscriptionUsage() {
+        guard let subscriptionPanel, let subscriptionView else { return }
+        guard let usage = state.subscriptionUsage else {
+            subscriptionPanel.close(restoreFocus: false)
+            return
+        }
+        let oldSize = subscriptionView.preferredSize
+        subscriptionView.update(usage, typography: container.composerView.typography)
+        if oldSize != subscriptionView.preferredSize {
+            subscriptionPanel.updateSize(subscriptionView.preferredSize)
+        }
+    }
+
+    private func openSubscriptionUsage() {
+        if let panel = subscriptionPanel, panel.isShown {
+            panel.close()
+            lastSubscriptionDismissTime = 0
+            return
+        }
+        guard CFAbsoluteTimeGetCurrent() - lastSubscriptionDismissTime >= 0.3,
+              let usage = state.subscriptionUsage else { return }
+        closeAllPopovers()
+        let composer = container.composerView
+        let anchor = composer.subscriptionUsageAnchorView
+        let view = AgentSubscriptionUsageView(frame: .zero)
+        view.update(usage, typography: composer.typography)
+        view.onRefresh = { [weak self] in
+            guard let self, let threadID = self.subscribedThreadID else { return }
+            Task { [sessionService] in try? await sessionService.refreshSubscriptionUsage(threadID: threadID) }
+        }
+        let panel = AgentFloatingPanelController(
+            contentView: view, initialSize: view.preferredSize, previousFirstResponder: composer.textView,
+            onKeyDown: { [weak self] event in
+                guard event.keyCode == 53 else { return false }
+                self?.subscriptionPanel?.close()
+                return true
+            },
+            onClose: { [weak self] in
+                guard let self else { return }
+                if let window = anchor.window,
+                   window.convertToScreen(anchor.convert(anchor.bounds, to: nil)).contains(NSEvent.mouseLocation) {
+                    self.lastSubscriptionDismissTime = CFAbsoluteTimeGetCurrent()
+                }
+                self.subscriptionPanel = nil
+                self.subscriptionView = nil
+                self.container.composerView.setSubscriptionPopoverOpen(false)
+            }
+        )
+        subscriptionView = view
+        subscriptionPanel = panel
+        composer.setSubscriptionPopoverOpen(true)
+        panel.show(placement: .aboveView(anchor, alignment: .center), size: view.preferredSize, initialFirstResponder: { nil })
+        view.onRefresh?()
+    }
+
     func openContextUsagePopover() {
         if let existing = contextUsagePopover, existing.isShown {
             existing.close()
@@ -1951,6 +2011,8 @@ final class AgentSessionPaneController: PaneControlling {
             return
         }
         modelPickerPopover?.close()
+        subscriptionPanel?.close()
+        lastSubscriptionDismissTime = 0
         contextUsagePopover?.close()
         lastContextUsageToggleDismissTime = 0
         permissionPickerPopover?.close()
@@ -1995,6 +2057,8 @@ final class AgentSessionPaneController: PaneControlling {
         remoteFilePreviewController?.close()
         remoteFilePreviewController = nil
         modelPickerPopover?.close()
+        subscriptionPanel?.close()
+        lastSubscriptionDismissTime = 0
         contextUsagePopover?.close()
         lastContextUsageToggleDismissTime = 0
         permissionPickerPopover?.close()
@@ -2631,6 +2695,9 @@ final class AgentSessionPaneController: PaneControlling {
         container.composerView.onOpenModelPicker = { [weak self] in
             self?.openModelPicker()
         }
+        container.composerView.onOpenSubscriptionUsage = { [weak self] in
+            self?.openSubscriptionUsage()
+        }
         container.composerView.onOpenContextUsage = { [weak self] in
             self?.openContextUsagePopover()
         }
@@ -2797,6 +2864,7 @@ final class AgentSessionPaneController: PaneControlling {
         container.approvalPanelView.update(pendingApprovals: state.pendingApprovals)
         container.questionPanelView.update(pendingQuestions: state.pendingQuestions)
         container.composerView.update(state: state)
+        updateSubscriptionUsage()
         if let contextUsagePopover, contextUsagePopover.isShown {
             if let usage = state.contextUsage, usage.hasMeaningfulData {
                 contextUsagePopover.update(usage: usage, typography: container.composerView.typography)
@@ -2920,6 +2988,10 @@ actor MainActorAdapterProxy: AgentProviderAdapter {
 
     func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
         try await inner?.respondToQuestion(requestID: requestID, resolution: resolution)
+    }
+
+    func refreshSubscriptionUsage() async {
+        await inner?.refreshSubscriptionUsage()
     }
 
     func setModel(_ modelID: String, reasoningEffort: String?) async throws {

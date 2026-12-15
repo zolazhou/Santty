@@ -422,6 +422,7 @@ public protocol AgentSessionService: AnyObject, Sendable {
     ) async throws -> AgentSessionSubscription
 
     func sendTurn(_ request: AgentSessionSendTurnRequest) async throws
+    func refreshSubscriptionUsage(threadID: UUID) async throws
     func cancelTurn(threadID: UUID) async throws
     func respondToApproval(
         threadID: UUID,

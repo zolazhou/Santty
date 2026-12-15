@@ -12,6 +12,7 @@ public enum ACPProtocol {
         public let serverVersion: String?
         public let capabilities: NativeAgentCapabilities
         public let supportsSessionResumeMethod: Bool
+        public let supportsQuota: Bool
         public let authMethodNames: [String]
     }
 
@@ -353,6 +354,7 @@ public enum ACPProtocol {
             serverVersion: serverVersion,
             capabilities: caps,
             supportsSessionResumeMethod: sessionCaps?["resume"] != nil,
+            supportsQuota: capsObj?["quota"]?.objectValue != nil,
             authMethodNames: authNames
         )
     }

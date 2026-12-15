@@ -11,6 +11,7 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
     private let continuation: AsyncStream<AgentSessionEvent>.Continuation
     private let transportFactory: TransportFactory
 
+    private var subscriptionMonitor: SubscriptionMonitor?
     private var rpcClient: JSONRPCClient?
     private var threadID: String?
     private var workingDirectory: String = ""
@@ -215,6 +216,8 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
             if !skillCommands.isEmpty {
                 continuation.yield(.commandsUpdated(skillCommands))
             }
+            subscriptionMonitor = SubscriptionMonitor(.codex(client), events: continuation)
+            await refreshSubscriptionUsage()
             return result
         } catch {
             await client.close()
@@ -344,9 +347,15 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
         permissionMode = mode
     }
 
+    public func refreshSubscriptionUsage() async {
+        await subscriptionMonitor?.refresh()
+    }
+
     public func stop() async {
         guard !isStopped else { return }
         isStopped = true
+        await subscriptionMonitor?.stop()
+        subscriptionMonitor = nil
         cancelAllPendingApprovals()
         cancelAllPendingQuestions()
         finishTurnWaiter(with: .failure(AgentTransportError("Codex session stopped", kind: .closed)))
@@ -361,11 +370,14 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
 
     // MARK: - Notifications & Server Requests
 
-    private func handleNotification(_ notification: JSONRPCNotification) {
+    private func handleNotification(_ notification: JSONRPCNotification) async {
         let params = notification.params
         let turnID = activeClientTurnID
 
         switch notification.method {
+        case "account/updated", "account/rateLimits/updated":
+            await subscriptionMonitor?.receive(notification)
+
         case "turn/started":
             if let serverID = params?["turn"]?["id"]?.stringValue ?? params?["turnId"]?.stringValue {
                 activeServerTurnID = serverID

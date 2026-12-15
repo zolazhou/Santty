@@ -946,6 +946,11 @@ public actor SanttyDaemonClient: AgentSessionService {
         let _: DaemonEmptyResult = try await call(method: SanttyDaemonMethod.turnSend, params: params)
     }
 
+    public func refreshSubscriptionUsage(threadID: UUID) async throws {
+        let params = try SanttyDaemonWireCodec.encodeValue(DaemonThreadIDParams(threadID: threadID))
+        let _: DaemonEmptyResult = try await call(method: SanttyDaemonMethod.sessionRefreshSubscriptionUsage, params: params)
+    }
+
     public func cancelTurn(threadID: UUID) async throws {
         let params = try SanttyDaemonWireCodec.encodeValue(DaemonThreadIDParams(threadID: threadID))
         let _: DaemonEmptyResult = try await call(method: SanttyDaemonMethod.turnCancel, params: params)

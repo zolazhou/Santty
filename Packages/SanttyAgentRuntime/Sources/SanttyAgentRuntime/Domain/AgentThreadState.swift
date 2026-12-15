@@ -149,6 +149,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     public var selectedReasoningEffort: String?
     public var permissionMode: NativeAgentPermissionMode = .ask
     public var availableCommands: [AgentSlashCommand] = []
+    public var subscriptionUsage: AgentSubscriptionUsage?
     public var contextUsage: AgentContextUsage? = nil
     public var turns: [AgentTurn] = []
     public var pendingApprovals: [AgentApprovalRequest] = []
@@ -257,6 +258,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     }
 
     public mutating func markConnecting() {
+        subscriptionUsage = nil
         connectionState = .connecting
         revision &+= 1
     }
@@ -348,6 +350,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         selectedModelID = nil
         selectedReasoningEffort = nil
         availableCommands = []
+        subscriptionUsage = nil
         contextUsage = nil
         pendingApprovals = []
         pendingQuestions = []
@@ -399,6 +402,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         capabilities = NativeAgentCapabilities()
         availableModels = []
         availableCommands = []
+        subscriptionUsage = nil
         contextUsage = nil
         pendingApprovals = []
         pendingQuestions = []
@@ -504,6 +508,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         selectedModelID = nil
         selectedReasoningEffort = nil
         availableCommands = []
+        subscriptionUsage = nil
         contextUsage = nil
         turns = []
         pendingApprovals = []
@@ -580,6 +585,12 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         case let .permissionModeChanged(mode):
             let changed = updatePermissionMode(mode)
             return (changed, nil)
+
+        case let .subscriptionUsageUpdated(usage):
+            guard subscriptionUsage != usage else { return (false, nil) }
+            subscriptionUsage = usage
+            revision &+= 1
+            return (true, nil)
 
         case let .contextUsageUpdated(usage):
             let nextUsage = usage.hasMeaningfulData ? usage : nil
@@ -811,6 +822,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
                 activeTurnID = turns[turnIndex].id
             }
             if !recoverable {
+                subscriptionUsage = nil
                 connectionState = .failed(message)
             }
             revision &+= 1
@@ -826,6 +838,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             }
             pendingApprovals.removeAll()
             pendingQuestions.removeAll()
+            subscriptionUsage = nil
             connectionState = reason.map { .failed($0) } ?? .closed
             revision &+= 1
             return (true, nil)
@@ -1100,6 +1113,7 @@ public final class AgentThreadState {
     public var selectedReasoningEffort: String? { core.selectedReasoningEffort }
     public var permissionMode: NativeAgentPermissionMode { core.permissionMode }
     public var availableCommands: [AgentSlashCommand] { core.availableCommands }
+    public var subscriptionUsage: AgentSubscriptionUsage? { core.subscriptionUsage }
     public var contextUsage: AgentContextUsage? { core.contextUsage }
     public var turns: [AgentTurn] { core.turns }
     public var pendingApprovals: [AgentApprovalRequest] { core.pendingApprovals }

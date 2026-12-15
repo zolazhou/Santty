@@ -385,6 +385,11 @@ private actor ClientSession {
             try await manager.sendTurn(req)
             return try reply(DaemonEmptyResult())
 
+        case SanttyDaemonMethod.sessionRefreshSubscriptionUsage:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
+            await manager.refreshSubscriptionUsage(threadID: p.threadID)
+            return try reply(DaemonEmptyResult())
+
         case SanttyDaemonMethod.turnCancel:
             let p = try SanttyDaemonWireCodec.decodeValue(DaemonThreadIDParams.self, from: params)
             try await manager.cancelTurn(threadID: p.threadID)

@@ -488,6 +488,7 @@ public enum AgentSessionEvent: Codable, Sendable, Equatable {
     case commandsUpdated([AgentSlashCommand])
     case modelChanged(modelID: String, reasoningEffort: String?)
     case permissionModeChanged(NativeAgentPermissionMode)
+    case subscriptionUsageUpdated(AgentSubscriptionUsage?)
     case contextUsageUpdated(AgentContextUsage)
     case providerSwitched(
         fromProvider: NativeAgentProviderID,

@@ -4,7 +4,7 @@ import Foundation
 /// SQLite instance, idle session reaping, draining support, and global session list broadcasts.
 public actor AgentRuntimeManager {
     public static let protocolVersion = 2
-    public static let binaryVersion = "1.5.1"
+    public static let binaryVersion = "1.5.2"
 
     public let daemonID: String
     public let threadStore: AgentThreadStore
@@ -537,6 +537,10 @@ public actor AgentRuntimeManager {
             throw AgentTransportError("Session is not active for thread \(request.threadID.uuidString)", kind: .closed)
         }
         try await session.sendTurn(request)
+    }
+
+    public func refreshSubscriptionUsage(threadID: UUID) async {
+        await sessions[threadID]?.refreshSubscriptionUsage()
     }
 
     public func cancelTurn(threadID: UUID) async throws {

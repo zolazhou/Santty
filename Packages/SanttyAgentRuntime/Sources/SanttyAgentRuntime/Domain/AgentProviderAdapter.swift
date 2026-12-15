@@ -129,9 +129,11 @@ public protocol AgentProviderAdapter: AnyObject, Sendable {
     func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws
     func setModel(_ modelID: String, reasoningEffort: String?) async throws
     func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws
+    func refreshSubscriptionUsage() async
     func stop() async
 }
 
 public extension AgentProviderAdapter {
+    func refreshSubscriptionUsage() async {}
     func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {}
 }
