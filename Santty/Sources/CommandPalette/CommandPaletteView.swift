@@ -19,6 +19,7 @@ final class CommandPaletteView: NSView {
     }
 
     var onDismiss: (() -> Void)?
+    var onEmptyBackspace: (() -> Bool)?
     var onOutsideClickDismiss: (() -> Void)?
     var onPerformCommand: ((AppCommand) -> Void)?
 
@@ -686,9 +687,8 @@ final class CommandPaletteView: NSView {
                 reloadCurrentPage(preserveSelection: false)
                 return true
             }
-            // Backspace on empty search pops back to parent level (Raycast convention).
-            if event.keyCode == 51, mods.isEmpty, searchField.stringValue.isEmpty, canPopPage {
-                _ = popPage()
+            if event.keyCode == 51, mods.isEmpty, searchField.stringValue.isEmpty,
+               popPage() || onEmptyBackspace?() == true {
                 return true
             }
             // Sub-page specific secondary actions (e.g. ⌘P pin, ⌘⌫ delete).

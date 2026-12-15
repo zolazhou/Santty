@@ -2484,8 +2484,26 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.isViewportFadeMaskActive)
         XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
 
-        // Typing `$` opens the embedded Skills page inside the outer layer.
+        // Backspace edits the search first, then deletes just the slash in the original draft.
         let prefix = "中文😀"
+        let backspace = try XCTUnwrap(Self.makeKeyEvent(keyCode: 51, characters: "\u{7f}"))
+        composer.textView.string = prefix + "后文"
+        composer.textView.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+        composer.textView.insertText("/", replacementRange: composer.textView.selectedRange())
+        let search = try XCTUnwrap(hostWindow.firstResponder as? NSTextView)
+        XCTAssertFalse(search === composer.textView)
+        search.insertText("a", replacementRange: search.selectedRange())
+        XCTAssertFalse(composer.embeddedCommandPaletteView.handleKeyDown(backspace))
+        search.deleteBackward(nil)
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, prefix + "/后文")
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(backspace))
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertTrue(hostWindow.firstResponder === composer.textView)
+        XCTAssertEqual(composer.textView.string, prefix + "后文")
+        XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: prefix.utf16.count, length: 0))
+
+        // Typing `$` opens the embedded Skills page inside the outer layer.
         composer.textView.string = prefix + "后文"
         composer.textView.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
         composer.textView.insertText("$", replacementRange: composer.textView.selectedRange())

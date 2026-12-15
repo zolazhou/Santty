@@ -2676,6 +2676,16 @@ final class AgentSessionPaneController: PaneControlling {
         container.composerView.onCommandPaletteDismiss = { [weak self] restoreFocus in
             self?.dismissEmbeddedCommandPalette(restoreFocus: restoreFocus)
         }
+        container.composerView.embeddedCommandPaletteView.onEmptyBackspace = { [weak self] in
+            guard let self, case let .slashCommand(range, "") = self.paletteTrigger else { return false }
+            self.dismissEmbeddedCommandPalette()
+            let editor = self.container.composerView.textView
+            if editor.selectedRange() == NSRange(location: NSMaxRange(range), length: 0),
+               let token = Range(range, in: editor.string), editor.string[token] == "/" {
+                editor.deleteBackward(nil)
+            }
+            return true
+        }
         container.composerView.onCommandPalettePerformCommand = { [weak self] command in
             guard let self else { return }
             let trigger = self.paletteTrigger
