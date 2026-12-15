@@ -747,6 +747,12 @@ final class SanttyTests: XCTestCase {
                     XCTAssertEqual(effect.style, view === composer.outerCardAnchorView ? .clear : .regular)
                     XCTAssertEqual(effect.frame, view === toolbar ? toolbar.workspaceSwitcher.frame : view.bounds)
                     XCTAssertNil(effect.hitTest(.zero))
+                    if view === composer.outerCardAnchorView {
+                        composer.showCommandPalette(page: AgentSessionsPalettePage.emptyPlaceholder())
+                        XCTAssertEqual(effect.style, .regular)
+                        composer.hideCommandPalette()
+                        XCTAssertEqual(effect.style, .clear)
+                    }
                 }
             }
             for button in actions + viewer.reviewButtons + [git, close] {
@@ -766,7 +772,7 @@ final class SanttyTests: XCTestCase {
             XCTAssertEqual(inner.layer?.borderWidth, 1.5)
             composer.setPaneFileDragActive(false)
             XCTAssertEqual(inner.layer?.backgroundColor, glass ? nil : NSColor.white.withAlphaComponent(0.085).cgColor)
-            XCTAssertEqual(inner.layer?.borderColor, NSColor.white.withAlphaComponent(glass ? 0.07 : 0.13).cgColor)
+            XCTAssertEqual(inner.layer?.borderColor, NSColor.white.withAlphaComponent(glass ? 0.18 : 0.13).cgColor)
             XCTAssertEqual(inner.layer?.borderWidth, 1)
         }
     }

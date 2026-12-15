@@ -220,6 +220,10 @@ private final class AgentImageLightboxPanel: NSPanel {
 @MainActor
 private final class AgentImageLightboxView: NSView {
     private let backdropView = NSView()
+    private let sidebar = NSScrollView()
+    private let strip = FlippedContainerView()
+    private var thumbnails: [AgentImageThumbnailTile] = []
+    private var pendingSelection: Int?
     private let imageFrameView = NSView()
     private let imageView = NSImageView()
     private let closeButton = NSButton(title: "", target: nil, action: nil)
@@ -296,7 +300,27 @@ private final class AgentImageLightboxView: NSView {
         button.action = action
     }
 
+    func configureSidebar(paths: [String], captions: [String: String], onSelect: @escaping (Int) -> Void) {
+        sidebar.hasVerticalScroller = true
+        sidebar.scrollerStyle = .overlay
+        sidebar.drawsBackground = false
+        sidebar.documentView = strip
+        addSubview(sidebar)
+        for (index, path) in paths.enumerated() {
+            let tile = AgentImageThumbnailTile()
+            tile.configure(imagePath: path, caption: captions[path])
+            tile.onTap = { onSelect(index) }
+            strip.addSubview(tile)
+            thumbnails.append(tile)
+        }
+    }
+
     func display(imagePath: String, index: Int, totalCount: Int) {
+        for (i, tile) in thumbnails.enumerated() {
+            tile.isSelected = i == index
+            tile.setAccessibilitySelected(tile.isSelected)
+        }
+        pendingSelection = index
         let url = URL(fileURLWithPath: imagePath)
         let loaded = NSImage(contentsOf: url)
         imageView.image = loaded
@@ -333,6 +357,7 @@ private final class AgentImageLightboxView: NSView {
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         if !imageFrameView.frame.contains(pt)
+            && !sidebar.frame.contains(pt)
             && !closeButton.frame.contains(pt)
             && (!showNavigation || (!prevButton.frame.contains(pt) && !nextButton.frame.contains(pt))) {
             onDismiss?()
@@ -359,6 +384,22 @@ private final class AgentImageLightboxView: NSView {
     override func layout() {
         super.layout()
         backdropView.frame = bounds
+        let sidebarWidth = thumbnails.isEmpty ? 0 : min(168, floor(bounds.width * 0.24))
+        if !thumbnails.isEmpty {
+            sidebar.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: bounds.height)
+            let width = max(1, sidebarWidth - 24)
+            let height = AgentImageThumbnailTile.heightWithCaption(width: width)
+            let stride = height + 10
+            strip.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: CGFloat(thumbnails.count) * stride + 18)
+            for (index, tile) in thumbnails.enumerated() {
+                tile.frame = NSRect(x: 12, y: 14 + CGFloat(index) * stride, width: width, height: height)
+            }
+            if let index = pendingSelection {
+                strip.scrollToVisible(thumbnails[index].frame.insetBy(dx: 0, dy: -6))
+                pendingSelection = nil
+            }
+        }
+        let previewWidth = bounds.width - sidebarWidth
 
         let closeSize: CGFloat = 32
         closeButton.frame = NSRect(x: bounds.width - closeSize - 18, y: 18, width: closeSize, height: closeSize)
@@ -366,15 +407,15 @@ private final class AgentImageLightboxView: NSView {
         let navSize: CGFloat = 34
         prevButton.layer?.cornerRadius = navSize / 2
         nextButton.layer?.cornerRadius = navSize / 2
-        prevButton.frame = NSRect(x: 18, y: floor((bounds.height - navSize) / 2), width: navSize, height: navSize)
+        prevButton.frame = NSRect(x: sidebarWidth + 18, y: floor((bounds.height - navSize) / 2), width: navSize, height: navSize)
         nextButton.frame = NSRect(x: bounds.width - navSize - 18, y: floor((bounds.height - navSize) / 2), width: navSize, height: navSize)
 
         let captionH: CGFloat = 26
         let textW = ceil(captionLabel.attributedStringValue.size().width)
-        let pillW = min(max(120, textW + 28), max(120, bounds.width - 80))
+        let pillW = min(max(120, textW + 36), max(120, previewWidth - 80))
         captionPill.layer?.cornerRadius = captionH / 2
         captionPill.frame = NSRect(
-            x: floor((bounds.width - pillW) / 2),
+            x: sidebarWidth + floor((previewWidth - pillW) / 2),
             y: bounds.height - captionH - 18,
             width: pillW,
             height: captionH
@@ -390,7 +431,7 @@ private final class AgentImageLightboxView: NSView {
         let horizontalInset: CGFloat = showNavigation ? 68 : 48
         let topInset: CGFloat = 56
         let bottomInset: CGFloat = 60
-        let maxW = max(120, bounds.width - horizontalInset * 2)
+        let maxW = max(64, previewWidth - horizontalInset * 2)
         let maxH = max(120, bounds.height - topInset - bottomInset)
 
         let naturalW = max(1, currentImageSize.width)
@@ -402,7 +443,7 @@ private final class AgentImageLightboxView: NSView {
 
         let availH = bounds.height - topInset - bottomInset
         imageFrameView.frame = NSRect(
-            x: floor((bounds.width - drawW) / 2),
+            x: sidebarWidth + floor((previewWidth - drawW) / 2),
             y: topInset + floor((availH - drawH) / 2),
             width: drawW,
             height: drawH
@@ -417,7 +458,7 @@ private final class AgentImageLightboxView: NSView {
 
     private func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            backdropView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.82).cgColor
+            backdropView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.97).cgColor
             imageFrameView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
             imageFrameView.layer?.borderWidth = 1
             imageFrameView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
@@ -459,6 +500,7 @@ final class AgentImagePreviewController {
         imagePaths: [String],
         initialIndex: Int = 0,
         in window: NSWindow?,
+        sidebarCaptions: [String: String]? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         guard !imagePaths.isEmpty else { return }
@@ -489,6 +531,11 @@ final class AgentImagePreviewController {
         view.autoresizingMask = [.width, .height]
         view.onDismiss = { [weak self] in self?.dismiss() }
         view.onStep = { [weak self] delta in self?.step(by: delta) }
+        if let sidebarCaptions {
+            view.configureSidebar(paths: imagePaths, captions: sidebarCaptions) { [weak self] index in
+                self?.select(index)
+            }
+        }
         view.display(imagePath: imagePaths[self.currentIndex], index: self.currentIndex, totalCount: imagePaths.count)
         lightboxPanel.contentView = view
 
@@ -511,7 +558,12 @@ final class AgentImagePreviewController {
 
     func step(by delta: Int) {
         guard imagePaths.count > 1 else { return }
-        currentIndex = (currentIndex + delta + imagePaths.count) % imagePaths.count
+        select((currentIndex + delta + imagePaths.count) % imagePaths.count)
+    }
+
+    private func select(_ index: Int) {
+        guard imagePaths.indices.contains(index) else { return }
+        currentIndex = index
         contentView?.display(imagePath: imagePaths[currentIndex], index: currentIndex, totalCount: imagePaths.count)
     }
 

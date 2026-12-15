@@ -515,15 +515,18 @@ final class SelectableDisplayTextView: NSTextView {
     }
 }
 
-// MARK: - User Message Image Thumbnail Tile
+// MARK: - Timeline and Preview Image Thumbnails
 
 @MainActor
-private final class AgentUserImageThumbnailTile: NSView {
+final class AgentImageThumbnailTile: NSView {
     private let imageLayerView = NSView()
     private let fallbackIconView = NSImageView()
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var hasThumbnail = false
+    private let captionLabel = NSTextField(labelWithString: "")
+    private nonisolated static let captionHeight: CGFloat = 24
+    var isSelected = false { didSet { updateAppearance() } }
 
     var onTap: (() -> Void)?
 
@@ -549,17 +552,33 @@ private final class AgentUserImageThumbnailTile: NSView {
         fallbackIconView.isHidden = true
         addSubview(fallbackIconView)
 
+        captionLabel.alignment = .center
+        captionLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        captionLabel.lineBreakMode = .byTruncatingMiddle
+        captionLabel.isHidden = true
+        addSubview(captionLabel)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+
         updateAppearance()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func configure(imagePath: String) {
+    nonisolated static func heightWithCaption(width: CGFloat) -> CGFloat {
+        floor(width * 0.625) + captionHeight
+    }
+
+    func configure(imagePath: String, caption: String? = nil) {
+        captionLabel.stringValue = caption ?? ""
+        captionLabel.isHidden = caption == nil
+        imageLayerView.layer?.contentsGravity = caption == nil ? .resizeAspectFill : .resizeAspect
         let filename = (imagePath as NSString).lastPathComponent
         toolTip = filename.isEmpty ? imagePath : filename
+        setAccessibilityLabel(caption ?? toolTip)
 
-        if let cgImage = AgentImageThumbnailCache.shared.thumbnail(for: imagePath, maxPixelSize: 320) {
+        if let cgImage = AgentImageThumbnailCache.shared.thumbnail(for: imagePath, maxPixelSize: caption == nil ? 320 : 480) {
             hasThumbnail = true
             imageLayerView.isHidden = false
             imageLayerView.layer?.contents = cgImage
@@ -576,11 +595,14 @@ private final class AgentUserImageThumbnailTile: NSView {
 
     override func layout() {
         super.layout()
-        imageLayerView.frame = bounds
+        let captionHeight = captionLabel.isHidden ? 0 : Self.captionHeight
+        let height = max(0, bounds.height - captionHeight)
+        imageLayerView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
+        captionLabel.frame = NSRect(x: 6, y: height + 3, width: max(0, bounds.width - 12), height: 17)
         let iconSize: CGFloat = min(28, floor(min(bounds.width, bounds.height) * 0.42))
         fallbackIconView.frame = NSRect(
             x: floor((bounds.width - iconSize) / 2),
-            y: floor((bounds.height - iconSize) / 2),
+            y: floor((height - iconSize) / 2),
             width: iconSize,
             height: iconSize
         )
@@ -615,6 +637,15 @@ private final class AgentUserImageThumbnailTile: NSView {
         updateAppearance()
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onTap?()
+        return onTap != nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         onTap?()
     }
@@ -627,8 +658,69 @@ private final class AgentUserImageThumbnailTile: NSView {
     private func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.white.withAlphaComponent(hasThumbnail ? 0.04 : 0.07).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = NSColor.white.withAlphaComponent(isHovered ? 0.34 : 0.14).cgColor
+            layer?.borderWidth = isSelected ? 2 : 1
+            layer?.borderColor = isSelected ? NSColor.controlAccentColor.cgColor
+                : NSColor.white.withAlphaComponent(isHovered ? 0.34 : 0.14).cgColor
+        }
+    }
+}
+
+@MainActor
+final class AgentOutputImagesCellView: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("AgentOutputImages")
+    private var tiles: [AgentImageThumbnailTile] = []
+    private var typography = AgentPaneTypography.default
+    private var indentLevel = 0
+    var onPreview: ((String) -> Void)?
+    override var isFlipped: Bool { true }
+
+    func configure(images: [AgentOutputImage], typography: AgentPaneTypography, indentLevel: Int) {
+        self.typography = typography
+        self.indentLevel = indentLevel
+        while tiles.count > images.count { tiles.removeLast().removeFromSuperview() }
+        for (index, image) in images.enumerated() {
+            if tiles.count == index {
+                let tile = AgentImageThumbnailTile()
+                addSubview(tile)
+                tiles.append(tile)
+            }
+            tiles[index].configure(imagePath: image.path, caption: image.caption)
+            tiles[index].onTap = { [weak self] in self?.onPreview?(image.path) }
+        }
+        needsLayout = true
+    }
+
+    private struct Grid {
+        let x: CGFloat
+        let columns: Int
+        let width: CGFloat
+        let height: CGFloat
+        let gap: CGFloat = 8
+
+        init(count: Int, width: CGFloat, typography: AgentPaneTypography, indentLevel: Int) {
+            let col = AgentColumnMetrics.timelineColumnFrame(in: width, typography: typography, indentLevel: indentLevel)
+            x = col.x
+            columns = max(1, min(count, Int((col.width + gap) / (144 + gap))))
+            self.width = min(240, floor((col.width + gap) / CGFloat(columns)) - gap)
+            height = AgentImageThumbnailTile.heightWithCaption(width: self.width)
+        }
+    }
+
+    static func requiredHeight(count: Int, width: CGFloat, typography: AgentPaneTypography, indentLevel: Int) -> CGFloat {
+        let grid = Grid(count: count, width: width, typography: typography, indentLevel: indentLevel)
+        let rows = (count + grid.columns - 1) / grid.columns
+        return CGFloat(rows) * (grid.height + grid.gap) + grid.gap
+    }
+
+    override func layout() {
+        super.layout()
+        let grid = Grid(count: tiles.count, width: bounds.width, typography: typography, indentLevel: indentLevel)
+        for (index, tile) in tiles.enumerated() {
+            tile.frame = NSRect(
+                x: grid.x + CGFloat(index % grid.columns) * (grid.width + grid.gap),
+                y: grid.gap + CGFloat(index / grid.columns) * (grid.height + grid.gap),
+                width: grid.width, height: grid.height
+            )
         }
     }
 }
@@ -745,7 +837,7 @@ private final class TimelineActionButton: NSButton {
 final class AgentUserMessageCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("AgentUserMessageCell")
 
-    private var thumbnailTiles: [AgentUserImageThumbnailTile] = []
+    private var thumbnailTiles: [AgentImageThumbnailTile] = []
     private let bubbleView = FlippedContainerView()
     private let textView = SelectableDisplayTextView()
     private let footerView = FlippedContainerView()
@@ -999,7 +1091,7 @@ final class AgentUserMessageCellView: NSTableCellView {
 
     private func syncThumbnailTiles() {
         while thumbnailTiles.count < currentImagePaths.count {
-            let tile = AgentUserImageThumbnailTile()
+            let tile = AgentImageThumbnailTile()
             addSubview(tile)
             thumbnailTiles.append(tile)
         }

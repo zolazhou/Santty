@@ -2609,6 +2609,7 @@ final class AgentSessionPaneController: PaneControlling {
         container.timelineView.onRetryConnection = { [weak self] in
             self?.connect()
         }
+        container.timelineView.isRemote = isRemote
         container.timelineView.onOpenFileLink = { [weak self] link in
             guard let self else { return }
             if self.isRemote {

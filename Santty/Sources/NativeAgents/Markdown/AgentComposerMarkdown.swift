@@ -2,7 +2,7 @@ import AppKit
 import Markdown
 
 // swift-markdown reports UTF-8 columns; AppKit edits and selections use UTF-16.
-private struct ComposerSourceMap {
+struct MarkdownSourceMap {
     let source: NSString
     private let lineStarts: [Int]
     private let offsets: [Int]
@@ -134,7 +134,7 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
             let source = editor.string
             if !source.isEmpty {
                 let document = Document(parsing: source, options: .disableSmartOpts)
-                style(document, map: ComposerSourceMap(source), storage: storage, scheme: scheme)
+                style(document, map: MarkdownSourceMap(source), storage: storage, scheme: scheme)
             }
         }
         for index in markers.indices {
@@ -160,7 +160,7 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
     }
 
     private func style(
-        _ node: any Markup, map: ComposerSourceMap, storage: NSTextStorage, scheme: MarkdownColorScheme
+        _ node: any Markup, map: MarkdownSourceMap, storage: NSTextStorage, scheme: MarkdownColorScheme
     ) {
         defer {
             for child in node.children { style(child, map: map, storage: storage, scheme: scheme) }

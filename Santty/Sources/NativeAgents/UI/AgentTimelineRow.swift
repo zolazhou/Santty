@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 
 /// An individual step displayed inside an `AgentActivityGroup` (either a reasoning block
 /// or a tool call). Absorbing thinking steps into the group keeps a contiguous work segment
@@ -49,6 +50,7 @@ enum AgentTimelineRow: Equatable {
     case userMessage(id: String, text: String, imagePaths: [String], timestamp: Date)
     case turnWorkHeader(id: String, title: String, isExpanded: Bool)
     case markdownProse(id: String, source: String, isFinal: Bool, indentLevel: Int = 0)
+    case outputImages(id: String, images: [AgentOutputImage], indentLevel: Int)
     case markdownDivider(id: String, indentLevel: Int = 0)
     case markdownTable(id: String, source: String, isFinal: Bool, indentLevel: Int = 0)
     case codeBlock(id: String, language: String?, code: String, isFinal: Bool, indentLevel: Int = 0)
@@ -92,6 +94,7 @@ enum AgentTimelineRow: Equatable {
         case let .userMessage(id, _, _, _): id
         case let .turnWorkHeader(id, _, _): id
         case let .markdownProse(id, _, _, _): id
+        case let .outputImages(id, _, _): id
         case let .markdownDivider(id, _): id
         case let .markdownTable(id, _, _, _): id
         case let .codeBlock(id, _, _, _, _): id
@@ -135,7 +138,8 @@ enum AgentTimelineRow: Equatable {
         turns: [AgentTurn],
         expandedRowIDs: Set<String>,
         forkOrigin: AgentThreadForkOrigin? = nil,
-        originAvailable: Bool = false
+        originAvailable: Bool = false,
+        outputImages: AgentOutputImageResolver? = nil
     ) -> (rows: [AgentTimelineRow], turnAnchors: [AgentTimelineTurnAnchor]) {
         var rows: [AgentTimelineRow] = []
         rows.reserveCapacity(turns.count * 4)
@@ -205,6 +209,8 @@ enum AgentTimelineRow: Equatable {
                     to: &rows
                 )
             }
+
+            outputImages?.expandProse(in: &rows, startingAt: turnStartRow)
 
             if turn.status.isActive && turn.items.isEmpty {
                 rows.append(.turnStatus(id: "status:\(turn.id)", status: turn.status))
@@ -705,5 +711,115 @@ enum AgentTimelineRow: Equatable {
                 ))
             }
         }
+    }
+}
+
+struct AgentOutputImage: Equatable {
+    let path: String
+    let caption: String
+}
+
+/// One resolver per local timeline. Reuse parsed blocks while later turns stream.
+final class AgentOutputImageResolver {
+    let workingDirectory: String
+    private enum Part {
+        case text(String)
+        case image(AgentOutputImage)
+    }
+    private var cache: [String: [Part]] = [:]
+
+    init(workingDirectory: String) {
+        self.workingDirectory = workingDirectory
+    }
+
+    func expandProse(in rows: inout [AgentTimelineRow], startingAt start: Int) {
+        var expanded: [AgentTimelineRow] = []
+        var pending: [AgentOutputImage] = []
+        var groupID = ""
+        var groupIndent = 0
+        func flushImages() {
+            guard !pending.isEmpty else { return }
+            expanded.append(.outputImages(id: groupID, images: pending, indentLevel: groupIndent))
+            pending = []
+        }
+
+        var cursor = start
+        for index in start..<rows.count {
+            guard case let .markdownProse(id, source, isFinal, indent) = rows[index],
+                  source.contains("](") else { continue }
+            let parts = cache[source] ?? split(source)
+            if isFinal, cache[source] == nil {
+                if cache.count >= 512 { cache.removeAll(keepingCapacity: true) }
+                cache[source] = parts
+            }
+            guard !parts.isEmpty else { continue }
+            if cursor != index || groupIndent != indent { flushImages() }
+            expanded.append(contentsOf: rows[cursor..<index])
+            cursor = index + 1
+            for (offset, part) in parts.enumerated() {
+                let partID = "\(id):\(offset)"
+                switch part {
+                case let .text(text):
+                    flushImages()
+                    expanded.append(.markdownProse(id: partID, source: text, isFinal: isFinal, indentLevel: indent))
+                case let .image(image):
+                    if pending.isEmpty {
+                        groupID = partID
+                        groupIndent = indent
+                    }
+                    pending.append(image)
+                }
+            }
+        }
+        guard cursor > start else { return }
+        flushImages()
+        rows.replaceSubrange(start..<cursor, with: expanded)
+    }
+
+    private func split(_ source: String) -> [Part] {
+        let map = MarkdownSourceMap(source)
+        var parts: [Part] = []
+        var cursor = 0
+        func appendText(until end: Int, beforeImage: Bool) {
+            let text = map.source.substring(with: NSRange(location: cursor, length: end - cursor))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            if beforeImage, !parts.isEmpty, ["·", "•", "|", ",", "，", "、"].contains(text) { return }
+            parts.append(.text(text))
+        }
+        func visit(_ node: any Markup) {
+            let destination: String?
+            let label: String
+            switch node {
+            case let image as Markdown.Image:
+                destination = image.source
+                label = image.plainText
+            case let link as Link:
+                destination = link.destination
+                label = link.plainText
+            default:
+                for child in node.children { visit(child) }
+                return
+            }
+            guard let link = MarkdownFileLink.parse(destination: destination),
+                  AgentUserImageExtractor.isImageFilePath(link.filePath),
+                  let url = link.resolvedFileURL(relativeTo: workingDirectory),
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
+
+            // Consume formatting and list markers that wrap only this image.
+            var span = node
+            while let parent = span.parent, parent.childCount == 1, !(parent is Document) {
+                span = parent
+            }
+            guard let range = map.range(span.range), range.location >= cursor else { return }
+            appendText(until: range.location, beforeImage: true)
+            let caption = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            parts.append(.image(AgentOutputImage(path: url.path, caption: caption.isEmpty ? url.lastPathComponent : caption)))
+            cursor = NSMaxRange(range)
+        }
+        visit(Document(parsing: source))
+        guard !parts.isEmpty else { return [] }
+        appendText(until: map.source.length, beforeImage: false)
+        return parts
     }
 }

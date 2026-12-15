@@ -536,6 +536,33 @@ final class NativeAgentsPhase3Tests: XCTestCase {
 
     // MARK: - Subscription usage
 
+    @MainActor
+    func testSingleSubscriptionWindowFitsWithoutScrolling() throws {
+        let usage = try XCTUnwrap(AgentSubscriptionUsage.codex(.object([
+            "rateLimits": .object(["planType": .string("pro"), "primary": .object([
+                "usedPercent": .int(5), "windowDurationMins": .int(10080), "resetsAt": .int(1893456000)
+            ])])
+        ])))
+        let view = AgentSubscriptionUsageView(frame: .zero)
+        view.update(usage, typography: .init(baseFontSize: 20))
+        let panel = AgentFloatingPanel(contentView: AgentFloatingPanelContainerView(contentView: view),
+                                       initialSize: view.preferredSize)
+        panel.setContentSize(view.preferredSize)
+        panel.layoutIfNeeded()
+        let scroll = try XCTUnwrap(view.subviews.compactMap { $0 as? NSScrollView }.first)
+        let rows = try XCTUnwrap(scroll.documentView)
+        XCTAssertFalse(scroll.automaticallyAdjustsContentInsets)
+        XCTAssertEqual(scroll.documentVisibleRect, rows.bounds)
+        let labels = rows.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(labels.contains("Remaining quota · Pro"))
+        XCTAssertTrue(labels.contains("95%"))
+        let bars = rows.subviews.compactMap { $0 as? NSBox }
+        let track = try XCTUnwrap(bars.first)
+        let fill = try XCTUnwrap(bars.last)
+        XCTAssertEqual(fill.frame.width, track.frame.width * 0.95, accuracy: 0.5)
+        XCTAssertEqual(fill.fillColor, AgentContextUsageFormatter.ringColor(for: 0.05))
+    }
+
     func testCodexQuotaMergesSparseUpdatesAndKeepsModelBucketsSeparate() throws {
         let initial = try XCTUnwrap(AgentSubscriptionUsage.codex(.object([
             "rateLimits": .object(["primary": .object(["usedPercent": .int(88)])]),
@@ -636,7 +663,8 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         composer.update(state: state)
         composer.layoutSubtreeIfNeeded()
         XCTAssertFalse(anchor.isHidden)
-        XCTAssertTrue(anchor.toolTip?.contains("13%") == true)
+        XCTAssertTrue(anchor.toolTip?.contains("88% remaining") == true)
+        XCTAssertEqual(anchor.accessibilityLabel(), anchor.toolTip)
         XCTAssertGreaterThanOrEqual(anchor.frame.minX, composer.contextUsageFrame.maxX)
         let full = anchor.frame.width
         XCTAssertGreaterThan(full, anchor.frame.height)
@@ -645,7 +673,7 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         XCTAssertGreaterThan(panel.preferredSize.height, 150)
         state.apply(.modelChanged(modelID: "claude-opus", reasoningEffort: nil))
         composer.update(state: state)
-        XCTAssertTrue(anchor.toolTip?.contains("88%") == true)
+        XCTAssertTrue(anchor.toolTip?.contains("13% remaining") == true)
         var sawCompact = false
         for width in stride(from: 420, through: 140, by: -10) {
             composer.setFrameSize(NSSize(width: width, height: 120))

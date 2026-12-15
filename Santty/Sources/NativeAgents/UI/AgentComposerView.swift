@@ -1225,10 +1225,12 @@ private final class AgentContextUsagePopoverView: NSView {
 }
 
 private extension AgentSubscriptionUsage.Window {
-    var percentText: String {
-        if usedPercent > 0 && usedPercent < 1 { return "<1%" }
-        if usedPercent < 100 && usedPercent > 99 { return ">99%" }
-        return "\(Int(usedPercent.rounded()))%"
+    var remainingPercent: Double { 100 - usedPercent }
+
+    var remainingPercentText: String {
+        if remainingPercent > 0 && remainingPercent < 1 { return "<1%" }
+        if remainingPercent < 100 && remainingPercent > 99 { return ">99%" }
+        return "\(Int(remainingPercent.rounded()))%"
     }
 }
 
@@ -1248,16 +1250,17 @@ final class AgentSubscriptionUsageView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.documentView = rows
         addSubview(scroll)
         addSubview(footer)
-        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh subscription usage")
+        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh remaining quota")
         refresh.isBordered = false
         refresh.contentTintColor = SanttyColors.textSecondary
-        refresh.toolTip = "Refresh subscription usage"
+        refresh.toolTip = "Refresh remaining quota"
         refresh.target = self
         refresh.action = #selector(refreshTapped)
         addSubview(refresh)
@@ -1292,12 +1295,12 @@ final class AgentSubscriptionUsageView: NSView {
         }
 
         let plan = usage.plan.map { " · " + $0.replacingOccurrences(of: "_", with: " ").capitalized } ?? ""
-        label("Subscription usage" + plan, size: 13, color: SanttyColors.textPrimary, bold: true)
+        label("Remaining quota" + plan, size: 13, color: SanttyColors.textPrimary, bold: true)
         y += ceil(25 * scale)
         for window in usage.windows {
-            let fraction = window.usedPercent / 100
+            let usedFraction = window.usedPercent / 100
             label("\(window.pool) · \(window.label)", color: SanttyColors.textPrimary, reserve: 57)
-            label(window.percentText, color: AgentContextUsageFormatter.accentTextColor(for: fraction),
+            label(window.remainingPercentText, color: AgentContextUsageFormatter.accentTextColor(for: usedFraction),
                   bold: true, right: true)
             y += ceil(20 * scale)
             for fill in [false, true] {
@@ -1305,8 +1308,8 @@ final class AgentSubscriptionUsageView: NSView {
                 bar.boxType = .custom
                 bar.borderWidth = 0
                 bar.cornerRadius = 2 * scale
-                bar.fillColor = fill ? AgentContextUsageFormatter.ringColor(for: fraction) : .white.withAlphaComponent(0.12)
-                bar.frame = NSRect(x: pad, y: y, width: inner * (fill ? CGFloat(fraction) : 1), height: 4 * scale)
+                bar.fillColor = fill ? AgentContextUsageFormatter.ringColor(for: usedFraction) : .white.withAlphaComponent(0.12)
+                bar.frame = NSRect(x: pad, y: y, width: inner * (fill ? CGFloat(window.remainingPercent / 100) : 1), height: 4 * scale)
                 rows.addSubview(bar)
             }
             y += ceil(9 * scale)
@@ -1612,7 +1615,9 @@ final class AgentComposerView: NSView {
     let questionPanelView = AgentQuestionPanelView(presentationMode: .embedded)
     let completionPanelView = AgentComposerCompletionPanelView(presentationMode: .embedded)
     let embeddedCommandPaletteView = CommandPaletteView(presentationMode: .embedded)
-    private(set) var isCommandPaletteVisible = false
+    private(set) var isCommandPaletteVisible = false {
+        didSet { updateAppearance() }
+    }
     var isShowingEmbeddedCompletion: Bool { !isCommandPaletteVisible && !completionPanelView.items.isEmpty }
     var isShowingEmbeddedApproval: Bool { !isCommandPaletteVisible && completionPanelView.items.isEmpty && approvalPanelView.hasPendingApproval }
     var isShowingEmbeddedQuestion: Bool { !isCommandPaletteVisible && completionPanelView.items.isEmpty && !approvalPanelView.hasPendingApproval && questionPanelView.hasPendingQuestion }
@@ -2222,16 +2227,16 @@ final class AgentComposerView: NSView {
         if let usage = state.subscriptionUsage {
             let primary = usage.primary(for: state.selectedModelID)
             hasSubscriptionPercent = primary != nil
-            let percent = primary?.percentText ?? ""
+            let percent = primary?.remainingPercentText ?? ""
             let title = NSAttributedString(string: percent, attributes: [
                 .font: typography.monospacedDigitFont(ofSize: typography.composerContextUsageFontSize, weight: .medium),
                 .foregroundColor: AgentContextUsageFormatter.accentTextColor(for: primary.map { $0.usedPercent / 100 }),
             ])
             subscriptionPill.configure(leadingSymbol: "chart.bar.fill", attributedTitle: title,
                                        showsChevron: false, chromeScale: typography.chromeScale)
-            let detail = primary.map { "\n\($0.pool) · \($0.label) · \(percent) used" } ?? ""
-            subscriptionPill.toolTip = "Subscription usage" + detail
-            subscriptionPill.setAccessibilityLabel("Subscription usage" + detail)
+            let detail = primary.map { "\n\($0.pool) · \($0.label) · \(percent) remaining" } ?? ""
+            subscriptionPill.toolTip = "Subscription quota" + detail
+            subscriptionPill.setAccessibilityLabel(subscriptionPill.toolTip)
         } else {
             subscriptionPill.toolTip = nil
             subscriptionPill.isHidden = true
@@ -2326,7 +2331,7 @@ final class AgentComposerView: NSView {
         }
         let background = outerCardView.updateGlassBackground(cornerRadius: 16)
         if #available(macOS 26.0, *), let effect = background as? NSGlassEffectView {
-            effect.style = .clear
+            effect.style = isCommandPaletteVisible ? .regular : .clear
         }
         let glass = background != nil
         outerGlassView.isHidden = glass
@@ -2346,7 +2351,7 @@ final class AgentComposerView: NSView {
             } else {
                 innerCardView.layer?.backgroundColor = glass ? nil : NSColor.white.withAlphaComponent(0.085).cgColor
                 innerCardView.layer?.borderWidth = 1
-                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(glass ? 0.07 : 0.13).cgColor
+                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(glass ? 0.18 : 0.13).cgColor
             }
             attachmentDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         }

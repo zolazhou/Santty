@@ -639,13 +639,7 @@ final class AgentActivityTimelineTests: XCTestCase {
     }
 
     @MainActor
-    func testUserMessageCellHeightsAndLightboxDismissesOnEscape() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("santty-preview-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Create a real 16x16 PNG image on disk
-        let imgURL = dir.appendingPathComponent("sample.png")
+    private func samplePNG() throws -> Data {
         let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: 16,
@@ -658,7 +652,102 @@ final class AgentActivityTimelineTests: XCTestCase {
             bytesPerRow: 0,
             bitsPerPixel: 0
         ))
-        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    @MainActor
+    func testOutputImagesPreserveProseGroupNeighborsAndOpenOnlyThisTurn() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let data = try samplePNG()
+        for name in ["before shot.png", "after.png", "other.png", "mid.png", "input.png"] {
+            try data.write(to: dir.appendingPathComponent(name))
+        }
+        let state = AgentThreadState(providerID: .codex, workingDirectory: dir.path)
+        state.beginUserTurn(turnID: "old", text: "Previous")
+        state.apply(.textDelta(turnID: "old", itemID: "1", delta: "[Other](other.png)"))
+        state.apply(.turnCompleted(turnID: "old", stopReason: .endTurn, usage: nil))
+        state.beginUserTurn(turnID: "new", text: "Compare", imagePaths: [dir.appendingPathComponent("input.png").path])
+        state.apply(.textDelta(turnID: "new", itemID: "mid", delta: "![Progress](mid.png)"))
+        state.apply(.thinkingDelta(turnID: "new", itemID: "thought", delta: "Thinking"))
+        let reply = "已修复。 **[修复前](before%20shot.png)** · ![修复后](after.png)\n\n[另一张](before%20shot.png)\n\n验证通过。"
+        state.apply(.textDelta(turnID: "new", itemID: "1", delta: reply))
+        state.apply(.turnCompleted(turnID: "new", stopReason: .endTurn, usage: nil))
+        let result = AgentTimelineRow.flattenWithTurnAnchors(
+            turns: state.turns, expandedRowIDs: [], outputImages: AgentOutputImageResolver(workingDirectory: dir.path)
+        )
+        let index = try XCTUnwrap(result.turnAnchors.last?.rowRange.first { row in
+            if case .outputImages = result.rows[row] { return true }
+            return false
+        })
+        guard case .markdownProse(_, "已修复。", _, _) = result.rows[index - 1],
+              case let .outputImages(_, images, _) = result.rows[index],
+              case .markdownProse(_, "验证通过。", _, _) = result.rows[index + 1] else {
+            return XCTFail("Expected a single inline group between the surrounding paragraphs")
+        }
+        XCTAssertEqual(images.map(\.caption), ["修复前", "修复后", "另一张"])
+        for anchor in result.turnAnchors {
+            XCTAssertEqual(Set(result.rows[anchor.rowRange].map(\.id)).count, anchor.rowRange.count)
+        }
+        XCTAssertTrue(AgentTimelineRow.copyableAssistantText(for: state.turns[1]).contains(reply))
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 680),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let timeline = AgentTimelineTableView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+        window.contentView = timeline
+        timeline.update(state: state, immediate: true)
+        timeline.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(timeline.subviews.compactMap { $0 as? NSScrollView }.first)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: true) as? AgentOutputImagesCellView)
+        cell.layoutSubtreeIfNeeded()
+        let tiles = cell.subviews.compactMap { $0 as? AgentImageThumbnailTile }
+        XCTAssertEqual(tiles.count, 3)
+        XCTAssertEqual(Set(tiles.map { $0.frame.minY }).count, 1)
+        defer { AgentImagePreviewController.shared.dismiss() }
+        XCTAssertTrue(try XCTUnwrap(tiles.dropFirst().first).accessibilityPerformPress())
+        let panel = try XCTUnwrap(window.childWindows?.first?.contentView)
+        panel.layoutSubtreeIfNeeded()
+        let sidebar = try XCTUnwrap(panel.subviews.compactMap { $0 as? NSScrollView }.first)
+        let strip = try XCTUnwrap(sidebar.documentView).subviews.compactMap { $0 as? AgentImageThumbnailTile }
+        XCTAssertEqual(strip.map { $0.accessibilityLabel() }, ["input.png", "Progress", "修复前", "修复后"])
+        XCTAssertEqual(strip.filter(\.isSelected).first?.accessibilityLabel(), "修复后")
+        XCTAssertTrue(try XCTUnwrap(strip.first).accessibilityPerformPress())
+        XCTAssertEqual(strip.filter(\.isSelected).first?.accessibilityLabel(), "input.png")
+        AgentImagePreviewController.shared.step(by: 1)
+        XCTAssertEqual(strip.filter(\.isSelected).first?.accessibilityLabel(), "Progress")
+
+        let height = AgentOutputImagesCellView.requiredHeight(count: 3, width: 420, typography: .default, indentLevel: 0)
+        cell.frame.size = NSSize(width: 420, height: height)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(Set(tiles.map { $0.frame.minY }).count, 2)
+        XCTAssertTrue(tiles.allSatisfy { cell.bounds.contains($0.frame) })
+
+        timeline.isRemote = true
+        timeline.update(state: state, immediate: true)
+        XCTAssertEqual(table.numberOfRows, AgentTimelineRow.flatten(turns: state.turns, expandedRowIDs: []).count)
+    }
+
+    func testOutputImagesLeaveCodeMissingFilesAndWebLinksAlone() {
+        let text = "[Missing](absent.png) [web](https://example.org/a.png) `[example](a.png)`\n\n```\n![demo](a.png)\n```"
+        let turn = AgentTurn(id: "a", userText: "", items: [.assistantText(id: "1", text: text, isStreaming: true)])
+        let original = AgentTimelineRow.flatten(turns: [turn], expandedRowIDs: [])
+        let local = AgentTimelineRow.flattenWithTurnAnchors(
+            turns: [turn], expandedRowIDs: [], outputImages: AgentOutputImageResolver(workingDirectory: "/absent")
+        )
+        XCTAssertEqual(local.rows, original)
+    }
+
+    @MainActor
+    func testUserMessageCellHeightsAndLightboxDismissesOnEscape() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("santty-preview-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Create a real 16x16 PNG image on disk
+        let imgURL = dir.appendingPathComponent("sample.png")
+        let pngData = try samplePNG()
         try pngData.write(to: imgURL)
 
         let textOnlyHeight = AgentUserMessageCellView.requiredHeight(

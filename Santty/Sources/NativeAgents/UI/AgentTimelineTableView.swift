@@ -97,6 +97,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     var onOpenOrigin: (() -> Void)?
     private var lastRenderedTurns: [AgentTurn] = []
     private var workingDirectory: String?
+    var isRemote = false
+    private var outputImages: AgentOutputImageResolver?
     private var isPinnedToBottom = true
     private var lastLayoutContentWidth: CGFloat = 0
     private var lastLayoutBoundsSize: NSSize = .zero
@@ -592,6 +594,11 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     }
 
     func update(state: AgentThreadState, immediate: Bool = false) {
+        if isRemote {
+            outputImages = nil
+        } else if outputImages?.workingDirectory != state.workingDirectory {
+            outputImages = AgentOutputImageResolver(workingDirectory: state.workingDirectory)
+        }
         workingDirectory = state.workingDirectory
         updateEmptyState(state: state)
         forkOrigin = state.core.forkOrigin
@@ -765,7 +772,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             turns: lastRenderedTurns,
             expandedRowIDs: expandedRowIDs,
             forkOrigin: forkOrigin,
-            originAvailable: originAvailable
+            originAvailable: originAvailable,
+            outputImages: outputImages
         )
         let newRows = flattened.rows
         rows = newRows
@@ -1482,6 +1490,10 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 typography: typography,
                 indentLevel: indentLevel
             )
+        case let .outputImages(_, images, indentLevel):
+            height = AgentOutputImagesCellView.requiredHeight(
+                count: images.count, width: width, typography: typography, indentLevel: indentLevel
+            )
         case .markdownDivider:
             height = AgentMarkdownDividerCellView.requiredHeight(typography: typography)
         case let .markdownTable(_, source, isFinal, indentLevel):
@@ -1559,6 +1571,37 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         return height
     }
 
+    private func previewImage(path: String, row: Int) {
+        guard rowTurnIDs.indices.contains(row), let turnID = rowTurnIDs[row],
+              let turn = lastRenderedTurns.first(where: { $0.id == turnID }) else { return }
+        // Include intermediate output even when the completed work section is collapsed.
+        let allRows = AgentTimelineRow.flattenWithTurnAnchors(
+            turns: [turn], expandedRowIDs: ["work:\(turnID)"], outputImages: outputImages
+        ).rows
+        var paths: [String] = []
+        var captions: [String: String] = [:]
+        for item in allRows {
+            switch item {
+            case let .userMessage(_, _, attachments, _):
+                for attachment in attachments where captions[attachment] == nil {
+                    paths.append(attachment)
+                    captions[attachment] = (attachment as NSString).lastPathComponent
+                }
+            case let .outputImages(_, images, _):
+                for image in images where captions[image.path] == nil {
+                    paths.append(image.path)
+                    captions[image.path] = image.caption
+                }
+            default: break
+            }
+        }
+        guard let index = paths.firstIndex(of: path) else { return }
+        AgentImagePreviewController.shared.present(
+            imagePaths: paths, initialIndex: index, in: window, sidebarCaptions: captions,
+            onDismiss: { [weak self] in self?.onReturnFocusToComposer?() }
+        )
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
         let item = rows[row]
@@ -1572,15 +1615,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             cell.onReturnFocusToComposer = onReturnFocusToComposer
             cell.onOpenFileLink = onOpenFileLink
             cell.onPreviewImage = { [weak self] paths, index in
-                guard let self else { return }
-                AgentImagePreviewController.shared.present(
-                    imagePaths: paths,
-                    initialIndex: index,
-                    in: self.window,
-                    onDismiss: { [weak self] in
-                        self?.onReturnFocusToComposer?()
-                    }
-                )
+                self?.previewImage(path: paths[index], row: row)
             }
             cell.configure(
                 text: text,
@@ -1615,6 +1650,17 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 indentLevel: indentLevel,
                 workingDirectory: workingDirectory
             )
+            return cell
+
+        case let .outputImages(_, images, indentLevel):
+            let cell = (tableView.makeView(withIdentifier: AgentOutputImagesCellView.reuseID, owner: self) as? AgentOutputImagesCellView)
+                ?? AgentOutputImagesCellView()
+            cell.identifier = AgentOutputImagesCellView.reuseID
+            cell.onPreview = { [weak self] path in
+                self?.onFocusRequest?()
+                self?.previewImage(path: path, row: row)
+            }
+            cell.configure(images: images, typography: typography, indentLevel: indentLevel)
             return cell
 
         case let .markdownDivider(_, indentLevel):
