@@ -17,6 +17,7 @@ public actor ACPAdapter: AgentProviderAdapter {
     private var workingDirectory: String = ""
     private var knownSkillNames: Set<String> = []
     private var capabilities = NativeAgentCapabilities()
+    private var modelConfigID: String?
     private var knownModels: [NativeAgentModelInfo] = []
     private var modeState: ACPProtocol.SessionModeState = .empty
     private var permissionMode: NativeAgentPermissionMode = .ask
@@ -70,9 +71,20 @@ public actor ACPAdapter: AgentProviderAdapter {
                 for (key, value) in extraEnvironment {
                     env[key] = value
                 }
+                var arguments = descriptor.defaultArguments + extraArguments
+                if descriptor.id == .opencode, descriptor.executableName == "opencode", arguments == ["acp"] {
+                    // Older OpenCode releases support skipping external plugins.
+                    let help = try await GitProcessRunner.run(
+                        executableURL: resolved.url, arguments: ["acp", "--help"],
+                        workingDirectory: workingDirectory, environment: env, timeoutSeconds: 10
+                    )
+                    if help.exitCode == 0, (help.stdoutText + help.stderrText).contains("--pure") {
+                        arguments.append("--pure")
+                    }
+                }
                 let config = StdioLineTransport.Configuration(
                     executableURL: resolved.url,
-                    arguments: descriptor.defaultArguments + extraArguments,
+                    arguments: arguments,
                     workingDirectoryURL: URL(fileURLWithPath: workingDirectory),
                     environment: env
                 )
@@ -183,6 +195,7 @@ public actor ACPAdapter: AgentProviderAdapter {
             }
 
             self.sessionID = openResult.sessionID
+            self.modelConfigID = openResult.modelConfigID
             self.knownModels = openResult.models
             self.modeState = openResult.modeState
             if !openResult.models.isEmpty {
@@ -372,14 +385,26 @@ public actor ACPAdapter: AgentProviderAdapter {
         } else {
             wireModelID = modelID
         }
-        _ = try await client.call(
-            method: "session/set_model",
-            params: .object([
-                "sessionId": .string(sessionID),
-                "modelId": .string(wireModelID),
-            ]),
-            timeout: .seconds(15)
-        )
+        if let modelConfigID {
+            _ = try await client.call(
+                method: "session/set_config_option",
+                params: .object([
+                    "sessionId": .string(sessionID),
+                    "configId": .string(modelConfigID),
+                    "value": .string(wireModelID),
+                ]),
+                timeout: .seconds(15)
+            )
+        } else {
+            _ = try await client.call(
+                method: "session/set_model",
+                params: .object([
+                    "sessionId": .string(sessionID),
+                    "modelId": .string(wireModelID),
+                ]),
+                timeout: .seconds(15)
+            )
+        }
         continuation.yield(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
     }
 

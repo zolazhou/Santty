@@ -3,15 +3,14 @@
 ## Agent Chat
 
 Open **New Agent Pane** and press **⌘/** to choose an agent. Santty includes
-Antigravity, Codex, pi, Claude Code, OpenCode and Freehand in the picker.
+Antigravity, Codex, pi, Claude Code and OpenCode in the picker.
 **Settings → Agents → Built-in Agents** shows which executables Santty can
 find on this Mac and lets you override their paths.
 
 | Agent | Default command | Setup |
 | --- | --- | --- |
 | Claude Code | `claude-agent-acp` | Install **Claude Agent** from **ACP Adapters** or provide the [ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) executable. The interactive `claude` command alone cannot serve this connection. |
-| OpenCode | `opencode acp --pure` | Run `opencode auth login` if needed. The built-in command skips external plugins. To use them, add `opencode` with the argument `acp` in **Custom Commands**. |
-| Freehand | `freehand acp` | Run `freehand login` in a terminal before starting a chat. |
+| OpenCode | `opencode acp` | Run `opencode auth login` if needed. Santty adds `--pure` to skip external plugins only when `opencode acp --help` lists it. |
 
 An installed ACP adapter with the same ID supplies its own command and arguments
 unless you set an explicit executable path. Remote workspaces use programs

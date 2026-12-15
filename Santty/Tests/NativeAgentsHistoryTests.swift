@@ -1537,6 +1537,41 @@ final class NativeAgentsHistoryTests: XCTestCase {
     }
 
     @MainActor
+    func testComposerUsageOpensQuotaPanelOnlyWithUsageData() async throws {
+        let controller = AgentSessionPaneController(
+            providerID: .codex, workingDirectory: tempDir.path, adapterFactory: { _ in nil }
+        )
+        let host = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 540),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.orderOut(nil) }
+        let composer = host.composerView
+        let initial = await controller.makeCommandsPalettePage().loadItems("", 0)
+        XCTAssertFalse(initial.contains { $0.id == "composer.usage" })
+
+        controller.state.apply(.commandsUpdated([AgentSlashCommand(name: "/usage", description: nil, inputHint: nil)]))
+        let usage = try XCTUnwrap(AgentSubscriptionUsage.codex(.object([
+            "rateLimits": .object(["primary": .object(["usedPercent": .int(35)])]),
+        ])))
+        controller.state.apply(.subscriptionUsageUpdated(usage))
+        composer.update(state: controller.state)
+        host.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(composer.textView)
+        composer.textView.insertText("draft /usage", replacementRange: NSRange(location: 0, length: 0))
+        let palette = composer.embeddedCommandPaletteView
+        try await waitUntil { palette.displayedCommandIDs == ["composer.usage"] }
+        XCTAssertTrue(palette.handleKeyDown(try XCTUnwrap(Self.makeKeyEvent(keyCode: 36, characters: "\r"))))
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, "draft ")
+        XCTAssertTrue(NSApp.windows.contains { window in
+            guard window.isVisible, let content = window.contentView else { return false }
+            return Self.findDescendant(ofType: AgentSubscriptionUsageView.self, in: content) != nil
+        })
+        try await closeController(controller)
+    }
+
+    @MainActor
     func testComposerCommandsInitialPageDrillsDownToSessionsAndInsertsSlashCommand() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("ComposerCommandsStore", isDirectory: true))
         let threadID = UUID()

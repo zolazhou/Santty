@@ -1347,8 +1347,8 @@ final class AgentSessionPaneController: PaneControlling {
 
         modelProbeTasks[providerID] = Task { @MainActor [weak self] in
             defer {
-                if let self {
-                    self.modelProbeTasks.removeValue(forKey: providerID)
+                if !Task.isCancelled {
+                    self?.modelProbeTasks.removeValue(forKey: providerID)
                 }
             }
             var discoveredModels: [NativeAgentModelInfo] = []
@@ -1426,6 +1426,7 @@ final class AgentSessionPaneController: PaneControlling {
     func makeCommandsPalettePage() -> CommandPalettePage {
         let descriptor = settingsStore.descriptor(for: state.providerID)
         let providerName = descriptor?.displayName ?? state.providerID.rawValue
+        let openUsage: @MainActor () -> Void = { [weak self] in self?.openSubscriptionUsage() }
         return AgentComposerCommandsPalettePage.makePage(
             providerName: providerName,
             isBusy: state.isBusy,
@@ -1436,6 +1437,7 @@ final class AgentSessionPaneController: PaneControlling {
             },
             onOpenModelPicker: { [weak self] in self?.openModelPicker() },
             onOpenPermissionPicker: { [weak self] in self?.openPermissionPicker() },
+            onOpenUsage: state.subscriptionUsage == nil ? nil : openUsage,
             onNewSession: { [weak self] in self?.startNewSession() },
             onStopTurn: { [weak self] in self?.cancelActiveTurn() },
             onInsertSlashCommand: { [weak self] text in
@@ -1552,7 +1554,8 @@ final class AgentSessionPaneController: PaneControlling {
         subscriptionView = view
         subscriptionPanel = panel
         composer.setSubscriptionPopoverOpen(true)
-        panel.show(placement: .aboveView(anchor, alignment: .center), size: view.preferredSize, initialFirstResponder: { nil })
+        let target = anchor.isHidden ? composer.completionAnchorView : anchor
+        panel.show(placement: .aboveView(target, alignment: .center), size: view.preferredSize, initialFirstResponder: { nil })
         view.onRefresh?()
     }
 

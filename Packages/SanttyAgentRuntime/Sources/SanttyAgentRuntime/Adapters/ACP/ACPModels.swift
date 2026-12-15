@@ -303,6 +303,7 @@ public enum ACPProtocol {
         public let models: [NativeAgentModelInfo]
         public let selectedModelID: String?
         public let selectedReasoningEffort: String?
+        let modelConfigID: String?
         public let modeState: SessionModeState
     }
 
@@ -370,6 +371,7 @@ public enum ACPProtocol {
 
         var rawEntries: [(id: String, name: String, detail: String?)] = []
         var selectedRawID: String?
+        var modelConfigID: String?
 
         if let modelsObj = value["models"] {
             selectedRawID = modelsObj["currentModelId"]?.stringValue ?? modelsObj["current_model_id"]?.stringValue
@@ -389,6 +391,7 @@ public enum ACPProtocol {
                 let category = option["category"]?.stringValue?.lowercased()
                 let optionID = option["id"]?.stringValue?.lowercased()
                 guard category == "model" || optionID == "model" else { continue }
+                modelConfigID = option["id"]?.stringValue ?? "model"
                 selectedRawID = option["currentValue"]?.stringValue ?? selectedRawID
                 for choice in option["options"]?.arrayValue ?? [] {
                     if let val = choice["value"]?.stringValue {
@@ -397,6 +400,7 @@ public enum ACPProtocol {
                         rawEntries.append((id: val, name: name, detail: desc))
                     }
                 }
+                if !rawEntries.isEmpty { break }
             }
         }
 
@@ -408,6 +412,7 @@ public enum ACPProtocol {
             models: grouped.models,
             selectedModelID: grouped.selectedModelID,
             selectedReasoningEffort: grouped.selectedReasoningID,
+            modelConfigID: modelConfigID,
             modeState: modeState
         )
     }

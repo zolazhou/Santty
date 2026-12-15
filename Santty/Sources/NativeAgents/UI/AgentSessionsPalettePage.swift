@@ -181,6 +181,7 @@ enum AgentComposerCommandsPalettePage {
         makeSessionsPage: @escaping @MainActor () -> CommandPalettePage,
         onOpenModelPicker: @escaping @MainActor () -> Void,
         onOpenPermissionPicker: @escaping @MainActor () -> Void,
+        onOpenUsage: (@MainActor () -> Void)? = nil,
         onNewSession: @escaping @MainActor () -> Void,
         onStopTurn: @escaping @MainActor () -> Void,
         onInsertSlashCommand: @escaping @MainActor (String) -> Void
@@ -229,6 +230,18 @@ enum AgentComposerCommandsPalettePage {
             ),
         ]
 
+        if let onOpenUsage {
+            allItems.append(AppCommand(
+                id: "composer.usage",
+                title: "usage",
+                shortcut: nil,
+                isEnabled: true,
+                subtitle: "Show remaining subscription quota and reset times.",
+                symbol: "chart.bar.fill",
+                perform: onOpenUsage
+            ))
+        }
+
         if isBusy {
             allItems.append(AppCommand(
                 id: "composer.stop",
@@ -244,6 +257,7 @@ enum AgentComposerCommandsPalettePage {
 
         for cmd in availableCommands {
             let displayName = cmd.displayName
+            if onOpenUsage != nil, !cmd.isSkill, displayName.lowercased() == "usage" { continue }
             let slashText = cmd.resolvedInsertionText
             let itemID = cmd.isSkill ? "composer.skill.\(displayName)" : "composer.slash.\(displayName)"
             allItems.append(AppCommand(

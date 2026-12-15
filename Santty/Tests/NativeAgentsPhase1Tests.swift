@@ -242,6 +242,33 @@ final class NativeAgentsPhase1Tests: XCTestCase {
     }
 
     @MainActor
+    func testOpenCodeSelectsModelThroughAdvertisedConfigOption() async throws {
+        let transport = InMemoryLineTransport()
+        transport.setOnSend { [weak transport] line in
+            guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let id = request["id"] else { return }
+            var result: [String: Any] = [:]
+            if request["method"] as? String == "session/new" {
+                result = [
+                    "sessionId": "s1",
+                    "configOptions": [[
+                        "id": "modelSelector", "category": "model", "type": "select", "currentValue": "a",
+                        "options": [["value": "a"], ["value": "provider/b", "name": "Model B"]],
+                    ]],
+                ]
+            }
+            try? transport?.pushIncoming(["jsonrpc": "2.0", "id": id, "result": result])
+        }
+        let adapter = ACPAdapter(providerID: .opencode) { _ in transport }
+        let result = try await adapter.startSession(.init(workingDirectory: "/tmp", modelID: "provider/b"))
+        XCTAssertEqual(result.selectedModelID, "provider/b")
+        let call = transport.recordedSentJSON().last
+        XCTAssertEqual(call?["method"] as? String, "session/set_config_option")
+        XCTAssertEqual(call?["params"] as? [String: String], ["sessionId": "s1", "configId": "modelSelector", "value": "provider/b"])
+        await adapter.stop()
+    }
+
+    @MainActor
     func testACPAdapterFullTurnStreamingApprovalAndThreadState() async throws {
         let transport = InMemoryLineTransport()
         let adapter = ACPAdapter(providerID: .antigravity) { _ in transport }

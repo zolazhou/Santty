@@ -922,7 +922,7 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
 
         XCTAssertEqual(probed.filter { $0.providerID == .opencode }.count, 1)
         XCTAssertEqual(probed.first { $0.providerID == .claudeCode }?.executableName, "claude-agent-acp")
-        XCTAssertEqual(probed.first { $0.providerID == .freehand }?.defaultArguments, ["acp"])
+        XCTAssertFalse(probed.contains { $0.providerID.rawValue == "freehand" })
         let opencodeEntry = try XCTUnwrap(probed.first(where: { $0.providerID == .opencode }))
         XCTAssertTrue(opencodeEntry.installed)
         XCTAssertTrue(opencodeEntry.isManagedAdapter)

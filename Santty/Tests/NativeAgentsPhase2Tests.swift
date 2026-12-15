@@ -1181,6 +1181,31 @@ final class NativeAgentsPhase2Tests: XCTestCase {
     }
 
     @MainActor
+    func testProviderRailEnablesScrollingOnlyOnOverflow() throws {
+        let picker = AgentModelPickerView(
+            providers: NativeAgentProviderDescriptor.builtInDefaults,
+            activeProviderID: .codex, activeModelID: nil, activeReasoningEffort: nil, modelsByProvider: [:]
+        )
+        let rail = try XCTUnwrap(picker.subviews.compactMap { $0 as? NSScrollView }.first {
+            $0.documentView is FlippedContainerView
+        })
+        let document = try XCTUnwrap(rail.documentView)
+        let fullSize = picker.frame.size
+        picker.layoutSubtreeIfNeeded()
+        XCTAssertEqual(document.frame.height, rail.contentSize.height)
+        XCTAssertFalse(rail.hasVerticalScroller)
+        XCTAssertEqual(rail.verticalScrollElasticity, .none)
+
+        picker.setFrameSize(NSSize(width: fullSize.width, height: 200))
+        picker.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(document.frame.height, rail.contentSize.height)
+        XCTAssertTrue(rail.hasVerticalScroller)
+        picker.setFrameSize(fullSize)
+        picker.layoutSubtreeIfNeeded()
+        XCTAssertFalse(rail.hasVerticalScroller)
+    }
+
+    @MainActor
     func testUnifiedModelPickerRailGlobalSearchCmdDigitsAndBusyLock() throws {
         let neonAG = NativeAgentModelInfo(
             id: "gemini-4-neon",

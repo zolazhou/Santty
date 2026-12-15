@@ -258,7 +258,6 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         railScrollView.drawsBackground = false
         railScrollView.contentView.drawsBackground = false
         railScrollView.borderType = .noBorder
-        railScrollView.hasVerticalScroller = true
         railScrollView.hasHorizontalScroller = false
         railScrollView.autohidesScrollers = true
         railScrollView.scrollerStyle = .overlay
@@ -808,7 +807,11 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
                 button.frame = NSRect(x: 0, y: y, width: railW, height: buttonH)
                 y += buttonH + 2
             }
-            railContentView.frame = NSRect(x: 0, y: 0, width: railW, height: max(h, y + 8))
+            let contentHeight = y + 8
+            let overflows = contentHeight > h
+            railScrollView.hasVerticalScroller = overflows
+            railScrollView.verticalScrollElasticity = overflows ? .automatic : .none
+            railContentView.frame = NSRect(x: 0, y: 0, width: railW, height: max(h, contentHeight))
             railDivider.frame = NSRect(x: railW, y: 0, width: 1, height: h)
         } else {
             railScrollView.frame = .zero

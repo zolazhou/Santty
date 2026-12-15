@@ -137,8 +137,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         let store = NativeAgentSettingsStore(defaults: defaults, installer: ManagedAdapterInstaller(baseDirectory: root))
         let commands: [(NativeAgentProviderID, String, String, [String])] = [
             (.claudeCode, "Claude Code", "claude-agent-acp", []),
-            (.opencode, "OpenCode", "opencode", ["acp", "--pure"]),
-            (.freehand, "Freehand", "freehand", ["acp"]),
+            (.opencode, "OpenCode", "opencode", ["acp"]),
         ]
         for (id, name, executable, arguments) in commands {
             XCTAssertEqual(store.descriptor(for: id)?.displayName, name)
@@ -149,6 +148,14 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             XCTAssertEqual(spec.defaultArguments, arguments)
             XCTAssertNotNil(store.makeAdapter(for: id))
         }
+
+        let freehand = NativeAgentProviderID(rawValue: "freehand")
+        store.recordLastUsedProvider(freehand)
+        XCTAssertNotEqual(store.resolvedDefaultProviderID(), freehand)
+        XCTAssertNil(store.descriptor(for: freehand))
+        XCTAssertNil(store.launchSpec(for: freehand))
+        XCTAssertNil(store.launchSpec(for: freehand, isRemote: true))
+        XCTAssertNotEqual(SettingsDestination.results(for: "Freehand").first?.detail, .builtIn)
 
         let directory = root.appendingPathComponent("claude-acp")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
