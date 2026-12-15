@@ -41,7 +41,7 @@ public struct AgentSubscriptionUsage: Codable, Equatable, Sendable {
         self.checkedAt = Date()
     }
 
-    public func primary(for modelID: String?) -> Window? {
+    public func primary(for modelID: String?, providerID: NativeAgentProviderID? = nil) -> Window? {
         let model = modelID?.lowercased() ?? ""
         let matching = windows.filter {
             guard let key = $0.model else { return false }
@@ -49,7 +49,11 @@ public struct AgentSubscriptionUsage: Codable, Equatable, Sendable {
         }
         let candidates = matching.isEmpty ? windows.filter { $0.model == nil } : matching
         guard let first = candidates.first else { return nil }
-        return candidates.filter { $0.pool == first.pool }.min {
+        let pool = candidates.filter { $0.pool == first.pool }
+        if providerID == .antigravity, let weekly = pool.first(where: { $0.minutes == 10080 }) {
+            return weekly
+        }
+        return pool.min {
             ($0.minutes ?? .max) < ($1.minutes ?? .max)
         }
     }

@@ -2225,7 +2225,7 @@ final class AgentComposerView: NSView {
         }
 
         if let usage = state.subscriptionUsage {
-            let primary = usage.primary(for: state.selectedModelID)
+            let primary = usage.primary(for: state.selectedModelID, providerID: state.providerID)
             hasSubscriptionPercent = primary != nil
             let percent = primary?.remainingPercentText ?? ""
             let title = NSAttributedString(string: percent, attributes: [

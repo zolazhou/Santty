@@ -641,8 +641,8 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         let json = """
         {"command":{"data":{"groups":[
           {"name":"Gemini Models","buckets":[
-            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2099-05-10T12:00:00Z"},
-            {"id":"gemini-5h","window":"5h","remaining_fraction":0.875,"reset_time":"1970-01-01T00:00:00Z"}]},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.99,"reset_time":"1970-01-01T00:00:00Z"},
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.32,"reset_time":"2099-05-10T12:00:00Z"}]},
           {"name":"Claude and GPT models","buckets":[
             {"id":"3p-5h","window":"5h","remaining_fraction":0.125},
             {"id":"3p-weekly","window":"weekly","remaining_fraction":-0.1}]}
@@ -650,10 +650,10 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         """
         let usage = try XCTUnwrap(AgentSubscriptionUsage.antigravity(JSONDecoder().decode(AgentJSONValue.self, from: Data(json.utf8))))
         XCTAssertEqual(usage.windows.count, 3)
-        XCTAssertEqual(usage.primary(for: "gemini-pro")?.usedPercent, 12.5)
-        XCTAssertNil(usage.primary(for: "gemini-pro")?.resetsAt)
-        XCTAssertEqual(usage.primary(for: "gpt-5")?.usedPercent, 87.5)
-        XCTAssertNil(usage.primary(for: "unknown"))
+        XCTAssertNil(usage.windows.first?.resetsAt)
+        XCTAssertEqual(usage.primary(for: "gemini-pro", providerID: .antigravity)?.usedPercent, 68)
+        XCTAssertEqual(usage.primary(for: "gpt-5", providerID: .antigravity)?.usedPercent, 87.5)
+        XCTAssertNil(usage.primary(for: "unknown", providerID: .antigravity))
         let state = AgentThreadState(providerID: .antigravity, workingDirectory: "/tmp")
         state.apply(.modelChanged(modelID: "gemini-pro", reasoningEffort: nil))
         state.apply(.contextUsageUpdated(.init(usedTokens: 100, contextWindow: 200)))
@@ -663,7 +663,7 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         composer.update(state: state)
         composer.layoutSubtreeIfNeeded()
         XCTAssertFalse(anchor.isHidden)
-        XCTAssertTrue(anchor.toolTip?.contains("88% remaining") == true)
+        XCTAssertTrue(anchor.toolTip?.contains("Weekly · 32% remaining") == true)
         XCTAssertEqual(anchor.accessibilityLabel(), anchor.toolTip)
         XCTAssertGreaterThanOrEqual(anchor.frame.minX, composer.contextUsageFrame.maxX)
         let full = anchor.frame.width
@@ -673,7 +673,7 @@ final class NativeAgentsPhase3Tests: XCTestCase {
         XCTAssertGreaterThan(panel.preferredSize.height, 150)
         state.apply(.modelChanged(modelID: "claude-opus", reasoningEffort: nil))
         composer.update(state: state)
-        XCTAssertTrue(anchor.toolTip?.contains("13% remaining") == true)
+        XCTAssertTrue(anchor.toolTip?.contains("5 hours · 13% remaining") == true)
         var sawCompact = false
         for width in stride(from: 420, through: 140, by: -10) {
             composer.setFrameSize(NSSize(width: width, height: 120))
