@@ -738,8 +738,7 @@ private final class WorkspaceNewTabCollectionViewItem: NSCollectionViewItem {
     }
 
     func updateAppearance() {
-        let glass = view.updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
-        vibrancyView.isHidden = glass != nil || !AppAppearanceSettings.isWindowHidden
+        let glass = view.updateToolbarBackground(vibrancyView)
         view.layer?.borderWidth = glass == nil ? 1 : 0
     }
 }

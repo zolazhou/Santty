@@ -310,6 +310,7 @@ final class WorkspaceTabButtonView: NSControl {
 
     private func updateCloseButtonAppearance() {
         closeButton.updateGlassBezel(traditionalStyle: .shadowlessSquare)
+        closeButton.bezelColor = closeButton.isBordered ? WorkspaceToolbarView.glassTintColor : nil
         closeButton.layer?.backgroundColor = closeButton.isBordered
             ? nil : NSColor.white.withAlphaComponent(isSelected ? 0.24 : 0.16).cgColor
     }
@@ -326,8 +327,7 @@ final class WorkspaceTabButtonView: NSControl {
     }
 
     func updateAppearance() {
-        let glass = updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
-        vibrancyView.isHidden = glass != nil || !AppAppearanceSettings.isWindowHidden
+        updateToolbarBackground(vibrancyView)
         updateSelectionAppearance()
     }
 

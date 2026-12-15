@@ -1040,11 +1040,13 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
 
         let children = Array(item.children)
         let hasNestedList = children.contains { $0 is UnorderedList || $0 is OrderedList }
-        let spacingBeforeTopLevel: CGFloat = (listDepth == 1 && !isFirstInList) ? max(5, (6 * scale).rounded()) : 0
-        let firstParaSpacingAfter: CGFloat = hasNestedList
-            ? max(4, (5 * scale).rounded())
+        let spacingBeforeTopLevel: CGFloat = !isUserMessage && listDepth == 1 && !isFirstInList
+            ? max(5, (6 * scale).rounded()) : 0
+        let followParaSpacingAfter: CGFloat = isUserMessage
+            ? bodyLineSpacing
             : (listDepth == 1 ? max(6, (8 * scale).rounded()) : max(4, (6 * scale).rounded()))
-        let followParaSpacingAfter: CGFloat = listDepth == 1 ? max(6, (8 * scale).rounded()) : max(4, (6 * scale).rounded())
+        let firstParaSpacingAfter = hasNestedList && !isUserMessage
+            ? max(4, (5 * scale).rounded()) : followParaSpacingAfter
 
         func makeMarkerParagraphStyle(spacingBefore: CGFloat, spacingAfter: CGFloat) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()

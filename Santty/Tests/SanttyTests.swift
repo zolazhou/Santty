@@ -141,7 +141,7 @@ final class SanttyTests: XCTestCase {
             XCTAssertNil(view.appearance)
             var expected: CGColor?
             appearance.performAsCurrentDrawingAppearance {
-                expected = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+                expected = NSColor.separatorColor.withAlphaComponent(AppAppearanceSettings.isWindowHidden ? 0.45 : 0.20).cgColor
             }
             XCTAssertEqual(view.layer?.borderColor, expected)
         }
@@ -173,7 +173,9 @@ final class SanttyTests: XCTestCase {
                     agent.updateAppearance()
                     for pane in panes { pane.updatePresentation(isFocused: focused, isFloating: floating) }
                     XCTAssertEqual(reference.borderWidth, focused ? AppAppearanceSettings.activePaneBorderWidth : 1)
-                    if !focused { XCTAssertEqual(try XCTUnwrap(reference.borderColor).alpha, 0.45, accuracy: 0.001) }
+                    if !focused {
+                        XCTAssertEqual(try XCTUnwrap(reference.borderColor).alpha, hidden ? 0.45 : 0.20, accuracy: 0.001)
+                    }
                     for host in panes.map(\.hostView) + [agent] {
                         let layer = try XCTUnwrap(host.layer)
                         let name = String(describing: type(of: host))
@@ -698,6 +700,35 @@ final class SanttyTests: XCTestCase {
 
         XCTAssertEqual(rootView.subviews.compactMap { $0 as? NSVisualEffectView }.count, 0)
         XCTAssertTrue(workspaceView.superview === rootView)
+    }
+
+    func testToolbarGlassTintTracksWindowFrameVisibility() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        let previousStyle = AppAppearanceSettings.uiStyle
+        let previousHidden = AppAppearanceSettings.isWindowHidden
+        defer {
+            AppAppearanceSettings.isWindowHidden = previousHidden
+            AppAppearanceSettings.uiStyle = previousStyle
+        }
+        AppAppearanceSettings.uiStyle = .liquidGlass
+        let toolbar = WorkspaceToolbarView(frame: NSRect(x: 0, y: 0, width: 640, height: 32))
+        let tab = WorkspaceTabButtonView()
+        let detached = DetachedPaneStatusButtonView()
+        let close = try XCTUnwrap(tab.subviews.compactMap { $0 as? NSButton }.first)
+        let collection = try XCTUnwrap(toolbar.tabStripView.subviews.compactMap { $0 as? NSCollectionView }.first)
+        for hidden in [true, false] {
+            AppAppearanceSettings.isWindowHidden = hidden
+            toolbar.updateAppearance()
+            tab.updateAppearance()
+            detached.updateAppearance()
+            let plus = toolbar.tabStripView.collectionView(collection, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
+            let expected = hidden ? NSColor.black.withAlphaComponent(0.35) : nil
+            for view in [toolbar, toolbar.agentStatusButton, tab, detached, plus.view] {
+                let glass = try XCTUnwrap(view.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+                XCTAssertEqual(glass.tintColor, expected)
+            }
+            XCTAssertEqual(close.bezelColor, expected)
+        }
     }
 
     func testUIStyleSwitchesExistingControlsAndRestoresTraditionalBackgrounds() throws {

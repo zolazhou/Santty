@@ -1715,6 +1715,31 @@ final class AgentActivityTimelineTests: XCTestCase {
     }
 
     @MainActor
+    func testUserMessageListFitsBubbleAtFinalWidth() throws {
+        let typography = AgentPaneTypography(baseFontSize: 19)
+        let list = "1. OK\n2. 删除"
+        for source in [list, list + "\n\n先写计划文档，之后我们另起会话推进。", "- 先写计划文档\n- 之后我们另起会话推进"] {
+            for width: CGFloat in [280, 400, 517, 680] {
+                let height = AgentUserMessageCellView.requiredHeight(text: source, width: width, typography: typography)
+                let cell = AgentUserMessageCellView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+                cell.configure(text: source, typography: typography)
+                cell.layoutSubtreeIfNeeded()
+                let view = try XCTUnwrap(cell.subviews.flatMap(\.subviews).compactMap { $0 as? SelectableDisplayTextView }.first)
+                let layout = try XCTUnwrap(view.layoutManager)
+                let container = try XCTUnwrap(view.textContainer)
+                layout.ensureLayout(for: container)
+                let used = layout.usedRect(for: container)
+                XCTAssertEqual(view.bounds.height, ceil(used.maxY), "\(source) at \(width), \(view.bounds) vs \(used)")
+                XCTAssertLessThanOrEqual(cell.footerFrame.maxY, height)
+            }
+        }
+        let text = AgentUserMessageCellView.attributedText(list, typography: typography)
+        let first = try XCTUnwrap(text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        let second = try XCTUnwrap(text.attribute(.paragraphStyle, at: text.length - 1, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertLessThanOrEqual(first.paragraphSpacing + second.paragraphSpacingBefore, first.lineSpacing)
+    }
+
+    @MainActor
     func testUserMessageRendersMarkdownInsideBubble() throws {
         let source = """
         **检查** `status` 和 [文档](https://example.com)

@@ -507,7 +507,8 @@ final class SelectableDisplayTextView: NSTextView {
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
         let used = layoutManager.usedRect(for: container)
-        return NSSize(width: ceil(min(maxWidth, used.width)), height: ceil(used.height))
+        // Indented paragraphs can start away from the text container's origin.
+        return NSSize(width: ceil(min(maxWidth, used.maxX)), height: ceil(used.maxY))
     }
 
     static func measureHeight(for attributed: NSAttributedString, width: CGFloat) -> CGFloat {

@@ -1,5 +1,17 @@
 import AppKit
 
+extension NSView {
+    @discardableResult
+    func updateToolbarBackground(_ vibrancyView: NSVisualEffectView) -> NSView? {
+        let glass = updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
+        if #available(macOS 26.0, *) {
+            (glass as? NSGlassEffectView)?.tintColor = WorkspaceToolbarView.glassTintColor
+        }
+        vibrancyView.isHidden = glass != nil || !AppAppearanceSettings.isWindowHidden
+        return glass
+    }
+}
+
 @MainActor
 private final class WorkspacePickerCell: NSPopUpButtonCell {
     private let arrow = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
@@ -46,6 +58,10 @@ struct DetachedPaneStatusItem: Equatable {
 
 @MainActor
 final class WorkspaceToolbarView: NSView {
+    static var glassTintColor: NSColor? {
+        AppAppearanceSettings.isWindowHidden ? .black.withAlphaComponent(0.35) : nil
+    }
+
     let tabStripView = WorkspaceTabStripView()
     let workspaceSwitcher = NSPopUpButton(frame: .zero, pullsDown: false)
     private let workspaceSwitcherBackground = AppAppearanceDefaults.makeVibrancyView(
@@ -210,9 +226,8 @@ final class WorkspaceToolbarView: NSView {
     }
 
     private func updateSwitcherBackground() {
-        workspaceSwitcherGlass = updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
+        workspaceSwitcherGlass = updateToolbarBackground(workspaceSwitcherBackground)
         workspaceSwitcherGlass?.frame = workspaceSwitcher.frame
-        workspaceSwitcherBackground.isHidden = workspaceSwitcherGlass != nil || !AppAppearanceSettings.isWindowHidden
         workspaceSwitcher.needsDisplay = true
     }
 

@@ -80,8 +80,7 @@ final class DetachedPaneStatusButtonView: NSControl {
     }
 
     func updateAppearance() {
-        let glass = updateGlassBackground(cornerRadius: WorkspaceTabButtonView.cornerRadius)
-        vibrancyView.isHidden = glass != nil || !AppAppearanceSettings.isWindowHidden
+        let glass = updateToolbarBackground(vibrancyView)
         layer?.borderWidth = glass == nil || isActive ? 1 : 0
         numberLabel.textColor = .white.withAlphaComponent(isEnabled ? (isActive ? 1 : 0.86) : 0.35)
         layer?.borderColor =

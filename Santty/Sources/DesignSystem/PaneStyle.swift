@@ -7,7 +7,8 @@ enum PaneStyle {
     }
 
     static func borderColor(isFocused: Bool) -> NSColor {
-        isFocused ? AppAppearanceSettings.accentColor : SanttyColors.border
+        if isFocused { return AppAppearanceSettings.accentColor }
+        return AppAppearanceSettings.isWindowHidden ? SanttyColors.border : SanttyColors.border.withAlphaComponent(0.20)
     }
 
     static func apply(
