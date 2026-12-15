@@ -22,6 +22,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
     case movePaneRight
     case movePaneUp
     case movePaneDown
+    case newAgentSessionPane
     case newBrowserPane
     case focusBrowserLocation
     case convertPaneToBrowser
@@ -88,6 +89,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "pane.move.up"
         case .movePaneDown:
             "pane.move.down"
+        case .newAgentSessionPane:
+            "pane.agentSession.new"
         case .newBrowserPane:
             "pane.browser.new"
         case .focusBrowserLocation:
@@ -167,6 +170,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Move Pane Up"
         case .movePaneDown:
             "Move Pane Down"
+        case .newAgentSessionPane:
+            "New Agent Pane"
         case .newBrowserPane:
             "New Browser Pane"
         case .focusBrowserLocation:
@@ -211,8 +216,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .movePaneDividerUp, .movePaneDividerDown, .movePaneDividerLeft,
             .movePaneDividerRight, .focusPreviousPane, .focusNextPane, .focusLeftPane,
             .focusRightPane, .focusAbovePane, .focusBelowPane, .movePaneLeft,
-            .movePaneRight, .movePaneUp, .movePaneDown, .newBrowserPane,
-            .focusBrowserLocation,
+            .movePaneRight, .movePaneUp, .movePaneDown, .newAgentSessionPane,
+            .newBrowserPane, .focusBrowserLocation,
             .convertPaneToBrowser, .convertPaneToTerminal, .toggleFloatingPane, .detachPane,
             .attachDetachedPane, .openPromptEditor, .enterScrollMode, .autoResizePane, .closePane:
             "Panes"
@@ -263,7 +268,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .init(.k, modifiers: [.option, .command])
         case .movePaneDown:
             .init(.j, modifiers: [.option, .command])
-        case .newBrowserPane, .convertPaneToBrowser, .convertPaneToTerminal:
+        case .newAgentSessionPane, .newBrowserPane, .convertPaneToBrowser, .convertPaneToTerminal:
             nil
         case .focusBrowserLocation:
             .init(.l, modifiers: [.control])

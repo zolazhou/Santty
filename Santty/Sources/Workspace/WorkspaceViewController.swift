@@ -1386,51 +1386,26 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         !isClosingWindow && focusedPaneController != nil && focusedPaneIsTiled
     }
 
-    private func resolvedWorkingDirectoryForNewAgentPane(for remote: HerdrRemote? = nil) -> String {
-        if let remote {
-            if let agent = focusedPaneController as? AgentSessionPaneController,
-               agent.remote?.id == remote.id,
-               !agent.workingDirectory.isEmpty
-            {
-                return agent.workingDirectory
-            }
-            if let terminal = focusedTerminalPaneController,
-               terminal.herdrSession?.remote?.id == remote.id,
-               let cwd = terminal.herdrSession?.record?.cwd,
-               !cwd.isEmpty
-            {
-                return cwd
-            }
-            if !sidebarIsFocused, workspaceRemote?.id == remote.id, let tab = selectedTabState {
-                for case let terminal as TerminalPaneController in tab.paneControllers.values
-                where terminal.herdrSession?.remote?.id == remote.id {
-                    if let cwd = terminal.herdrSession?.record?.cwd, !cwd.isEmpty {
-                        return cwd
-                    }
-                }
-            }
-            // Never inspect local Mac home directory for a remote Linux workspace; remote santtyd expands "~".
-            return "~"
-        }
-
-        if let agent = focusedPaneController as? AgentSessionPaneController, agent.remote == nil {
+    private func resolvedWorkingDirectoryForNewAgentPane(for remote: HerdrRemote?) -> String {
+        if let agent = focusedPaneController as? AgentSessionPaneController,
+           agent.remote?.id == remote?.id, !agent.workingDirectory.isEmpty {
             return agent.workingDirectory
         }
         if let terminal = focusedTerminalPaneController,
-           terminal.herdrSession?.remote == nil,
+           terminal.herdrSession?.remote?.id == remote?.id,
            let cwd = terminal.workingDirectoryForNewPane,
            !cwd.isEmpty {
             return cwd
         }
-        if !sidebarIsFocused, workspaceRemote == nil, let tab = selectedTabState {
+        if !sidebarIsFocused, workspaceRemote?.id == remote?.id, let tab = selectedTabState {
             for case let terminal as TerminalPaneController in tab.paneControllers.values
-            where terminal.herdrSession?.remote == nil {
+            where terminal.herdrSession?.remote?.id == remote?.id {
                 if let cwd = terminal.workingDirectoryForNewPane, !cwd.isEmpty {
                     return cwd
                 }
             }
         }
-        return FileManager.default.homeDirectoryForCurrentUser.path
+        return remote == nil ? FileManager.default.homeDirectoryForCurrentUser.path : "~"
     }
 
     var resolvedNativeAgentSessionService: any AgentSessionService {
@@ -3532,9 +3507,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 perform: { [weak self] in self?.newAgentsPane(nil) }
             ),
             AppCommand(
-                id: "pane.agentSession.new",
-                title: "New Agent Chat Pane",
-                shortcut: nil,
+                id: KeybindingAction.newAgentSessionPane.commandID,
+                title: KeybindingAction.newAgentSessionPane.title,
+                shortcut: KeybindingSettings.displayShortcut(for: .newAgentSessionPane),
                 isEnabled: canCreateNativeAgentPane,
                 symbol: "bubble.left.and.text.bubble.right",
                 perform: { [weak self] in self?.newAgentSessionPane(nil) }

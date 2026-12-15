@@ -6,7 +6,19 @@ import XCTest
 @MainActor
 final class AppMenuTests: XCTestCase {
     func testShowAgentsMenuAndPaletteUseConfigurableShortcut() throws {
-        let action = KeybindingAction.showAgents
+        XCTAssertEqual(KeybindingAction.showAgents.defaultShortcut, .init(.m, modifiers: [.command, .shift]))
+        try assertConfigurableShortcut(.showAgents, title: "Show Agents",
+            selector: #selector(WorkspaceViewController.showAgentManager(_:)))
+    }
+
+    func testNewAgentPaneMenuAndPaletteUseConfigurableShortcut() throws {
+        XCTAssertNil(KeybindingAction.newAgentSessionPane.defaultShortcut)
+        XCTAssertEqual(KeybindingAction.newAgentSessionPane.groupTitle, "Panes")
+        try assertConfigurableShortcut(.newAgentSessionPane, title: "New Agent Pane",
+            selector: #selector(WorkspaceViewController.newAgentSessionPane(_:)))
+    }
+
+    private func assertConfigurableShortcut(_ action: KeybindingAction, title: String, selector: Selector) throws {
         let name = action.shortcutName
         let previousShortcut = KeyboardShortcuts.getShortcut(for: name)
         let previousMainMenu = NSApp.mainMenu
@@ -16,7 +28,6 @@ final class AppMenuTests: XCTestCase {
             NSApp.mainMenu = previousMainMenu
             NSApp.windowsMenu = previousWindowsMenu
         }
-        XCTAssertEqual(action.defaultShortcut, .init(.m, modifiers: [.command, .shift]))
         let workspace = WorkspaceViewController()
         workspace.debugLoadForTesting()
         for shortcut in [action.defaultShortcut, .init(.g, modifiers: [.control, .shift]), nil] {
@@ -25,13 +36,13 @@ final class AppMenuTests: XCTestCase {
                 commandPaletteAction: #selector(NSObject.description),
                 checkForUpdatesAction: #selector(NSObject.description), settingsAction: #selector(NSObject.description))
             let menu = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.submenu?.title == "Pane" }?.submenu)
-            let item = try XCTUnwrap(menu.item(withTitle: "Show Agents"))
-            XCTAssertEqual(item.action, #selector(WorkspaceViewController.showAgentManager(_:)))
+            let item = try XCTUnwrap(menu.item(withTitle: title))
+            XCTAssertEqual(item.action, selector)
             XCTAssertTrue(item.target === workspace)
             XCTAssertEqual(item.keyEquivalent, shortcut?.nsMenuItemKeyEquivalent ?? "")
             XCTAssertEqual(item.keyEquivalentModifierMask, shortcut?.modifiers ?? [])
             let command = try XCTUnwrap(workspace.debugCommandSnapshots.first { $0.id == action.commandID })
-            XCTAssertEqual(command.title, "Show Agents")
+            XCTAssertEqual(command.title, title)
             XCTAssertEqual(command.shortcut, shortcut?.description)
         }
     }

@@ -408,7 +408,26 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     }
 
     @MainActor
-    func testNewAgentChatCommandUsesGenericIconAndCreatesPaneDirectlyWithLastUsedProvider() {
+    func testNewAgentPaneInheritsRemoteTerminalDirectoryBeforeAttach() throws {
+        let remote = HerdrRemote(id: "linux-box", name: "Linux")
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        let service = workspace.resolvedNativeAgentSessionService
+        workspace.remoteNativeAgentSessionServiceForTesting = { _ in service }
+        workspace.debugLoadForTesting()
+        XCTAssertTrue(workspace.createRemoteHerdrWorkspace(remote))
+        var saved = workspace.savedWorkspace()
+        saved.tabs[0].panes[0].cwd = "/srv/remote-project"
+        try workspace.restoreWorkspace(saved)
+
+        workspace.newAgentSessionPane(nil)
+        let agent = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(agent.remote, remote)
+        XCTAssertEqual(agent.workingDirectory, "/srv/remote-project")
+    }
+
+    @MainActor
+    func testNewAgentPaneCommandUsesGenericIconAndCreatesPaneDirectlyWithLastUsedProvider() throws {
         let suiteName = "Santty.WorkspaceNewAgentPaneTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -420,6 +439,8 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         controller.nativeAgentSettingsStore = store
         controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
         controller.debugLoadForTesting()
+        let terminalID = try XCTUnwrap(controller.debugFocusedPaneID)
+        controller.debugSetPaneWorkingDirectory("/tmp/first-project", for: terminalID)
 
         // Command Palette entry uses a generic SF symbol instead of Antigravity brand icon.
         let command = controller.commandPaletteCommands.first { $0.id == "pane.agentSession.new" }
@@ -428,16 +449,19 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         XCTAssertEqual(command?.symbol, "bubble.left.and.text.bubble.right")
 
         // Without last-used record, creates pane directly using the first available agent.
-        controller.newAgentSessionPane(nil)
+        XCTAssertTrue(controller.performKeybindingAction(.newAgentSessionPane))
         let firstCreated = controller.debugFocusedAgentSessionPaneController
         XCTAssertNotNil(firstCreated)
+        XCTAssertEqual(firstCreated?.workingDirectory, "/tmp/first-project")
         XCTAssertEqual(firstCreated?.providerID, store.allAvailableDescriptors().first?.id)
 
         // With a recorded last-used provider, creates pane directly using that provider.
+        controller.debugSetPaneWorkingDirectory("/tmp/other-project", for: terminalID)
         store.recordLastUsedProvider(.codex)
         controller.newAgentSessionPane(nil)
         let secondCreated = controller.debugFocusedAgentSessionPaneController
         XCTAssertNotNil(secondCreated)
+        XCTAssertEqual(secondCreated?.workingDirectory, "/tmp/first-project")
         XCTAssertEqual(secondCreated?.providerID, .codex)
     }
 
