@@ -164,8 +164,8 @@ enum AppMenu {
         // the main menu's key equivalents. Without an Edit menu they never
         // reach WKWebView or text fields. Targets stay nil so the actions
         // walk the responder chain to the first responder.
-        menu.addItem(withTitle: "Undo", action: #selector(UndoManager.undo), keyEquivalent: "z")
-        menu.addItem(withTitle: "Redo", action: #selector(UndoManager.redo), keyEquivalent: "Z")
+        menu.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        menu.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
 
         menu.addItem(.separator())
 

@@ -138,11 +138,24 @@ final class AppMenuTests: XCTestCase {
             XCTAssertNil(item?.target, file: file, line: line)
         }
 
-        assertItem("Undo", keyEquivalent: "z", action: #selector(UndoManager.undo))
-        assertItem("Redo", keyEquivalent: "Z", action: #selector(UndoManager.redo))
+        assertItem("Undo", keyEquivalent: "z", action: NSSelectorFromString("undo:"))
+        assertItem("Redo", keyEquivalent: "Z", action: NSSelectorFromString("redo:"))
         assertItem("Cut", keyEquivalent: "x", action: #selector(NSText.cut(_:)))
         assertItem("Copy", keyEquivalent: "c", action: #selector(NSText.copy(_:)))
         assertItem("Paste", keyEquivalent: "v", action: #selector(NSText.paste(_:)))
         assertItem("Select All", keyEquivalent: "a", action: #selector(NSText.selectAll(_:)))
+
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 480, height: 160))
+        let window = NSWindow(contentRect: composer.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = composer
+        defer { window.contentView = nil }
+        XCTAssertTrue(window.makeFirstResponder(composer.textView))
+        composer.textView.insertText("草稿", replacementRange: NSRange(location: 0, length: 0))
+        for (title, expected) in [("Undo", ""), ("Redo", "草稿")] {
+            let item = try XCTUnwrap(editMenu.item(withTitle: title))
+            let action = try XCTUnwrap(item.action)
+            XCTAssertTrue(window.firstResponder?.tryToPerform(action, with: item) == true)
+            XCTAssertEqual(composer.textView.string, expected)
+        }
     }
 }
