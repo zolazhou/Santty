@@ -26,27 +26,22 @@ extension NSView {
 struct BorderBeam: View {
     let cornerRadius: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var spinning = false
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             if reduceMotion {
                 beam(phase: 0)
-            } else if size.width == size.height && cornerRadius >= size.width / 2 {
-                // A circle can rotate a single rendered frame.
-                beam(phase: 0)
-                    .rotationEffect(.degrees(spinning ? 360 : 0))
-                    .onAppear {
-                        withAnimation(.linear(duration: 1.96).repeatForever(autoreverses: false)) {
-                            spinning = true
-                        }
-                    }
-                    .onDisappear { spinning = false }
             } else {
-                TimelineView(.animation) { tick in
-                    let phase = (tick.date.timeIntervalSinceReferenceDate / 5).truncatingRemainder(dividingBy: 1)
-                    beam(phase: phase)
+                let circle = size.width == size.height && cornerRadius >= size.width / 2
+                TimelineView(.animation) { _ in
+                    // Reattaching a pane must not start another repeating rotation.
+                    let phase = (CACurrentMediaTime() / (circle ? 1.96 : 5)).truncatingRemainder(dividingBy: 1)
+                    if circle {
+                        beam(phase: 0).rotationEffect(.degrees(360 * phase))
+                    } else {
+                        beam(phase: phase)
+                    }
                 }
             }
         }
