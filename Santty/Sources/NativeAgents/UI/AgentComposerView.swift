@@ -2529,20 +2529,20 @@ final class AgentComposerView: NSView {
     private func updateSendButtonAppearance() {
         let canSend = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
         let sendSize = ceil(28 * typography.chromeScale)
+        sendButton.layer?.cornerRadius = sendSize / 2
+        sendButton.setBorderBeam(isBusy)
         if isBusy {
             sendButton.image = Self.makeStopIconImage(scale: typography.chromeScale)
-            sendButton.contentTintColor = NSColor(srgbRed: 0.87, green: 0.33, blue: 0.33, alpha: 1.0)
-            sendButton.layer?.cornerRadius = sendSize / 2
+            sendButton.contentTintColor = NSColor(white: 0.71, alpha: 1)
             sendButton.toolTip = "Stop (Esc)"
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                sendButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
-                sendButton.layer?.borderWidth = 0
-                sendButton.layer?.borderColor = nil
+                sendButton.layer?.backgroundColor = NSColor(white: 0.135, alpha: 1).cgColor
+                sendButton.layer?.borderWidth = 0.7
+                sendButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.055).cgColor
             }
         } else {
             sendButton.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Send")
             sendButton.contentTintColor = .black
-            sendButton.layer?.cornerRadius = sendSize / 2
             sendButton.toolTip = "Send (Return)"
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 sendButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(canSend ? 0.94 : 0.28).cgColor
@@ -2550,6 +2550,7 @@ final class AgentComposerView: NSView {
                 sendButton.layer?.borderColor = nil
             }
         }
+        sendButton.setAccessibilityTitle(sendButton.image?.accessibilityDescription)
     }
 
     private static func makeStopIconImage(scale: CGFloat) -> NSImage {

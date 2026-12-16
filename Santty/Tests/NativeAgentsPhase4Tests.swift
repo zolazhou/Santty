@@ -516,6 +516,62 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     }
 
     @MainActor
+    func testBorderBeamTracksComposerBoundsWithoutInterceptingInput() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 480, height: 120))
+        composer.layoutSubtreeIfNeeded()
+        let card = composer.outerCardAnchorView
+        XCTAssertFalse(card.subviews.contains { $0 is BorderBeamView })
+        card.setBorderBeam(true)
+        let beam = try XCTUnwrap(card.subviews.last as? BorderBeamView)
+        XCTAssertEqual(beam.rootView.cornerRadius, card.layer?.cornerRadius)
+        XCTAssertNil(beam.hitTest(NSPoint(x: 10, y: 10)))
+
+        composer.setFrameSize(NSSize(width: 720, height: 180))
+        composer.layoutSubtreeIfNeeded()
+        card.setBorderBeam(true)
+        XCTAssertTrue(card.subviews.last === beam)
+        XCTAssertEqual(beam.frame, card.bounds)
+        card.setBorderBeam(false)
+        XCTAssertNil(beam.superview)
+    }
+
+    @MainActor
+    func testComposerStopBeamFollowsActiveTurnAndPassesClicksThrough() throws {
+        let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 480, height: 120))
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        let window = NSWindow(contentRect: composer.frame, styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = composer
+        defer { window.contentView = nil }
+        state.beginUserTurn(turnID: "t1", text: "Hello")
+        composer.update(state: state)
+        composer.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(composer.completionAnchorView.subviews.compactMap { $0 as? NSButton }
+            .first { $0.toolTip == "Stop (Esc)" })
+        let beam = try XCTUnwrap(button.subviews.last as? BorderBeamView)
+        XCTAssertEqual(button.accessibilityTitle(), "Stop")
+        XCTAssertEqual(beam.frame, button.bounds)
+        XCTAssertTrue(button.hitTest(NSPoint(x: button.frame.midX, y: button.frame.midY)) === button)
+
+        composer.update(state: state)
+        composer.applyTypography(AgentPaneTypography(baseFontSize: 21))
+        composer.layoutSubtreeIfNeeded()
+        XCTAssertTrue(beam.superview === button)
+        XCTAssertEqual(beam.frame, button.bounds)
+        XCTAssertEqual(beam.rootView.cornerRadius, button.bounds.width / 2)
+
+        var stopped = false
+        composer.onStop = { stopped = true }
+        button.performClick(nil)
+        XCTAssertTrue(stopped)
+
+        state.apply(.turnCompleted(turnID: "t1", stopReason: .endTurn, usage: nil))
+        composer.update(state: state)
+        XCTAssertNil(beam.superview)
+        XCTAssertEqual(button.accessibilityTitle(), "Send")
+        XCTAssertEqual(button.toolTip, "Send (Return)")
+    }
+
+    @MainActor
     func testComposerMarkdownRevealsSourceAndPreservesUndoAndSubmission() async throws {
         let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 560, height: 220))
         let window = NSWindow(contentRect: composer.frame, styleMask: [], backing: .buffered, defer: false)
