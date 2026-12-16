@@ -280,7 +280,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
 /// Supports local session history (`/sessions`) and unified Agent/Model switching (`⌘/` / `/model`)
 /// with automatic portable context handoff.
 @MainActor
-final class AgentSessionPaneController: PaneControlling {
+final class AgentSessionPaneController: ScrollModePane {
     typealias AdapterFactory = @MainActor (NativeAgentProviderID) -> (any AgentProviderAdapter)?
 
     let id: PaneID
@@ -358,6 +358,7 @@ final class AgentSessionPaneController: PaneControlling {
             },
             operation: { [weak self] intent in
                 guard let self else { return }
+                self.exitScrollMode()
                 self.isClosed = true
                 self.closeAllPopovers()
                 self.completionSearchTask?.cancel()
@@ -394,7 +395,35 @@ final class AgentSessionPaneController: PaneControlling {
     }
 
     var hostView: NSView { container }
-    var focusTargetView: NSView { container.composerView.textView }
+    var focusTargetView: NSView {
+        isScrollModeActive ? container.timelineView : container.composerView.textView
+    }
+    var isScrollModeActive: Bool { container.timelineView.scrollMode != nil }
+    var canEnterScrollMode: Bool {
+        !isClosed && !isScrollModeActive && !hasPresentedFloatingPicker
+            && !container.composerView.textView.hasMarkedText()
+            && container.window?.attachedSheet == nil
+    }
+
+    func enterScrollMode() {
+        guard canEnterScrollMode else { return }
+        dismissCompletion()
+        container.layoutSubtreeIfNeeded()
+        container.timelineView.enterScrollMode()
+    }
+
+    func exitScrollMode() {
+        container.timelineView.exitScrollMode()
+    }
+
+    func handleScrollModeKeyEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let mode = container.timelineView.scrollMode,
+              let window = container.window, window.firstResponder === container.timelineView,
+              event.window == nil || event.window === window, window.attachedSheet == nil,
+              !hasPresentedFloatingPicker, !container.isHiddenOrHasHiddenAncestor else { return false }
+        return mode.handle(event)
+    }
+
     var fontSize: CGFloat { container.typography.baseFontSize }
     var zoomScale: CGFloat { paneZoomScale }
     var persistedZoomScale: CGFloat? {
@@ -681,6 +710,7 @@ final class AgentSessionPaneController: PaneControlling {
         container.isFocused = isFocused
         container.isFloating = isFloating
         if !isFocused {
+            exitScrollMode()
             dismissEmbeddedCommandPalette(restoreFocus: false)
         }
         updateAppearance()

@@ -1,9 +1,9 @@
 # Scroll Mode (Experimental)
 
-Press **Shift-Command-S** to navigate and select within Ghostty's current viewport
-and retained scrollback. Ghostty keeps rendering the terminal and selection,
-preserving ANSI colors, fonts and grid layout. A transparent overlay adds a
-keyboard cursor. Output remains live; entry and exit keep the current viewport.
+Press **Shift-Command-S** or choose **Enter Scroll Mode** in the command palette
+to navigate and copy text in the focused terminal or Native Agent chat. A yellow
+cursor marks your position. Output stays live and entering or leaving Scroll Mode
+keeps your current scroll position.
 
 | Key                      | Action                                                                     |
 | ------------------------ | -------------------------------------------------------------------------- |
@@ -20,13 +20,29 @@ keyboard cursor. Output remains live; entry and exit keep the current viewport.
 | Escape                   | Cancel selection, then exit on the next press                              |
 | `q`, `i` or Return       | Exit scroll mode                                                           |
 
-Mouse selection and scrolling are supported. Switching panes or tabs exits the
-mode; an empty selection leaves the clipboard unchanged. Mouse reporting and
-click actions are disabled while in this mode so selection cannot send input
+Switching panes or tabs exits Scroll Mode. Copying with an empty selection
+leaves the clipboard unchanged.
+
+## Native Agent
+
+Scroll Mode pauses automatic scrolling while replies stream in. Keyboard
+scrolling follows the macOS Reduce Motion setting. Use the trackpad or mouse
+wheel to interrupt a keyboard scroll.
+
+The cursor moves through selectable text in the timeline, including prompts,
+replies and code. Expand any collapsed details you want to read before entering.
+Buttons, images and collapsed content are skipped. Use `G` to reach the latest
+reply. Changing the pane width clears the selection as text wraps again.
+Exiting returns focus to the composer with your draft intact.
+
+## Terminal
+
+Ghostty renders the current viewport and retained scrollback, preserving ANSI
+colors, fonts and grid layout. Mouse selection and scrolling are supported.
+Mouse reporting and click actions are disabled so selection cannot send input
 to a running TUI or move the shell's input cursor.
 Word motions also extend an active selection. They treat displayed row breaks
 (including soft wraps) as word boundaries and skip blank rows.
 
-Resizing cancels the selection because text may reflow. This prototype tracks
-row indices: if ongoing output evicts old scrollback, its cursor and selection
-anchor may drift. Stable anchors require additional support from the core.
+Resizing cancels the selection because text may reflow. If ongoing output
+evicts the rows you are reading, the cursor and selection anchor may move.

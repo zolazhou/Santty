@@ -16,7 +16,7 @@ and the [post-cutover feature and optimization roadmap](docs/plans/terminal-nati
 - **[Window sidebar](docs/window-sidebar.md)** — Keep terminals, browsers, workspaces and agents beside your main workspace.
 - **[Agents](docs/agents.md)** — Track agent status, read completion messages and jump to their terminals across local and remote machines.
 - **[Command palette](docs/command-palette.md)** — Search commands, workspaces, tabs, panes and agents from one place.
-- **[Scroll Mode (experimental)](docs/scroll-mode.md)** — Navigate, select and copy terminal output with Vim-style keys while output stays live.
+- **[Scroll Mode (experimental)](docs/scroll-mode.md)** — Use Vim-style keys to navigate, select and copy live terminal output and Native Agent conversations.
 - **[Pane names](docs/pane-names.md)** — Name terminal and browser panes, then hold Command to reveal their labels.
 - **[Automatic input sources](docs/input-sources.md)** — Switch input sources by foreground program and use English input in the command palette.
 - **[CLI](docs/cli.md) and [agent skill](docs/agent-skill.md)** — Read and search terminal output without changing focus; optionally manage panes, layouts and terminal input with separate permissions.

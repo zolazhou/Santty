@@ -319,6 +319,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         activePaneTab?.focusedPaneController
     }
 
+    private var focusedScrollModePane: (any ScrollModePane)? {
+        focusedPaneController as? any ScrollModePane
+    }
+
     private var focusedTerminalPaneController: TerminalPaneController? {
         focusedPaneController as? TerminalPaneController
     }
@@ -576,8 +580,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         case #selector(openPromptEditor(_:)):
             focusedTerminalPaneController?.isLive == true
         case #selector(enterScrollMode(_:)):
-            focusedTerminalPaneController?.isLive == true
-                && focusedTerminalPaneController?.isScrollModeActive == false
+            focusedScrollModePane?.canEnterScrollMode == true
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)):
             focusedPaneIsTiled && (activePaneTab?.tiledPaneIDsInTraversalOrder.count ?? 0) > 1
         case #selector(focusLeftPane(_:)), #selector(focusRightPane(_:)),
@@ -1040,7 +1043,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     }
 
     @objc func enterScrollMode(_: Any?) {
-        guard let paneController = focusedTerminalPaneController, paneController.isLive else {
+        guard let paneController = focusedScrollModePane, paneController.canEnterScrollMode else {
             NSSound.beep()
             return
         }
@@ -1049,18 +1052,16 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     }
 
     func handleScrollModeKeyEvent(_ event: NSEvent) -> Bool {
-        focusedTerminalPaneController?.handleScrollModeKeyEvent(event) ?? false
+        focusedScrollModePane?.handleScrollModeKeyEvent(event) ?? false
     }
 
-    /// Fallback shortcut for Agent Chat Panes: pressing plain `i` when focus is outside
-    /// any editable text input immediately restores focus to the Composer text view.
     func handleAgentPaneApprovalKeyEvent(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown,
               let window = view.window,
               window.attachedSheet == nil,
               !hasActiveFloatingAgentPicker,
               let agentPane = focusedPaneController as? AgentSessionPaneController,
-              !agentPane.hostView.isHiddenOrHasHiddenAncestor,
+              !agentPane.isScrollModeActive, !agentPane.hostView.isHiddenOrHasHiddenAncestor,
               (agentPane.isShowingPendingApproval || agentPane.isShowingPendingQuestion)
         else {
             return false
@@ -1079,13 +1080,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         return agentPane.handleApprovalKeyEvent(event)
     }
 
+    /// Plain `i` restores composer focus when no editable text input owns the event.
     func handleAgentPaneFocusFallbackKeyEvent(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown,
               let window = view.window,
               window.attachedSheet == nil,
               !hasActiveFloatingAgentPicker,
               let agentPane = focusedPaneController as? AgentSessionPaneController,
-              !agentPane.hostView.isHiddenOrHasHiddenAncestor
+              !agentPane.isScrollModeActive, !agentPane.hostView.isHiddenOrHasHiddenAncestor
         else {
             return false
         }
@@ -2168,7 +2170,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
-        (tabState.focusedPaneController as? TerminalPaneController)?.exitScrollMode()
+        (tabState.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
 
         if tabState.isPaneDetached(paneID) {
             if let index = tabState.detachedPaneIDs.firstIndex(of: paneID) {
@@ -2404,7 +2406,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
-        (selectedTabState?.focusedPaneController as? TerminalPaneController)?.exitScrollMode()
+        (selectedTabState?.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
 
         if let currentTabState = selectedTabState {
             suspendActiveFloatingPresentation(in: currentTabState)
@@ -3700,8 +3702,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 id: "pane.scrollMode.enter",
                 title: "Enter Scroll Mode",
                 shortcut: KeybindingSettings.displayShortcut(for: .enterScrollMode),
-                isEnabled: focusedTerminalPaneController?.isLive == true
-                    && focusedTerminalPaneController?.isScrollModeActive == false,
+                isEnabled: focusedScrollModePane?.canEnterScrollMode == true,
                 perform: { [weak self] in self?.enterScrollMode(nil) }
             ),
             AppCommand(
@@ -3785,7 +3786,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         if let focusedPaneController = activePaneTab?.focusedPaneController {
             recordWindowFocus(focusedPaneController.id)
             let target = focusedPaneController.focusTargetView
-            if forceReactivate, window.firstResponder === target {
+            if forceReactivate, window.firstResponder === target, !(target is AgentTimelineTableView) {
                 window.makeFirstResponder(nil)
             }
             window.makeFirstResponder(target)
@@ -4614,7 +4615,7 @@ extension WorkspaceViewController {
         focusedPaneController as? AgentSessionPaneController
     }
     var debugFocusedPaneIsInScrollMode: Bool {
-        focusedTerminalPaneController?.isScrollModeActive == true
+        focusedScrollModePane?.isScrollModeActive == true
     }
     var debugActiveAutoZoomState: ActiveAutoZoomState? { selectedTabState?.activeAutoZoomState }
     var debugActiveFloatingPaneState: ActiveFloatingPaneState? {
@@ -5152,7 +5153,7 @@ extension WorkspaceViewController {
 
     private func suspendLocalWorkspacePresentation() {
         if let tab = selectedTabState {
-            (tab.focusedPaneController as? TerminalPaneController)?.exitScrollMode()
+            (tab.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
             suspendActiveFloatingPresentation(in: tab)
             restoreActiveAutoZoom(in: tab, animated: false)
         }

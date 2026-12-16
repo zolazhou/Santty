@@ -18,3 +18,12 @@ protocol PaneControlling: AnyObject {
     func startIfNeeded()
     func fitToSize()
 }
+
+@MainActor
+protocol ScrollModePane: PaneControlling {
+    var canEnterScrollMode: Bool { get }
+    var isScrollModeActive: Bool { get }
+    func enterScrollMode()
+    func exitScrollMode()
+    func handleScrollModeKeyEvent(_ event: NSEvent) -> Bool
+}

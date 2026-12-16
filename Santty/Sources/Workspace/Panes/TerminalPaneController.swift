@@ -2,7 +2,7 @@ import AppKit
 import GhosttyVt
 
 @MainActor
-final class TerminalPaneController: NSObject, PaneControlling {
+final class TerminalPaneController: NSObject, ScrollModePane {
     let id: PaneID
     let session: NativeTerminalPaneSession?
     let terminalView: NativeTerminalScrollView?
@@ -36,6 +36,7 @@ final class TerminalPaneController: NSObject, PaneControlling {
     var onExit: ((PaneID) -> Void)?
     var name: String? { didSet { terminalHostView.nameBadge.name = name } }
     var hasStarted: Bool { session?.hasStarted == true }
+    var canEnterScrollMode: Bool { isLive && !isScrollModeActive }
     var isScrollModeActive: Bool { terminalView?.scrollModeController.isActive == true }
     var isLive: Bool {
         guard !testingExited, initializationError == nil, let session, !session.isClosed else { return false }

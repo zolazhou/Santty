@@ -99,7 +99,11 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private var workingDirectory: String?
     var isRemote = false
     private var outputImages: AgentOutputImageResolver?
+    private(set) var scrollMode: AgentTimelineScrollMode?
     private var isPinnedToBottom = true
+    private var keyboardScroll: (link: CADisplayLink, from: CGFloat, to: CGFloat, start: CFTimeInterval, duration: CFTimeInterval)?
+    var isScrollingByKeyboard: Bool { keyboardScroll != nil }
+    private var followsOutput: Bool { isPinnedToBottom && scrollMode == nil && !isScrollingByKeyboard }
     private var lastLayoutContentWidth: CGFloat = 0
     private var lastLayoutBoundsSize: NSSize = .zero
     private var scrollInsetsDirty = false
@@ -274,6 +278,10 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             selector: #selector(scrollBoundsChanged),
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(stopKeyboardScroll),
+            name: NSScrollView.willStartLiveScrollNotification, object: scrollView
         )
         addSubview(scrollView)
     }
@@ -506,9 +514,62 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
     }
 
+    override var acceptsFirstResponder: Bool { scrollMode != nil }
+
+    func enterScrollMode() {
+        guard scrollMode == nil, let window else { return }
+        stopKeyboardScroll()
+        let mode = AgentTimelineScrollMode(timeline: self, table: tableView)
+        scrollMode = mode
+        guard window.makeFirstResponder(self) else {
+            scrollMode = nil
+            return
+        }
+        addSubview(mode.overlay)
+        mode.refresh()
+    }
+
+    func exitScrollMode() {
+        guard let scrollMode else { return }
+        stopKeyboardScroll()
+        scrollMode.overlay.removeFromSuperview()
+        self.scrollMode = nil
+        scrollBoundsChanged()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        exitScrollMode()
+        return true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        guard scrollMode != nil, NSApp.currentEvent?.type != .scrollWheel else { return hit }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        stopKeyboardScroll()
+        scrollMode?.point(at: event.locationInWindow, dragging: false)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        scrollMode?.point(at: event.locationInWindow, dragging: true)
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        stopKeyboardScroll()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         let attached = window != nil
+        if !attached {
+            stopKeyboardScroll()
+            exitScrollMode()
+        }
         stickyActivityHeaderView.updateWindowAttachment(isAttached: attached)
         jumpButtonShimmer.updateWindowAttachment(isAttached: attached)
     }
@@ -516,6 +577,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     func applyTypography(_ typography: AgentPaneTypography) {
         guard self.typography != typography else { return }
         self.typography = typography
+        scrollMode?.reset()
         emptyTitleLabel.font = typography.bodyFont(ofSize: typography.emptyTitleFontSize, weight: .semibold)
         emptySubtitleLabel.font = typography.bodyFont(ofSize: typography.emptySubtitleFontSize, weight: .regular)
         jumpToBottomButton.font = typography.bodyFont(ofSize: typography.jumpButtonFontSize, weight: .medium)
@@ -530,7 +592,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         if !rows.isEmpty {
             relayoutVisibleRowViews()
         }
-        if isPinnedToBottom {
+        if followsOutput {
             scrollToBottom(animated: false)
         }
         updateBottomBlurOverlay()
@@ -634,7 +696,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         guard abs(topDockInset - clampedTop) > 0.5 || abs(bottomDockInset - clampedBottom) > 0.5 else {
             return
         }
-        let wasPinned = isPinnedToBottom
+        let wasPinned = followsOutput
         topDockInset = clampedTop
         bottomDockInset = clampedBottom
         applyScrollInsets()
@@ -665,6 +727,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     }
 
     func scrollToBottom(animated: Bool = false) {
+        stopKeyboardScroll()
         isPinnedToBottom = true
         updateJumpToBottomButton()
         guard !rows.isEmpty else {
@@ -696,6 +759,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         guard !rowRange.isEmpty, rows.indices.contains(rowRange.lowerBound) else { return }
 
         tableView.layoutSubtreeIfNeeded()
+        stopKeyboardScroll()
         let rowRect = tableView.rect(ofRow: rowRange.lowerBound)
         let targetY = min(maxScrollY, max(minScrollY, rowRect.minY - topDockInset - 6))
         let maxY = maxScrollY
@@ -727,16 +791,61 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
     func scrollToApproval(requestID: String) {
         let targetID = "approval:\(requestID)"
         guard let rowIndex = rows.firstIndex(where: { $0.id == targetID }) else { return }
+        stopKeyboardScroll()
         tableView.scrollRowToVisible(rowIndex)
     }
 
     func scrollByPageFraction(_ fraction: CGFloat) {
         let clip = scrollView.contentView
         let visibleHeight = max(40, clip.bounds.height - topDockInset - bottomDockInset)
-        let step = visibleHeight * fraction
-        let targetY = min(max(minScrollY, clip.bounds.origin.y + step), maxScrollY)
-        clip.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollTimeline(by: visibleHeight * fraction)
+    }
+
+    func scrollTimeline(by distance: CGFloat) {
+        let current = scrollView.contentView.bounds.minY
+        // Repeated keys extend the destination while easing from the current frame.
+        let target = min(max(minScrollY, (keyboardScroll?.to ?? current) + distance), maxScrollY)
+        guard window?.isVisible == true, !isHiddenOrHasHiddenAncestor,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, abs(target - current) > 1 else {
+            stopKeyboardScroll()
+            setScrollPosition(target)
+            return
+        }
+        guard target != keyboardScroll?.to else { return }
+        let link = keyboardScroll?.link ?? displayLink(target: self, selector: #selector(advanceKeyboardScroll))
+        let duration = min(0.20, 0.09 + 0.09 * abs(target - current) / max(1, bounds.height))
+        if keyboardScroll == nil { link.add(to: .main, forMode: .common) }
+        keyboardScroll = (link, current, target, CACurrentMediaTime(), duration)
+    }
+
+    @objc private func advanceKeyboardScroll(_ link: CADisplayLink) {
+        guard let scroll = keyboardScroll, link === scroll.link else { return }
+        let progress = min(1, max(0, (link.targetTimestamp - scroll.start) / scroll.duration))
+        if progress >= 1 {
+            finishKeyboardScroll()
+        } else {
+            let remaining = 1 - progress
+            setScrollPosition(scroll.to + (scroll.from - scroll.to) * remaining * remaining * remaining)
+        }
+    }
+
+    private func setScrollPosition(_ y: CGFloat) {
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: min(max(minScrollY, y), maxScrollY)))
         scrollView.reflectScrolledClipView(clip)
+    }
+
+    @objc private func stopKeyboardScroll() {
+        keyboardScroll?.link.invalidate()
+        keyboardScroll = nil
+    }
+
+    func finishKeyboardScroll() {
+        guard let scroll = keyboardScroll else { return }
+        setScrollPosition(scroll.to)
+        tableView.layoutSubtreeIfNeeded()
+        stopKeyboardScroll()
+        scrollMode?.refresh()
     }
 
     private func updateEmptyState(state: AgentThreadState) {
@@ -778,6 +887,12 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let newRows = flattened.rows
         rows = newRows
         rebuildAssistantTurnHoverMaps(anchors: flattened.turnAnchors)
+        if let mode = scrollMode, mode.trackedRows.contains(where: { index in
+            !newRows.indices.contains(index) || !oldRows.indices.contains(index)
+                || oldRows[index].id != newRows[index].id || oldRowTurnIDs[index] != rowTurnIDs[index]
+        }) {
+            mode.reset()
+        }
         rebuildTurnOutlineItems(turns: lastRenderedTurns, anchors: flattened.turnAnchors)
         emptyContainer.isHidden = !newRows.isEmpty
 
@@ -821,7 +936,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             }
         }
 
-        if isPinnedToBottom {
+        if followsOutput {
             scrollToBottom(animated: false)
         } else {
             updateJumpToBottomButton()
@@ -829,6 +944,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         }
         updateBottomBlurOverlay()
         updateTurnMinimap()
+        scrollMode?.refresh()
         if let window, window.isKeyWindow, window.firstResponder === window {
             onReturnFocusToComposer?()
         }
@@ -1294,6 +1410,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         let maxY = maxScrollY
         let distanceFromBottom = maxY - clipBounds.origin.y
         isPinnedToBottom = distanceFromBottom <= 28 || maxY <= minScrollY + 0.5
+        scrollMode?.refresh()
         updateJumpToBottomButton()
         updateStickyActivityHeader()
         updateBottomBlurOverlay()
@@ -1317,7 +1434,7 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
 
     override func layout() {
         super.layout()
-        let wasPinned = isPinnedToBottom
+        let wasPinned = followsOutput
         let boundsSizeChanged = abs(lastLayoutBoundsSize.width - bounds.width) > 0.5
             || abs(lastLayoutBoundsSize.height - bounds.height) > 0.5
         let insetsChanged = scrollInsetsDirty
@@ -1396,6 +1513,8 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             updateBottomBlurOverlay()
         }
         updateTurnMinimap()
+        if widthChanged { scrollMode?.reset() }
+        scrollMode?.refresh()
     }
 
     func updateAppearance(isFloating: Bool) {

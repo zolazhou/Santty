@@ -7,6 +7,7 @@ final class NativeScrollModeOverlay: NSView {
     private(set) var cursorRect = CGRect.zero
     private(set) var badgeRect = CGRect.zero
     private(set) var title = "SCROLL"
+    private var highlights: [CGRect] = []
     private(set) var flashRect: CGRect?
     override var acceptsFirstResponder: Bool { false }
     override var isOpaque: Bool { false }
@@ -26,10 +27,17 @@ final class NativeScrollModeOverlay: NSView {
         self.frame = bounds
         let width = frame.rows[state.cell.row]?.cells.indices.contains(state.cell.column) == true
             ? max(1, frame.rows[state.cell.row]!.cells[state.cell.column].width) : 1
-        cursorRect = CGRect(x: CGFloat(state.cell.column) * cell.width,
+        let cursor = CGRect(x: CGFloat(state.cell.column) * cell.width,
             y: bounds.height - CGFloat(state.cell.row - topRow + 1) * cell.height,
             width: CGFloat(width) * cell.width, height: cell.height).intersection(clip)
-        title = state.selection == .line ? "SELECT LINE" : state.selection == .character ? "SELECT" : "SCROLL"
+        update(cursor: cursor, selection: state.selection, clip: clip, awaitingG: awaitingG, limited: limited)
+    }
+
+    func update(cursor: CGRect, selection: NativeScrollModeState.Selection?, clip: CGRect,
+                awaitingG: Bool, limited: Bool = false, highlights: [CGRect] = []) {
+        cursorRect = cursor
+        self.highlights = highlights
+        title = selection == .line ? "SELECT LINE" : selection == .character ? "SELECT" : "SCROLL"
         if awaitingG { title += " · g" }
         if limited { title += " · limit" }
         let inset = SanttyMetrics.badgeInset
@@ -50,6 +58,10 @@ final class NativeScrollModeOverlay: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard !isHidden else { return }
+        if !highlights.isEmpty {
+            NSColor.selectedTextBackgroundColor.withAlphaComponent(0.45).setFill()
+            for rect in highlights { rect.fill() }
+        }
         if let flashRect, !flashRect.isEmpty {
             NSColor.systemYellow.withAlphaComponent(0.35).setFill(); flashRect.fill()
         }

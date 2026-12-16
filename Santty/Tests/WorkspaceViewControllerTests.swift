@@ -2452,6 +2452,191 @@ final class WorkspaceViewControllerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAgentScrollModeNavigatesLiveTimelineAndProtectsDraft() throws {
+        let workspace = Self.makeController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        let window = NSWindow(contentRect: workspace.view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = workspace.view
+        let other = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.newAgentSessionPane(nil)
+        let pane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        let timeline = host.timelineView
+        let scroll = try XCTUnwrap(timeline.subviews.compactMap { $0 as? NSScrollView }.first)
+        workspace.view.layoutSubtreeIfNeeded()
+        for i in 0..<25 {
+            let id = "turn-\(i)"
+            pane.state.beginUserTurn(turnID: id, text: "👩‍💻 hello \(i)")
+            pane.state.apply(.textDelta(turnID: id, itemID: id, delta: "Result \(i)"))
+            pane.state.apply(.turnCompleted(turnID: id, stopReason: .endTurn, usage: nil))
+        }
+        timeline.update(state: pane.state, immediate: true)
+        pane.fitToSize()
+        let composer = host.composerView.textView
+        composer.string = "unsent draft"
+        pane.focusComposerInput()
+        let bottom = scroll.contentView.bounds.minY
+        XCTAssertGreaterThan(bottom, 0)
+        XCTAssertTrue(workspace.performKeybindingAction(.enterScrollMode))
+        let mode = try XCTUnwrap(timeline.scrollMode)
+        XCTAssertTrue(window.firstResponder === timeline)
+        XCTAssertFalse(mode.overlay.isHidden)
+        XCTAssertEqual(scroll.contentView.bounds.minY, bottom)
+        XCTAssertEqual(workspace.debugCommandSnapshots.first { $0.id == "pane.scrollMode.enter" }?.isEnabled, false)
+
+        func press(_ key: String, _ flags: NSEvent.ModifierFlags = []) throws {
+            let event = try XCTUnwrap(Self.makeKeyEvent(key, modifiers: flags))
+            XCTAssertTrue(workspace.handleScrollModeKeyEvent(event), key)
+        }
+        try press("u", .control)
+        XCTAssertLessThan(scroll.contentView.bounds.minY, bottom)
+        try press("g")
+        XCTAssertEqual(mode.overlay.title, "SCROLL · g")
+        try press("g")
+        XCTAssertEqual(scroll.contentView.bounds.minY, -timeline.topDockInset, accuracy: 1)
+        XCTAssertFalse(mode.overlay.cursorRect.isEmpty)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try press("v")
+        mode.copy(to: board)
+        XCTAssertEqual(board.string(forType: .string), "👩‍💻")
+        try press("w")
+        try press("e")
+        mode.copy(to: board)
+        XCTAssertEqual(board.string(forType: .string), "👩‍💻 hello")
+        try press("\u{1b}")
+        XCTAssertEqual(mode.overlay.title, "SCROLL")
+        try press("0")
+        try press("j")
+        try press("v", .shift)
+        mode.copy(to: board)
+        XCTAssertEqual(board.string(forType: .string), "Result 0")
+        try press("k")
+        mode.copy(to: board)
+        XCTAssertEqual(board.string(forType: .string), "👩‍💻 hello 0\nResult 0")
+        try press("\u{1b}")
+        try press("v", .shift)
+        try press("g", .shift)
+        mode.copy(to: board)
+        let transcript = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(transcript.hasPrefix("👩‍💻 hello 0"))
+        XCTAssertTrue(transcript.contains("Result 12"))
+        XCTAssertTrue(transcript.hasSuffix("Result 24"))
+        XCTAssertEqual(scroll.contentView.bounds.minY, bottom, accuracy: 1)
+        pane.state.beginUserTurn(turnID: "next", text: "More output")
+        timeline.update(state: pane.state, immediate: true)
+        XCTAssertEqual(scroll.contentView.bounds.minY, bottom, accuracy: 1)
+        try press("i")
+        XCTAssertFalse(pane.isScrollModeActive)
+        XCTAssertTrue(window.firstResponder === composer)
+        XCTAssertEqual(composer.string, "unsent draft")
+        pane.state.apply(.approvalRequested(AgentApprovalRequest(
+            id: "approval", toolCallID: "tool", title: "Continue?", detail: "Test", kind: .execute,
+            options: [AgentApprovalOption(id: "allow", label: "Allow", kind: .allowOnce)]
+        )))
+        XCTAssertTrue(workspace.performKeybindingAction(.enterScrollMode))
+        let enter = try XCTUnwrap(Self.makeKeyEvent("\r", keyCode: 36))
+        XCTAssertFalse(workspace.handleAgentPaneApprovalKeyEvent(enter))
+        XCTAssertTrue(workspace.handleScrollModeKeyEvent(enter))
+        XCTAssertEqual(pane.state.pendingApprovals.count, 1)
+        XCTAssertTrue(window.firstResponder === composer)
+        XCTAssertTrue(workspace.performKeybindingAction(.enterScrollMode))
+        workspace.debugFocusPane(withID: other)
+        XCTAssertFalse(pane.isScrollModeActive)
+    }
+
+    @MainActor
+    func testAgentKeyboardScrollingAccumulatesAndStopsOnInterruption() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let timeline = AgentTimelineTableView(frame: frame)
+        window.contentView = timeline
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        state.beginUserTurn(turnID: "turn", text: "Show output")
+        let text = (1...120).map { "Line \($0)" }.joined(separator: "\n\n")
+        state.apply(.textDelta(turnID: "turn", itemID: "reply", delta: text))
+        timeline.update(state: state, immediate: true)
+        timeline.layoutSubtreeIfNeeded()
+        timeline.enterScrollMode()
+        let mode = try XCTUnwrap(timeline.scrollMode)
+        let clip = try XCTUnwrap(timeline.subviews.compactMap { $0 as? NSScrollView }.first?.contentView)
+        let bottom = clip.bounds.minY
+        let up = try XCTUnwrap(Self.makeKeyEvent("u", modifiers: .control))
+        XCTAssertTrue(mode.handle(up))
+        XCTAssertTrue(mode.handle(up))
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertTrue(timeline.isScrollingByKeyboard)
+            var intermediate = false
+            for _ in 0..<100 where timeline.isScrollingByKeyboard {
+                try await Task.sleep(for: .milliseconds(10))
+                let y = clip.bounds.minY
+                if y < bottom && y > bottom - clip.bounds.height { intermediate = true }
+            }
+            XCTAssertTrue(intermediate)
+        }
+        XCTAssertFalse(timeline.isScrollingByKeyboard)
+        XCTAssertEqual(clip.bounds.minY, bottom - clip.bounds.height, accuracy: 1)
+        XCTAssertFalse(mode.overlay.cursorRect.isEmpty)
+        XCTAssertTrue(mode.handle(up))
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: clip.enclosingScrollView)
+        XCTAssertFalse(timeline.isScrollingByKeyboard)
+
+        // Copy immediately after a jump, before the display link gets a frame.
+        let g = try XCTUnwrap(Self.makeKeyEvent("g"))
+        XCTAssertTrue(mode.handle(g))
+        XCTAssertTrue(mode.handle(g))
+        XCTAssertTrue(mode.handle(try XCTUnwrap(Self.makeKeyEvent("v", modifiers: .shift))))
+        XCTAssertTrue(mode.handle(try XCTUnwrap(Self.makeKeyEvent("g", modifiers: .shift))))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        mode.copy(to: board)
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(copied.hasPrefix("Show output"))
+        XCTAssertTrue(copied.hasSuffix("Line 120"))
+        XCTAssertFalse(timeline.isScrollingByKeyboard)
+        XCTAssertTrue(mode.handle(up))
+        timeline.exitScrollMode()
+        XCTAssertFalse(timeline.isScrollingByKeyboard)
+    }
+
+    @MainActor
+    func testAgentScrollModeRevealsNestedCodeAndClearsSelectionOnReflow() throws {
+        let frame = NSRect(x: 0, y: 0, width: 700, height: 950)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let host = AgentSessionHostView(frame: frame)
+        window.contentView = host
+        let timeline = host.timelineView
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        state.beginUserTurn(turnID: "turn", text: "Show code")
+        let code = (0..<60).map { "line \($0) " + String(repeating: "x", count: 120) }.joined(separator: "\n")
+        state.apply(.textDelta(turnID: "turn", itemID: "code", delta: "```\n\(code)\n```"))
+        state.apply(.turnCompleted(turnID: "turn", stopReason: .endTurn, usage: nil))
+        timeline.update(state: state, immediate: true)
+        host.layoutSubtreeIfNeeded()
+        timeline.enterScrollMode()
+        let mode = try XCTUnwrap(timeline.scrollMode)
+        let down = try XCTUnwrap(Self.makeKeyEvent("j"))
+        let g = try XCTUnwrap(Self.makeKeyEvent("g"))
+        XCTAssertTrue(mode.handle(g))
+        XCTAssertTrue(mode.handle(g))
+        XCTAssertTrue(mode.handle(down))
+        XCTAssertTrue(mode.handle(try XCTUnwrap(Self.makeKeyEvent("$", modifiers: .shift))))
+        XCTAssertFalse(mode.overlay.cursorRect.isEmpty)
+        XCTAssertTrue(mode.handle(try XCTUnwrap(Self.makeKeyEvent("0"))))
+        for _ in 0..<40 { XCTAssertTrue(mode.handle(down)) }
+        XCTAssertTrue(mode.handle(try XCTUnwrap(Self.makeKeyEvent("v", modifiers: .shift))))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        mode.copy(to: board)
+        XCTAssertEqual(board.string(forType: .string), "line 40 " + String(repeating: "x", count: 120))
+        timeline.setFrameSize(NSSize(width: 560, height: 950))
+        timeline.layoutSubtreeIfNeeded()
+        XCTAssertEqual(mode.overlay.title, "SCROLL")
+    }
+
     func testChangingFocusedPaneExitsScrollMode() async throws {
         try await MainActor.run {
             let controller = Self.makeController()
