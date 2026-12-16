@@ -523,7 +523,6 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
         questionCounter &+= 1
         let requestID = "codex-elicit-\(UUID().uuidString.prefix(8))-\(questionCounter)"
         if let approval = CodexAppServerProtocol.parseMCPToolApproval(requestID: requestID, params: params) {
-            // Codex explicitly requested user confirmation, even in Full Access mode.
             switch await awaitApprovalDecision(for: approval) {
             case .selected(optionID: "accept"):
                 return .success(["action": "accept", "content": .object([:])])
@@ -566,16 +565,15 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
         let requestID = "codex-appr-\(UUID().uuidString.prefix(8))-\(approvalCounter)"
         let approval = CodexAppServerProtocol.parseApprovalRequest(requestID: requestID, method: method, params: params)
 
-        if let autoDecision = automaticDecision(for: approval) {
-            continuation.yield(.approvalAutoApproved(approval, decision: autoDecision))
-            return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: autoDecision, method: method))
-        }
-
         let decision = await awaitApprovalDecision(for: approval)
         return .success(CodexAppServerProtocol.encodeApprovalResponse(decision: decision, method: method))
     }
 
     private func awaitApprovalDecision(for approval: AgentApprovalRequest) async -> AgentApprovalDecision {
+        if let decision = automaticDecision(for: approval) {
+            continuation.yield(.approvalAutoApproved(approval, decision: decision))
+            return decision
+        }
         continuation.yield(.approvalRequested(approval))
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<AgentApprovalDecision, Never>) in
@@ -607,7 +605,7 @@ public actor CodexAppServerAdapter: AgentProviderAdapter {
             }
             return .selected(optionID: "accept")
         case .fullAccess:
-            return .selected(optionID: "acceptForSession")
+            return .selected(optionID: request.kind == .mcp ? "accept" : "acceptForSession")
         }
     }
 

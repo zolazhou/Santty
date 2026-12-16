@@ -188,7 +188,7 @@ final class AgentQuestionFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testCodexMCPToolApprovalRequiresUserDecisionEvenWithFullAccess() async throws {
+    func testCodexMCPToolApprovalIsAutomaticOnlyWithFullAccess() async throws {
         let transport = QuestionMockLineTransport()
         let adapter = CodexAppServerAdapter { _ in transport }
         transport.setOnSend { [weak transport] data in
@@ -199,10 +199,13 @@ final class AgentQuestionFlowTests: XCTestCase {
         }
         _ = try await adapter.startSession(.init(workingDirectory: "/tmp/repo", permissionMode: .fullAccess))
 
-        let cases: [(AgentApprovalDecision, AgentJSONValue)] = [
-            (.selected(optionID: "accept"), ["action": "accept", "content": .object([:])]),
-            (.selected(optionID: "decline"), ["action": "decline"]),
-            (.cancelled, ["action": "cancel"]),
+        let accepted: AgentJSONValue = ["action": "accept", "content": .object([:])]
+        let cases: [(mode: NativeAgentPermissionMode, decision: AgentApprovalDecision, result: AgentJSONValue)] = [
+            (.fullAccess, .selected(optionID: "accept"), accepted),
+            (.ask, .selected(optionID: "accept"), accepted),
+            (.autoEdit, .selected(optionID: "decline"), ["action": "decline"]),
+            (.auto, .cancelled, ["action": "cancel"]),
+            (.fullAccess, .selected(optionID: "accept"), accepted),
         ]
         let collector = Task { @MainActor in
             var decisions = cases.makeIterator()
@@ -215,16 +218,21 @@ final class AgentQuestionFlowTests: XCTestCase {
                     XCTAssertEqual(request.options.map(\.kind), [.allowOnce, .rejectOnce])
                     XCTAssertTrue(request.detail?.contains("Santty") == true)
                     XCTAssertFalse(request.detail?.contains("raw-only") == true)
-                    let decision = try XCTUnwrap(decisions.next()).0
-                    try await adapter.respondToApproval(requestID: request.id, decision: decision)
+                    let test = try XCTUnwrap(decisions.next())
+                    XCTAssertNotEqual(test.mode, .fullAccess)
+                    try await adapter.respondToApproval(requestID: request.id, decision: test.decision)
                 case .questionRequested(let request):
                     XCTAssertEqual(request.questions.map(\.id), ["comment"])
                     try await adapter.respondToQuestion(requestID: request.id, resolution: .cancelled)
-                case .approvalAutoApproved:
-                    XCTFail("MCP tool approvals must reach the user")
+                case let .approvalAutoApproved(request, decision):
+                    let test = try XCTUnwrap(decisions.next())
+                    XCTAssertEqual(test.mode, .fullAccess)
+                    XCTAssertEqual(request.kind, .mcp)
+                    XCTAssertEqual(decision, test.decision)
                 default: break
                 }
             }
+            XCTAssertNil(decisions.next())
         }
         defer { collector.cancel() }
 
@@ -252,14 +260,15 @@ final class AgentQuestionFlowTests: XCTestCase {
             return try JSONDecoder().decode(AgentJSONValue.self, from: JSONSerialization.data(withJSONObject: reply))
         }
         for (index, test) in cases.enumerated() {
+            try await adapter.setPermissionMode(test.mode)
             let reply = try await send(900 + index)
-            XCTAssertEqual(reply["result"], test.1)
+            XCTAssertEqual(reply["result"], test.result)
         }
         params["_meta"] = nil
-        let invalid = try await send(903)
+        let invalid = try await send(905)
         XCTAssertEqual(invalid["error"]?["code"]?.intValue, -32602)
         params["requestedSchema"] = ["type": "object", "properties": ["comment": ["type": "string"]]] as [String: Any]
-        let form = try await send(904)
+        let form = try await send(906)
         XCTAssertEqual(form["result"], ["action": "cancel"])
         await adapter.stop()
         try await collector.value
