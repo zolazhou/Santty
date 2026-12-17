@@ -16,8 +16,8 @@ let sparklePublicKey = environment["TUIST_SANTTY_SPARKLE_PUBLIC_KEY"] ?? ""
 var infoPlistEntries: [String: Plist.Value] = [
     "NSPrincipalClass": "NSApplication",
     "LSApplicationCategoryType": "public.app-category.productivity",
-    "CFBundleShortVersionString": "1.5.0",
-    "CFBundleVersion": "11",
+    "CFBundleShortVersionString": "1.5.1",
+    "CFBundleVersion": "12",
     "NSAppTransportSecurity": [
         "NSAllowsArbitraryLoadsInWebContent": true
     ],
