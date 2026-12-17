@@ -36,6 +36,7 @@ enum AgentComposerFileDrop {
 @MainActor
 final class AgentComposerTextView: NSTextView {
     fileprivate lazy var markdown = AgentComposerMarkdown(editor: self)
+    lazy var suggestions = ComposerSuggestions(editor: self)
     var onSubmit: (() -> Void)?
     var onTextHeightChange: (() -> Void)?
     var onFocusRequest: (() -> Void)?
@@ -88,6 +89,8 @@ final class AgentComposerTextView: NSTextView {
                 window.makeFirstResponder(self)
             }
         }
+        if suggestions.click(event) { return }
+        suggestions.dismiss()
         markdown.selectingWithMouse = true
         super.mouseDown(with: event)
         markdown.selectingWithMouse = false
@@ -103,6 +106,7 @@ final class AgentComposerTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let result = super.resignFirstResponder()
+        suggestions.dismiss()
         markdown.scheduleUpdate()
         return result
     }
@@ -268,6 +272,8 @@ final class AgentComposerTextView: NSTextView {
                 }
             }
 
+            if mods.isEmpty, event.keyCode == 48, suggestions.accept() { return }
+            if mods.isEmpty, event.keyCode == 53, suggestions.dismiss() { return }
             if let movement, onHistoryMove?(movement) == true { return }
 
             // Return -> Send, Shift+Return -> Newline
@@ -311,12 +317,23 @@ final class AgentComposerTextView: NSTextView {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
         historyCursor = nil
         editedRange = storage.editedRange
+        suggestions.edited(storage)
     }
 
     func insertPaletteResult(_ text: String, replacing range: NSRange) {
         insertingPaletteResult = true
         defer { insertingPaletteResult = false }
         insertText(text, replacementRange: range)
+    }
+
+    func acceptWritingSuggestion(_ text: String, replacing range: NSRange) {
+        breakUndoCoalescing()
+        insertPaletteResult(text, replacing: range)
+        breakUndoCoalescing()
+        // Only insertions chain completions. Wait for a user edit before proofreading again.
+        if range.length == 0 {
+            suggestions.schedule(code: markdown.protectedRanges, checkGrammar: false)
+        }
     }
 
     override func didChangeText() {
@@ -327,11 +344,14 @@ final class AgentComposerTextView: NSTextView {
         needsDisplay = true
         onTextHeightChange?()
         guard let edit, !insertingPaletteResult, !hasMarkedText(),
-              undoManager?.isUndoing != true, undoManager?.isRedoing != true,
-              let trigger = AgentComposerTrigger.detect(
-                in: string, cursorUTF16Location: selectedRange().location, editedRange: edit
-              ) else { return }
-        onPaletteTrigger?(trigger)
+              undoManager?.isUndoing != true, undoManager?.isRedoing != true else { return }
+        if let trigger = AgentComposerTrigger.detect(
+            in: string, cursorUTF16Location: selectedRange().location, editedRange: edit
+        ) {
+            onPaletteTrigger?(trigger)
+        } else {
+            suggestions.schedule(code: markdown.protectedRanges)
+        }
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -391,6 +411,7 @@ final class AgentComposerTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        suggestions.draw()
         if string.isEmpty, !placeholderText.isEmpty {
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font ?? NSFont.systemFont(ofSize: 13.5),
@@ -1786,6 +1807,7 @@ final class AgentComposerView: NSView {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
         NotificationCenter.default.addObserver(
             textView, selector: #selector(AgentComposerTextView.recordEdit),
             name: NSTextStorage.willProcessEditingNotification, object: textView.textStorage
@@ -2116,6 +2138,7 @@ final class AgentComposerView: NSView {
         let hasCompletion = !completionPanelView.items.isEmpty
         let hasApproval = approvalPanelView.hasPendingApproval
         let hasQuestion = questionPanelView.hasPendingQuestion
+        if isCommandPaletteVisible || hasCompletion || hasApproval || hasQuestion { textView.suggestions.dismiss() }
         embeddedCommandPaletteView.isHidden = !isCommandPaletteVisible
         completionPanelView.isHidden = isCommandPaletteVisible || !hasCompletion
         approvalPanelView.isHidden = isCommandPaletteVisible || hasCompletion || !hasApproval
@@ -2149,6 +2172,7 @@ final class AgentComposerView: NSView {
 
     func update(state: AgentThreadState) {
         lastState = state
+        textView.suggestions.state = state
         let descriptor = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)
         let providerName = descriptor?.displayName ?? state.providerID.rawValue
 
@@ -2577,7 +2601,10 @@ final class AgentComposerView: NSView {
             container.containerSize = NSSize(width: textWidth, height: saved.height)
         }
         layoutManager.ensureLayout(for: container)
-        let used = layoutManager.usedRect(for: container).height + textView.textContainerInset.height * 2
+        var used = layoutManager.usedRect(for: container).height + textView.textContainerInset.height * 2
+        if let ghost = textView.suggestions.ghost() {
+            used = max(used, ghost.rect.maxY + textView.textContainerInset.height)
+        }
         if saved.width != textWidth {
             container.containerSize = saved
         }

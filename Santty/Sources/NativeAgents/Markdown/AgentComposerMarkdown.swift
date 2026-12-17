@@ -63,6 +63,7 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
 
     private weak var editor: AgentComposerTextView?
     private var markers: [Marker] = []
+    private(set) var protectedRanges: [NSRange] = []
     private var needsStyling = true
     private var pending = false
     private var typography = AgentPaneTypography.default
@@ -99,6 +100,7 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
+        editor?.suggestions.selectionChanged()
         scheduleUpdate()
     }
 
@@ -130,6 +132,7 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
         if needsStyling {
             needsStyling = false
             markers.removeAll(keepingCapacity: true)
+            protectedRanges.removeAll(keepingCapacity: true)
             storage.setAttributes(base, range: NSRange(location: 0, length: storage.length))
             let source = editor.string
             if !source.isEmpty {
@@ -183,10 +186,12 @@ final class AgentComposerMarkdown: NSObject, NSTextViewDelegate {
         case is Strikethrough:
             storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
         case is Link:
+            protectedRanges.append(range)
             storage.addAttributes([
                 .foregroundColor: scheme.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
             ], range: range)
         case is InlineCode, is CodeBlock:
+            protectedRanges.append(range)
             storage.addAttributes([
                 .font: typography.codeFont(ofSize: typography.codeFontSize),
                 .foregroundColor: node is InlineCode ? scheme.inlineCodeText : scheme.codeBase,

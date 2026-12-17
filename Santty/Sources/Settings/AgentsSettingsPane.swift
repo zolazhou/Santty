@@ -50,6 +50,7 @@ struct AgentsSettingsPane: View {
             case .adapters: adapters
             case .commands: commands
             case .skill: AgentSkillSettingsSection()
+            case .composer: ComposerSettingsSection()
             case .git: gitWriting
             case .daemon: daemon
             default: overview
@@ -160,6 +161,7 @@ struct AgentsSettingsPane: View {
         }
         Section("Tools") {
             SettingsLink(page: .skill, detail: $detail, symbol: "wand.and.stars", value: AgentSkillSettingsSection.installedNames)
+            SettingsLink(page: .composer, detail: $detail, symbol: "text.cursor")
             SettingsLink(page: .git, detail: $detail, symbol: "arrow.triangle.branch", value: gitStore.styleMode.displayName)
             SettingsLink(page: .daemon, detail: $detail, symbol: "server.rack", value: daemonStatus)
         }
