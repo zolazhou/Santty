@@ -69,6 +69,10 @@ public enum SanttyDaemonCLI {
             signal(SIGPIPE, SIG_IGN)
             return await runThreadCommand(Array(arguments.dropFirst(2)))
         }
+        if arguments.dropFirst().first == "mobile" {
+            signal(SIGPIPE, SIG_IGN)
+            return await runMobileCommand(Array(arguments.dropFirst(2)))
+        }
         let options = parseOptions(arguments: arguments)
         if let unknown = options.unknownArgument {
             fputs("santtyd: unknown argument '\(unknown)' (run '\(commandName) help' for usage)\n", stderr)
@@ -273,6 +277,7 @@ public enum SanttyDaemonCLI {
           update             Update the santtyd binary and restart the running daemon
           connect            Bridge stdin/stdout to the Unix socket daemon (alias: --connect)
           thread read <id>   Read a Native Agent thread (see thread --help)
+          mobile <cmd>       Manage mobile WebSocket access and device pairing (see mobile --help)
           version            Print binary and protocol version (alias: --version)
           help               Show this help message (alias: -h, --help)
 

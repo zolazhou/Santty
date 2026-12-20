@@ -1,0 +1,15 @@
+base_bundle_id = ENV.fetch('TUIST_SANTTY_BUNDLE_IDENTIFIER', 'dev.santty.local')
+ios_bundle_id = ENV['SANTTY_IOS_BUNDLE_IDENTIFIER']
+ios_bundle_id = "#{base_bundle_id}.ios" if ios_bundle_id.nil? || ios_bundle_id.empty?
+
+app_identifier(ios_bundle_id)
+
+apple_id_value = ENV['FASTLANE_APPLE_ID']
+apple_id(apple_id_value) if apple_id_value && !apple_id_value.empty?
+
+itc_team_id_value = ENV['FASTLANE_ITC_TEAM_ID']
+itc_team_id(itc_team_id_value) if itc_team_id_value && !itc_team_id_value.empty?
+
+team_id_value = ENV['TUIST_SANTTY_DEVELOPMENT_TEAM']
+team_id_value = ENV['FASTLANE_TEAM_ID'] if team_id_value.nil? || team_id_value.empty?
+team_id(team_id_value) if team_id_value && !team_id_value.empty?

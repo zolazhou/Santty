@@ -44,13 +44,37 @@ let signingSettings: SettingsDictionary =
 // The application owns the sole precompiled VT + renderer/platform backend.
 // Terminal regression tests import that application module, never a lab app.
 
+let iosInfoPlistEntries: [String: Plist.Value] = [
+    "CFBundleDisplayName": "Santty",
+    "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+    "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+    "ITSAppUsesNonExemptEncryption": false,
+    "UIUserInterfaceStyle": "Dark",
+    "UILaunchScreen": [:],
+    "UISupportedInterfaceOrientations": [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationPortraitUpsideDown",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+    ],
+    "NSLocalNetworkUsageDescription": "Santty discovers and connects to santtyd on your Mac or Linux hosts over the local network or Tailscale.",
+    "NSBonjourServices": ["_santty._tcp"],
+    "NSCameraUsageDescription": "Scan the pairing QR code from Santty on your Mac to connect quickly.",
+    "NSAppTransportSecurity": [
+        "NSAllowsLocalNetworking": true,
+        "NSAllowsArbitraryLoads": true,
+    ],
+]
+
 let project = Project(
     name: "Santty",
     options: .options(
-        automaticSchemesOptions: .enabled(
-            targetSchemesGrouping: .singleScheme,
-            testingOptions: []
-        )
+        automaticSchemesOptions: .disabled
     ),
     packages: [
         .local(path: "Vendor/native-terminal/SwiftTerm"),
@@ -216,6 +240,96 @@ let project = Project(
                 .target(name: "Santty"),
                 .package(product: "SwiftTerm"),
             ]
+        ),
+        .target(
+            name: "SanttyiOS",
+            destinations: [.iPhone, .iPad],
+            product: .app,
+            productName: "Santty",
+            bundleId: "$(SANTTY_IOS_BUNDLE_IDENTIFIER)",
+            deploymentTargets: .iOS("17.0"),
+            infoPlist: .extendingDefault(with: iosInfoPlistEntries),
+            sources: [
+                "SanttyiOS/Sources/**",
+                "Santty/Sources/DesignSystem/BorderBeam.swift",
+                "Santty/Sources/DesignSystem/BorderBeam.metal",
+                "Santty/Sources/Terminal/NativeCore/**",
+                "Santty/Sources/NativeAgents/SharedCore/**",
+            ],
+            resources: [
+                "Santty/Resources/TerminalThemes.json",
+                "Santty/Resources/Assets.xcassets",
+                "Santty/Resources/AppIcon.icon",
+            ],
+            dependencies: [
+                .package(product: "SanttyAgentClient"),
+                .package(product: "SwiftTerm"),
+                .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
+                .package(product: "Markdown"),
+                .sdk(name: "UIKit", type: .framework),
+                .sdk(name: "CoreGraphics", type: .framework),
+                .sdk(name: "CoreText", type: .framework),
+                .sdk(name: "QuartzCore", type: .framework),
+                .sdk(name: "Metal", type: .framework),
+                .sdk(name: "MetalKit", type: .framework),
+                .sdk(name: "Network", type: .framework),
+                .sdk(name: "AVFoundation", type: .framework),
+            ],
+            settings: .settings(
+                base: [
+                    "PRODUCT_MODULE_NAME": "SanttyiOS",
+                    "MARKETING_VERSION": "1.5.1",
+                    "CURRENT_PROJECT_VERSION": "12",
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+                    "OTHER_LDFLAGS": ["$(inherited)", "-lc++"],
+                    "TARGETED_DEVICE_FAMILY": "1,2",
+                ],
+                configurations: [
+                    .debug(
+                        name: "Debug",
+                        settings: signingSettings.merging([
+                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios.dev",
+                        ]) { _, new in new }
+                    ),
+                    .release(
+                        name: "Release",
+                        settings: signingSettings.merging([
+                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios",
+                        ]) { _, new in new }
+                    ),
+                ]
+            )
+        ),
+        .target(
+            name: "SanttyiOSTests",
+            destinations: [.iPhone, .iPad],
+            product: .unitTests,
+            bundleId: "\(bundleIdentifier).ios.tests",
+            deploymentTargets: .iOS("17.0"),
+            infoPlist: .default,
+            sources: ["SanttyiOS/Tests/**"],
+            dependencies: [
+                .target(name: "SanttyiOS"),
+                .package(product: "SanttyAgentClient"),
+                .package(product: "SwiftTerm"),
+            ],
+            settings: .settings(base: signingSettings)
+        ),
+    ],
+    schemes: [
+        .scheme(
+            name: "Santty",
+            shared: true,
+            buildAction: .buildAction(targets: ["Santty", "SanttyCLI", "SanttyDaemon"]),
+            testAction: .targets(["SanttyTests", "SanttyTerminalTests"]),
+            runAction: .runAction(executable: "Santty")
+        ),
+        .scheme(
+            name: "SanttyiOS",
+            shared: true,
+            buildAction: .buildAction(targets: ["SanttyiOS"]),
+            testAction: .targets(["SanttyiOSTests"]),
+            runAction: .runAction(executable: "SanttyiOS")
         ),
     ]
 )

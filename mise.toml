@@ -1,7 +1,9 @@
 [tools]
+ruby = "3.4.5"
 tuist = "4.156.0"
 
 [env]
+BUNDLE_PATH = "vendor/bundle"
 SPARKLE_BIN = '{{ exec(command="echo ~/Library/Developer/Xcode/DerivedData/Santty-*/SourcePackages/artifacts/sparkle/Sparkle/bin") }}'
 
 [tasks."swift:format"]
@@ -124,3 +126,27 @@ gh release create "v$VERSION" build/Santty.zip build/appcast.xml \
   build/santtyd-linux/santtyd-linux-x86_64 build/santtyd-linux/santtyd-linux-aarch64 \
   --target "$COMMIT" --title "Santty $VERSION" --generate-notes
 '''
+
+[tasks."bundle:install"]
+description = "Install Ruby gems into vendor/bundle"
+run = "bundle install"
+
+[tasks."fastlane:certificates"]
+description = "Fetch iOS signing certificates and provisioning profiles"
+run = "bundle exec fastlane ios certificates"
+
+[tasks."fastlane:update-certificates"]
+description = "Create or repair iOS signing certificates and profiles"
+run = "bundle exec fastlane ios update_certificates"
+
+[tasks."fastlane:prepare-release"]
+description = "Generate workspace and apply iOS release signing"
+run = "bundle exec fastlane ios prepare_release"
+
+[tasks."fastlane:build"]
+description = "Archive and export the iOS app with Fastlane"
+run = "bundle exec fastlane ios build"
+
+[tasks."fastlane:beta"]
+description = "Build and upload an iOS beta build to TestFlight"
+run = "bundle exec fastlane ios beta"

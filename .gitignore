@@ -8,6 +8,11 @@ Packages/SanttyAgentRuntime/Sources/CSQLiteAmalgamation/
 *.xcodeproj
 *.xcworkspace
 Vendor/
+vendor/bundle/
+
+fastlane/.env*
+!fastlane/.env.default.sample
+fastlane/report.xml
 
 .DS_Store
 
@@ -21,6 +26,7 @@ CLAUDE.md
 .nvim/
 .flowdeck/
 .codex/
+.agents/
 
 website/
 docs/research/

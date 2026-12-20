@@ -2552,24 +2552,28 @@ final class AgentComposerView: NSView {
 
     private func updateSendButtonAppearance() {
         let canSend = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
-        let sendSize = ceil(28 * typography.chromeScale)
+        let sendSize = ceil(AgentComposerActionButtonTokens.baseDiameter * typography.chromeScale)
         sendButton.layer?.cornerRadius = sendSize / 2
         sendButton.setBorderBeam(isBusy)
         if isBusy {
             sendButton.image = Self.makeStopIconImage(scale: typography.chromeScale)
-            sendButton.contentTintColor = NSColor(white: 0.71, alpha: 1)
+            sendButton.contentTintColor = NSColor(white: AgentComposerActionButtonTokens.stopGlyphWhite, alpha: 1)
             sendButton.toolTip = "Stop (Esc)"
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                sendButton.layer?.backgroundColor = NSColor(white: 0.135, alpha: 1).cgColor
-                sendButton.layer?.borderWidth = 0.7
-                sendButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.055).cgColor
+                sendButton.layer?.backgroundColor = NSColor(white: AgentComposerActionButtonTokens.stopBackgroundWhite, alpha: 1).cgColor
+                sendButton.layer?.borderWidth = AgentComposerActionButtonTokens.stopBorderWidth
+                sendButton.layer?.borderColor = NSColor.white.withAlphaComponent(AgentComposerActionButtonTokens.stopBorderAlpha).cgColor
             }
         } else {
             sendButton.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Send")
             sendButton.contentTintColor = .black
             sendButton.toolTip = "Send (Return)"
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                sendButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(canSend ? 0.94 : 0.28).cgColor
+                sendButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(
+                    canSend
+                        ? AgentComposerActionButtonTokens.sendBackgroundEnabledAlpha
+                        : AgentComposerActionButtonTokens.sendBackgroundDisabledAlpha
+                ).cgColor
                 sendButton.layer?.borderWidth = 0
                 sendButton.layer?.borderColor = nil
             }
@@ -2578,8 +2582,8 @@ final class AgentComposerView: NSView {
     }
 
     private static func makeStopIconImage(scale: CGFloat) -> NSImage {
-        let side = max(8, (10 * scale).rounded())
-        let cornerRadius = max(1.5, 1.8 * scale)
+        let side = AgentComposerActionButtonTokens.stopGlyphSide(scale: scale)
+        let cornerRadius = AgentComposerActionButtonTokens.stopGlyphCornerRadius(scale: scale)
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
             NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()

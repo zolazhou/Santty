@@ -1,0 +1,6 @@
+match_git_url = ENV['MATCH_GIT_URL']
+git_url(match_git_url) if match_git_url && !match_git_url.empty?
+
+storage_mode('git')
+
+type('development')
