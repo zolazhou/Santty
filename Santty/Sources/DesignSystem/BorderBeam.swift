@@ -1,5 +1,8 @@
 import SwiftUI
 
+#if canImport(AppKit)
+import AppKit
+
 extension NSView {
     /// Call after setting the host layer's corner radius.
     func setBorderBeam(_ active: Bool) {
@@ -22,6 +25,11 @@ extension NSView {
         addSubview(beam)
     }
 }
+
+final class BorderBeamView: NSHostingView<BorderBeam> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+#endif
 
 struct BorderBeam: View {
     let cornerRadius: CGFloat
@@ -51,8 +59,4 @@ struct BorderBeam: View {
     private func beam(phase: Double) -> some View {
         Rectangle().fill(ShaderLibrary.borderBeam(.boundingRect, .float(cornerRadius), .float(phase)))
     }
-}
-
-final class BorderBeamView: NSHostingView<BorderBeam> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

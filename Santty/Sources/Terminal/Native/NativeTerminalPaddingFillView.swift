@@ -1,20 +1,5 @@
 import AppKit
 
-enum TerminalPaddingFill: String, CaseIterable, Identifiable, Sendable {
-    case off, automatic, always
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .off: "Off"
-        case .automatic: "Automatic"
-        case .always: "Always"
-        }
-    }
-    func isEnabled(alternateScreen: Bool) -> Bool {
-        self == .always || (self == .automatic && alternateScreen)
-    }
-}
-
 /// Horizontal-only background extension over owned, already-published VT cells.
 /// Top/bottom padding and incomplete-row space keep their original background.
 /// The outer instance sits behind the scroll view; the remainder instance sits above the

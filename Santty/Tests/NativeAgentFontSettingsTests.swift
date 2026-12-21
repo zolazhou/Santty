@@ -14,7 +14,7 @@ final class NativeAgentFontSettingsTests: XCTestCase {
     func testSettingsSearchDistinguishesTerminalAndAgentFonts() {
         let sections = SettingsDestination.results(for: " ")
         XCTAssertEqual(sections.map(\.title), [
-            "General", "Appearance", "Terminal", "Input Sources", "Shortcuts", "Agents", "Herdr",
+            "General", "Appearance", "Terminal", "Input Sources", "Shortcuts", "Agents", "Herdr", "Mobile",
         ])
         let fonts = SettingsDestination.results(for: " FoNt ")
         XCTAssertEqual(fonts.map(\.row), ["Font", "Font size", "Body font", "Code font", "Font size"])

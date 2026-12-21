@@ -1,0 +1,198 @@
+require 'xcodeproj'
+
+default_platform(:ios)
+
+ROOT_DIR = File.expand_path('..', __dir__)
+XCODEPROJ_PATH = File.join(ROOT_DIR, 'Santty.xcodeproj')
+WORKSPACE_PATH = File.join(ROOT_DIR, 'Santty.xcworkspace')
+OUTPUT_DIRECTORY = File.join(ROOT_DIR, 'build/ios')
+
+IOS_SCHEME = 'SanttyiOS'
+IOS_TARGET = 'SanttyiOS'
+
+def ios_bundle_identifier
+  explicit = ENV['SANTTY_IOS_BUNDLE_IDENTIFIER']
+  return explicit unless explicit.nil? || explicit.empty?
+
+  base = ENV.fetch('TUIST_SANTTY_BUNDLE_IDENTIFIER', 'dev.santty.local')
+  "#{base}.ios"
+end
+
+def development_team_id
+  team = ENV['TUIST_SANTTY_DEVELOPMENT_TEAM']
+  team = ENV['FASTLANE_TEAM_ID'] if team.nil? || team.empty?
+  UI.user_error!('Set TUIST_SANTTY_DEVELOPMENT_TEAM (in mise.local.toml) or FASTLANE_TEAM_ID (in fastlane/.env.default).') if team.nil? || team.empty?
+  team
+end
+
+def require_release_identity!
+  bundle_id = ios_bundle_identifier
+  if bundle_id == 'dev.santty.local.ios'
+    UI.user_error!('Set TUIST_SANTTY_BUNDLE_IDENTIFIER (in mise.local.toml) or SANTTY_IOS_BUNDLE_IDENTIFIER (in fastlane/.env.default).')
+  end
+  if ENV['MATCH_GIT_URL'].nil? || ENV['MATCH_GIT_URL'].empty?
+    UI.user_error!('Set MATCH_GIT_URL in fastlane/.env.default.')
+  end
+  [bundle_id, development_team_id]
+end
+
+def appstore_profile_name(bundle_id)
+  "match AppStore #{bundle_id}"
+end
+
+def setup_app_store_connect_api_key
+  app_store_connect_api_key(
+    is_key_content_base64: true,
+    in_house: false
+  )
+end
+
+def generate_workspace
+  Dir.chdir(ROOT_DIR) do
+    sh('sh Scripts/prepare-native-terminal.sh')
+    sh('tuist generate --no-open')
+  end
+end
+
+def current_ios_build_number
+  project = Xcodeproj::Project.open(XCODEPROJ_PATH)
+  target = project.targets.find { |t| t.name == IOS_TARGET }
+  UI.user_error!("Target #{IOS_TARGET} not found in #{XCODEPROJ_PATH}") unless target
+
+  release_config = target.build_configurations.find { |c| c.name == 'Release' }
+  value = release_config&.build_settings&.[]('CURRENT_PROJECT_VERSION')
+  value.to_i
+end
+
+def set_ios_build_number(build_number)
+  project = Xcodeproj::Project.open(XCODEPROJ_PATH)
+  target = project.targets.find { |t| t.name == IOS_TARGET }
+  UI.user_error!("Target #{IOS_TARGET} not found in #{XCODEPROJ_PATH}") unless target
+
+  target.build_configurations.each do |config|
+    config.build_settings['CURRENT_PROJECT_VERSION'] = build_number.to_s
+  end
+  project.save
+  UI.message("Set #{IOS_TARGET} CURRENT_PROJECT_VERSION to #{build_number}")
+end
+
+def resolve_next_build_number(bundle_id)
+  explicit = ENV['SANTTY_IOS_BUILD_NUMBER']
+  return explicit.to_i unless explicit.nil? || explicit.empty?
+
+  current = current_ios_build_number
+  latest = latest_testflight_build_number(
+    app_identifier: bundle_id,
+    initial_build_number: 0
+  ).to_i
+
+  [latest + 1, current].max
+end
+
+platform :ios do
+  desc 'Fetch iOS signing certificates and provisioning profiles'
+  lane :certificates do
+    bundle_id, = require_release_identity!
+
+    match(
+      app_identifier: [bundle_id],
+      type: 'development',
+      readonly: true
+    )
+    match(
+      app_identifier: [bundle_id],
+      type: 'appstore',
+      readonly: true
+    )
+  end
+
+  desc 'Create or repair iOS signing certificates and provisioning profiles'
+  lane :update_certificates do
+    bundle_id, = require_release_identity!
+    setup_app_store_connect_api_key
+
+    match(
+      app_identifier: [bundle_id],
+      type: 'development',
+      readonly: false
+    )
+    match(
+      app_identifier: [bundle_id],
+      type: 'appstore',
+      readonly: false
+    )
+  end
+
+  desc 'Generate workspace and apply iOS release signing'
+  lane :prepare_release do
+    bundle_id, team_id = require_release_identity!
+
+    generate_workspace
+    certificates
+
+    update_code_signing_settings(
+      use_automatic_signing: false,
+      build_configurations: ['Release'],
+      path: XCODEPROJ_PATH,
+      targets: [IOS_TARGET],
+      team_id: team_id,
+      bundle_identifier: bundle_id,
+      code_sign_identity: 'Apple Distribution',
+      sdk: 'iphoneos*',
+      profile_name: appstore_profile_name(bundle_id)
+    )
+  end
+
+  desc 'Archive and export the iOS application'
+  lane :build do
+    bundle_id, = require_release_identity!
+    prepare_release
+
+    ipa_path = gym(
+      scheme: IOS_SCHEME,
+      workspace: WORKSPACE_PATH,
+      configuration: 'Release',
+      output_directory: OUTPUT_DIRECTORY,
+      output_name: 'Santty.ipa',
+      export_method: 'app-store',
+      export_options: {
+        provisioningProfiles: {
+          bundle_id => appstore_profile_name(bundle_id)
+        }
+      }
+    )
+    sh(File.join(ROOT_DIR, 'Scripts/strip-ipa-symbols.sh'), ipa_path)
+  end
+
+  desc 'Build and upload a new iOS beta build to TestFlight'
+  lane :beta do
+    bundle_id, = require_release_identity!
+    prepare_release
+    setup_app_store_connect_api_key
+
+    next_build = resolve_next_build_number(bundle_id)
+    set_ios_build_number(next_build)
+
+    ipa_path = gym(
+      scheme: IOS_SCHEME,
+      workspace: WORKSPACE_PATH,
+      configuration: 'Release',
+      output_directory: OUTPUT_DIRECTORY,
+      output_name: 'Santty.ipa',
+      export_method: 'app-store',
+      xcargs: "CURRENT_PROJECT_VERSION=#{next_build}",
+      export_options: {
+        provisioningProfiles: {
+          bundle_id => appstore_profile_name(bundle_id)
+        }
+      }
+    )
+    sh(File.join(ROOT_DIR, 'Scripts/strip-ipa-symbols.sh'), ipa_path)
+
+    upload_to_testflight(
+      app_identifier: bundle_id,
+      ipa: ipa_path,
+      skip_waiting_for_build_processing: ENV.fetch('FASTLANE_SKIP_WAITING_FOR_BUILD_PROCESSING', 'false') == 'true'
+    )
+  end
+end

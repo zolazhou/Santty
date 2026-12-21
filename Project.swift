@@ -17,7 +17,7 @@ var infoPlistEntries: [String: Plist.Value] = [
     "NSPrincipalClass": "NSApplication",
     "LSApplicationCategoryType": "public.app-category.productivity",
     "CFBundleShortVersionString": "1.5.1",
-    "CFBundleVersion": "12",
+    "CFBundleVersion": "14",
     "NSAppTransportSecurity": [
         "NSAllowsArbitraryLoadsInWebContent": true
     ],
@@ -44,13 +44,41 @@ let signingSettings: SettingsDictionary =
 // The application owns the sole precompiled VT + renderer/platform backend.
 // Terminal regression tests import that application module, never a lab app.
 
+let iosInfoPlistEntries: [String: Plist.Value] = [
+    "CFBundleDisplayName": "Santty",
+    "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+    "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+    "ITSAppUsesNonExemptEncryption": false,
+    "UIUserInterfaceStyle": "Dark",
+    "UILaunchScreen": [:],
+    "UISupportedInterfaceOrientations": [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationPortraitUpsideDown",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+    ],
+    "NSLocalNetworkUsageDescription":
+        "Santty discovers and connects to santtyd on your Mac or Linux hosts over the local network or Tailscale.",
+    "NSBonjourServices": ["_santty._tcp"],
+    "NSCameraUsageDescription":
+        "Scan the pairing QR code from Santty on your Mac to connect quickly.",
+    // Only set NSAllowsArbitraryLoads; on iOS 10+ adding NSAllowsLocalNetworking
+    // causes ATS to ignore NSAllowsArbitraryLoads and block Tailscale (100.64.0.0/10)
+    // and MagicDNS connections.
+    "NSAppTransportSecurity": [
+        "NSAllowsArbitraryLoads": true
+    ],
+]
+
 let project = Project(
     name: "Santty",
     options: .options(
-        automaticSchemesOptions: .enabled(
-            targetSchemesGrouping: .singleScheme,
-            testingOptions: []
-        )
+        automaticSchemesOptions: .disabled
     ),
     packages: [
         .local(path: "Vendor/native-terminal/SwiftTerm"),
@@ -90,20 +118,20 @@ let project = Project(
             scripts: [
                 .post(
                     script: """
-                    set -eu
-                    mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-                    /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santty" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santty"
-                    """,
+                        set -eu
+                        mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+                        /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santty" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santty"
+                        """,
                     name: "Embed Santty CLI",
                     inputPaths: ["$(BUILT_PRODUCTS_DIR)/santty"],
                     outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santty"]
                 ),
                 .post(
                     script: """
-                    set -eu
-                    mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-                    /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santtyd" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
-                    """,
+                        set -eu
+                        mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+                        /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santtyd" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
+                        """,
                     name: "Embed Santty Daemon",
                     inputPaths: ["$(BUILT_PRODUCTS_DIR)/santtyd"],
                     outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd"]
@@ -132,7 +160,7 @@ let project = Project(
             settings: .settings(
                 base: [
                     "ASSETCATALOG_COMPILER_APPICON_NAME": "$(SANTTY_APP_ICON_NAME)",
-                    "OTHER_LDFLAGS": ["$(inherited)", "-lc++"]
+                    "OTHER_LDFLAGS": ["$(inherited)", "-lc++"],
                 ],
                 configurations: [
                     .debug(
@@ -162,11 +190,12 @@ let project = Project(
             deploymentTargets: .macOS("14.0"),
             infoPlist: nil,
             sources: ["SanttyCLI/**", "Santty/Shared/**"],
-            settings: .settings(base: signingSettings.merging([
-                "PRODUCT_MODULE_NAME": "SanttyCLI",
-                "SKIP_INSTALL": "YES",
-                "ENABLE_HARDENED_RUNTIME": "YES",
-            ]) { _, new in new })
+            settings: .settings(
+                base: signingSettings.merging([
+                    "PRODUCT_MODULE_NAME": "SanttyCLI",
+                    "SKIP_INSTALL": "YES",
+                    "ENABLE_HARDENED_RUNTIME": "YES",
+                ]) { _, new in new })
         ),
         .target(
             name: "SanttyDaemon",
@@ -181,13 +210,14 @@ let project = Project(
                 .package(product: "SanttyAgentRuntime"),
                 .sdk(name: "sqlite3", type: .library),
             ],
-            settings: .settings(base: signingSettings.merging([
-                "PRODUCT_MODULE_NAME": "SanttyDaemon",
-                // The embedded helper must resolve the runtime after the app leaves DerivedData.
-                "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
-                "SKIP_INSTALL": "YES",
-                "ENABLE_HARDENED_RUNTIME": "YES",
-            ]) { _, new in new })
+            settings: .settings(
+                base: signingSettings.merging([
+                    "PRODUCT_MODULE_NAME": "SanttyDaemon",
+                    // The embedded helper must resolve the runtime after the app leaves DerivedData.
+                    "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
+                    "SKIP_INSTALL": "YES",
+                    "ENABLE_HARDENED_RUNTIME": "YES",
+                ]) { _, new in new })
         ),
         .target(
             name: "SanttyTests",
@@ -216,6 +246,96 @@ let project = Project(
                 .target(name: "Santty"),
                 .package(product: "SwiftTerm"),
             ]
+        ),
+        .target(
+            name: "SanttyiOS",
+            destinations: [.iPhone, .iPad],
+            product: .app,
+            productName: "Santty",
+            bundleId: "$(SANTTY_IOS_BUNDLE_IDENTIFIER)",
+            deploymentTargets: .iOS("17.0"),
+            infoPlist: .extendingDefault(with: iosInfoPlistEntries),
+            sources: [
+                "SanttyiOS/Sources/**",
+                "Santty/Sources/DesignSystem/BorderBeam.swift",
+                "Santty/Sources/DesignSystem/BorderBeam.metal",
+                "Santty/Sources/Terminal/NativeCore/**",
+                "Santty/Sources/NativeAgents/SharedCore/**",
+            ],
+            resources: [
+                "Santty/Resources/TerminalThemes.json",
+                "Santty/Resources/Assets.xcassets",
+                "Santty/Resources/AppIcon.icon",
+            ],
+            dependencies: [
+                .package(product: "SanttyAgentClient"),
+                .package(product: "SwiftTerm"),
+                .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
+                .package(product: "Markdown"),
+                .sdk(name: "UIKit", type: .framework),
+                .sdk(name: "CoreGraphics", type: .framework),
+                .sdk(name: "CoreText", type: .framework),
+                .sdk(name: "QuartzCore", type: .framework),
+                .sdk(name: "Metal", type: .framework),
+                .sdk(name: "MetalKit", type: .framework),
+                .sdk(name: "Network", type: .framework),
+                .sdk(name: "AVFoundation", type: .framework),
+            ],
+            settings: .settings(
+                base: [
+                    "PRODUCT_MODULE_NAME": "SanttyiOS",
+                    "MARKETING_VERSION": "1.5.1",
+                    "CURRENT_PROJECT_VERSION": "12",
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+                    "OTHER_LDFLAGS": ["$(inherited)", "-lc++"],
+                    "TARGETED_DEVICE_FAMILY": "1,2",
+                ],
+                configurations: [
+                    .debug(
+                        name: "Debug",
+                        settings: signingSettings.merging([
+                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios.dev"
+                        ]) { _, new in new }
+                    ),
+                    .release(
+                        name: "Release",
+                        settings: signingSettings.merging([
+                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios"
+                        ]) { _, new in new }
+                    ),
+                ]
+            )
+        ),
+        .target(
+            name: "SanttyiOSTests",
+            destinations: [.iPhone, .iPad],
+            product: .unitTests,
+            bundleId: "\(bundleIdentifier).ios.tests",
+            deploymentTargets: .iOS("17.0"),
+            infoPlist: .default,
+            sources: ["SanttyiOS/Tests/**"],
+            dependencies: [
+                .target(name: "SanttyiOS"),
+                .package(product: "SanttyAgentClient"),
+                .package(product: "SwiftTerm"),
+            ],
+            settings: .settings(base: signingSettings)
+        ),
+    ],
+    schemes: [
+        .scheme(
+            name: "Santty",
+            shared: true,
+            buildAction: .buildAction(targets: ["Santty", "SanttyCLI", "SanttyDaemon"]),
+            testAction: .targets(["SanttyTests", "SanttyTerminalTests"]),
+            runAction: .runAction(executable: "Santty")
+        ),
+        .scheme(
+            name: "SanttyiOS",
+            shared: true,
+            buildAction: .buildAction(targets: ["SanttyiOS"]),
+            testAction: .targets(["SanttyiOSTests"]),
+            runAction: .runAction(executable: "SanttyiOS")
         ),
     ]
 )

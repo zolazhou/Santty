@@ -8,6 +8,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case keybindings = "Shortcuts"
     case agents = "Agents"
     case herdr = "Herdr"
+    case mobile = "Mobile"
 
     var id: Self { self }
     var title: String { rawValue }
@@ -21,6 +22,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: "keyboard"
         case .agents: "sparkles"
         case .herdr: "network"
+        case .mobile: "iphone.radiowaves.left.and.right"
         }
     }
 
@@ -41,6 +43,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: return KeybindingAction.allCases.map(\.title)
         case .agents: return ["Body font", "Code font", "Font size"]
         case .herdr: return ["Lines to restore on attach", "Remote Machines", "Diagnostics"]
+        case .mobile: return ["Allow Santty iOS Access", "Port", "Keep santtyd Running at Login"]
         }
     }
 }

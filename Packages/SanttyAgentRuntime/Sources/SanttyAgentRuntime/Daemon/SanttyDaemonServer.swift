@@ -9,14 +9,19 @@ import Glibc
 import Musl
 #endif
 
-/// Persistent Unix Domain Socket JSON-RPC 2.0 server hosting `AgentRuntimeManager`.
+/// Persistent Unix Domain Socket + optional LAN/Tailscale WebSocket JSON-RPC 2.0 server
+/// hosting `AgentRuntimeManager`, `HerdrBridge`, and read-only `WorkspaceSnapshotReader`.
 public actor SanttyDaemonServer {
     private static let logger = AgentRuntimeLogger(category: "SanttyDaemonServer")
 
     public let socketPath: String
     public let manager: AgentRuntimeManager
+    public let mobileAuthStore: MobileAuthStore
+    public let herdrBridge: HerdrBridge
+    public let workspaceReader: WorkspaceSnapshotReader
 
     private let onDrainExit: (@Sendable () async -> Void)?
+    private var mobileWebSocketServer: MobileWebSocketServer?
     private var listeningFD: Int32 = -1
     private var acceptQueue: DispatchQueue?
     private var isRunning = false
@@ -25,10 +30,17 @@ public actor SanttyDaemonServer {
     public init(
         socketPath: String,
         manager: AgentRuntimeManager,
+        mobileConfigURL: URL? = nil,
+        workspaceFileURL: URL = SanttyHomePaths.workspaceFileURL(),
+        herdrExecutableOverride: String? = nil,
+        herdrEnvironment: [String: String] = ProcessInfo.processInfo.environment,
         onDrainExit: (@Sendable () async -> Void)? = nil
     ) {
         self.socketPath = socketPath
         self.manager = manager
+        self.mobileAuthStore = MobileAuthStore(configURL: mobileConfigURL)
+        self.herdrBridge = HerdrBridge(executableOverride: herdrExecutableOverride, environment: herdrEnvironment)
+        self.workspaceReader = WorkspaceSnapshotReader(fileURL: workspaceFileURL)
         self.onDrainExit = onDrainExit
     }
 
@@ -37,7 +49,33 @@ public actor SanttyDaemonServer {
         let fd = try UnixSocketSupport.createListeningSocket(at: socketPath)
         self.listeningFD = fd
         self.isRunning = true
+        let persistentHostID = await mobileAuthStore.persistentHostID()
+        await manager.setHostID(persistentHostID)
         await manager.startMaintenanceLoops()
+        await workspaceReader.start()
+
+        let wsServer = MobileWebSocketServer(
+            authStore: mobileAuthStore,
+            daemonIDProvider: { [manager] in
+                await manager.daemonInfo().daemonID
+            },
+            onAuthenticatedConnection: { [weak self] deviceID, connection in
+                await self?.registerWebSocketClient(deviceID: deviceID, connection: connection)
+            }
+        )
+        self.mobileWebSocketServer = wsServer
+
+        let mobileConfig = await mobileAuthStore.currentConfig()
+        if mobileConfig.enabled || !mobileConfig.devices.isEmpty {
+            _ = try? await mobileAuthStore.ensureHostIDPersisted()
+        }
+        if mobileConfig.enabled {
+            do {
+                try await wsServer.start(bindHost: mobileConfig.bindHost, port: mobileConfig.port)
+            } catch {
+                Self.logger.error("Failed starting mobile WebSocket listener: \(error.localizedDescription)")
+            }
+        }
 
         let queue = DispatchQueue(label: "Santty.daemon.accept", qos: .userInitiated)
         self.acceptQueue = queue
@@ -58,6 +96,11 @@ public actor SanttyDaemonServer {
         }
         unlink(socketPath)
 
+        await mobileWebSocketServer?.stop()
+        mobileWebSocketServer = nil
+        await workspaceReader.stop()
+        await herdrBridge.stop()
+
         let activeClients = Array(clients.values)
         clients.removeAll()
         for client in activeClients {
@@ -65,6 +108,94 @@ public actor SanttyDaemonServer {
         }
         await manager.stopAllSessions()
         Self.logger.info("santtyd stopped")
+    }
+
+    public func mobileStatus() async -> MobileServerStatus {
+        if let mobileWebSocketServer {
+            return await mobileWebSocketServer.status()
+        }
+        let cfg = await mobileAuthStore.currentConfig()
+        let info = await manager.daemonInfo()
+        return MobileServerStatus(
+            enabled: cfg.enabled,
+            listening: false,
+            bindHost: cfg.bindHost,
+            port: cfg.port,
+            hostName: MobileAuthStore.currentHostDisplayName(),
+            daemonID: info.daemonID,
+            hostID: cfg.hostID,
+            addresses: MobileAuthStore.localHostAddresses(),
+            endpoints: MobileAuthStore.localEndpointHints(port: cfg.port),
+            devices: cfg.devices.map(\.summary)
+        )
+    }
+
+    public func mobileEndpoints() async -> MobileHostEndpointsResult {
+        if let mobileWebSocketServer {
+            return await mobileWebSocketServer.endpointsSnapshot()
+        }
+        let cfg = await mobileAuthStore.currentConfig()
+        return MobileHostEndpointsResult(
+            hostID: cfg.hostID,
+            hostName: MobileAuthStore.currentHostDisplayName(),
+            port: cfg.port,
+            endpoints: MobileAuthStore.localEndpointHints(port: cfg.port)
+        )
+    }
+
+    public func configureMobileServer(_ params: MobileServerConfigureParams) async throws -> MobileServerStatus {
+        let updated = try await mobileAuthStore.updateConfig(
+            enabled: params.enabled,
+            bindHost: params.bindHost,
+            port: params.port
+        )
+        if let mobileWebSocketServer {
+            if updated.enabled {
+                try await mobileWebSocketServer.start(bindHost: updated.bindHost, port: updated.port)
+            } else {
+                await mobileWebSocketServer.stop()
+                await disconnectAllWebSocketClients()
+            }
+        }
+        return await mobileStatus()
+    }
+
+    public func createMobilePairing() async throws -> MobilePairCreateResult {
+        let current = await mobileStatus()
+        guard current.enabled, current.listening else {
+            throw AgentTransportError("Enable Mobile access before creating a pairing code.", kind: .unsupported)
+        }
+        let (code, expiresAtMs) = await mobileAuthStore.createPairingCode(ttlSeconds: 300)
+        let payload = MobilePairingQRPayload(
+            hostName: current.hostName,
+            daemonID: current.daemonID,
+            hostID: current.hostID,
+            hosts: current.addresses,
+            port: current.port,
+            pairingCode: code,
+            endpoints: current.endpoints
+        )
+        return MobilePairCreateResult(payload: payload, expiresAtMs: expiresAtMs)
+    }
+
+    public func revokeMobileDevice(deviceID: String) async throws -> MobileServerStatus {
+        _ = try await mobileAuthStore.revokeDevice(id: deviceID)
+        await disconnectWebSocketClients(deviceID: deviceID)
+        return await mobileStatus()
+    }
+
+    private func disconnectAllWebSocketClients() async {
+        let toClose = clients.values.filter { $0.deviceID != nil }
+        for client in toClose {
+            await client.close()
+        }
+    }
+
+    private func disconnectWebSocketClients(deviceID: String) async {
+        let toClose = clients.values.filter { $0.deviceID == deviceID }
+        for client in toClose {
+            await client.close()
+        }
     }
 
     private nonisolated func acceptLoop(fd: Int32) {
@@ -94,10 +225,33 @@ public actor SanttyDaemonServer {
         }
         let clientID = UUID()
         let connection = UnixSocketLineConnection(fd: fd, labelPrefix: "Santty.daemon.client.\(clientID.uuidString.prefix(8))")
+        installClientSession(id: clientID, connection: connection, isLocalTrustedPeer: true, deviceID: nil)
+    }
+
+    private func registerWebSocketClient(deviceID: String, connection: WebSocketServerConnection) {
+        guard isRunning else {
+            connection.close()
+            return
+        }
+        let clientID = UUID()
+        installClientSession(id: clientID, connection: connection, isLocalTrustedPeer: false, deviceID: deviceID)
+    }
+
+    private func installClientSession(
+        id clientID: UUID,
+        connection: any SanttyDaemonLineStream,
+        isLocalTrustedPeer: Bool,
+        deviceID: String?
+    ) {
         let session = ClientSession(
             id: clientID,
+            deviceID: deviceID,
+            isLocalTrustedPeer: isLocalTrustedPeer,
             connection: connection,
             manager: manager,
+            server: self,
+            herdrBridge: herdrBridge,
+            workspaceReader: workspaceReader,
             onDrainExit: onDrainExit,
             onClosed: { [weak self] id in
                 await self?.removeClient(id)
@@ -116,27 +270,48 @@ public actor SanttyDaemonServer {
 
 private actor ClientSession {
     let id: UUID
-    private let connection: UnixSocketLineConnection
+    nonisolated let deviceID: String?
+    private let isLocalTrustedPeer: Bool
+    private let connection: any SanttyDaemonLineStream
     private let manager: AgentRuntimeManager
+    private weak var server: SanttyDaemonServer?
+    private let herdrBridge: HerdrBridge
+    private let workspaceReader: WorkspaceSnapshotReader
     private let onDrainExit: (@Sendable () async -> Void)?
     private let onClosed: @Sendable (UUID) async -> Void
 
     private var readerTask: Task<Void, Never>?
+    private var binaryReaderTask: Task<Void, Never>?
     private var threadSubscriptions: [UUID: (subscription: AgentSessionSubscription, task: Task<Void, Never>)] = [:]
     private var sessionsSummaryTask: Task<Void, Never>?
+    private var herdrEventsTask: Task<Void, Never>?
+    private var workspaceTask: Task<Void, Never>?
+    private var modelCatalogTask: Task<Void, Never>?
+    private var nextClientChannel: UInt32 = 1
+    private var herdrChannels: [UInt32: UInt32] = [:] // clientChannel -> hcChannel
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
     init(
         id: UUID,
-        connection: UnixSocketLineConnection,
+        deviceID: String?,
+        isLocalTrustedPeer: Bool,
+        connection: any SanttyDaemonLineStream,
         manager: AgentRuntimeManager,
+        server: SanttyDaemonServer,
+        herdrBridge: HerdrBridge,
+        workspaceReader: WorkspaceSnapshotReader,
         onDrainExit: (@Sendable () async -> Void)?,
         onClosed: @escaping @Sendable (UUID) async -> Void
     ) {
         self.id = id
+        self.deviceID = deviceID
+        self.isLocalTrustedPeer = isLocalTrustedPeer
         self.connection = connection
         self.manager = manager
+        self.server = server
+        self.herdrBridge = herdrBridge
+        self.workspaceReader = workspaceReader
         self.onDrainExit = onDrainExit
         self.onClosed = onClosed
     }
@@ -150,6 +325,15 @@ private actor ClientSession {
             }
             await self.cleanup()
         }
+        if let binaryConn = connection as? any SanttyDaemonBinaryStream {
+            binaryReaderTask = Task { [weak self] in
+                guard let self else { return }
+                for await raw in binaryConn.incomingBinaryFrames {
+                    if Task.isCancelled { break }
+                    await self.handleIncomingBinaryFrame(raw)
+                }
+            }
+        }
     }
 
     func close() async {
@@ -160,8 +344,22 @@ private actor ClientSession {
     private func cleanup() async {
         readerTask?.cancel()
         readerTask = nil
+        binaryReaderTask?.cancel()
+        binaryReaderTask = nil
         sessionsSummaryTask?.cancel()
         sessionsSummaryTask = nil
+        herdrEventsTask?.cancel()
+        herdrEventsTask = nil
+        workspaceTask?.cancel()
+        workspaceTask = nil
+        modelCatalogTask?.cancel()
+        modelCatalogTask = nil
+
+        let activeHerdrChannels = Array(herdrChannels.values)
+        herdrChannels.removeAll()
+        for hcChannel in activeHerdrChannels {
+            await herdrBridge.detachChannel(hcChannel)
+        }
 
         let subs = Array(threadSubscriptions.values)
         threadSubscriptions.removeAll()
@@ -170,6 +368,17 @@ private actor ClientSession {
             await entry.subscription.unsubscribe()
         }
         await onClosed(id)
+    }
+
+    private func handleIncomingBinaryFrame(_ raw: Data) async {
+        guard let frame = try? HerdrBridgeFrame.decode(raw) else { return }
+        guard let hcChannel = herdrChannels[frame.channel] else { return }
+        if frame.kind == HerdrBridgeFrame.Kind.detach {
+            herdrChannels.removeValue(forKey: frame.channel)
+            await herdrBridge.detachChannel(hcChannel)
+        } else {
+            await herdrBridge.forwardFrame(hcChannel: hcChannel, kind: frame.kind, payload: frame.payload)
+        }
     }
 
     private func handleIncomingLine(_ line: Data) async {
@@ -341,6 +550,32 @@ private actor ClientSession {
             let providers = await manager.listAvailableProviders()
             return try reply(providers)
 
+        case SanttyDaemonMethod.modelsCatalog:
+            return try reply(await manager.modelCatalogSnapshot())
+
+        case SanttyDaemonMethod.modelsSubscribe:
+            let snapshot = await startModelCatalogSubscription()
+            return try reply(snapshot)
+
+        case SanttyDaemonMethod.modelsProbe:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonProbeProviderModelsParams.self, from: params)
+            let snapshot = try await manager.probeProviderModels(providerID: p.providerID)
+            return try reply(snapshot)
+
+        case SanttyDaemonMethod.modelsSetFavorite:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonSetModelFavoriteParams.self, from: params)
+            let snapshot = await manager.setModelFavorite(
+                providerID: p.providerID,
+                modelID: p.modelID,
+                isFavorite: p.isFavorite
+            )
+            return try reply(snapshot)
+
+        case SanttyDaemonMethod.modelsUpdateCache:
+            let p = try SanttyDaemonWireCodec.decodeValue(DaemonUpdateModelCatalogParams.self, from: params)
+            let snapshot = await manager.updateModelCatalogCache(providerID: p.providerID, models: p.models)
+            return try reply(snapshot)
+
         case SanttyDaemonMethod.sessionList:
             let list = await manager.listRuntimeSessions()
             return try reply(list)
@@ -467,9 +702,176 @@ private actor ClientSession {
             await manager.gitWorkflowManager.cancelAction(actionID: p.actionID)
             return try reply(DaemonEmptyResult())
 
+        // MARK: - Herdr Bridge RPCs
+
+        case SanttyDaemonMethod.herdrStatus:
+            return try reply(await herdrBridge.status())
+
+        case SanttyDaemonMethod.herdrTerminalList:
+            let p = (try? SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalListParams.self, from: params))
+                ?? HerdrBridgeTerminalListParams()
+            return try reply(await herdrBridge.listTerminals(includeFinished: p.includeFinished, coreID: p.coreID))
+
+        case SanttyDaemonMethod.herdrTerminalRun:
+            let p = (try? SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalRunParams.self, from: params))
+                ?? HerdrBridgeTerminalRunParams()
+            return try reply(await herdrBridge.runTerminal(p))
+
+        case SanttyDaemonMethod.herdrTerminalAttach:
+            guard let binaryConn = connection as? any SanttyDaemonBinaryStream else {
+                throw AgentTransportError("herdr.terminal.attach requires a binary-capable WebSocket connection", kind: .unsupported)
+            }
+            let p = try SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalAttachParams.self, from: params)
+            let clientChannel = nextClientChannel
+            nextClientChannel &+= 1
+            if nextClientChannel == 0 { nextClientChannel = 1 }
+
+            let (hcChannel, terminal) = try await herdrBridge.attachTerminal(p) { [weak self, weak binaryConn] result in
+                guard let self, let binaryConn else { return }
+                Task {
+                    switch result {
+                    case let .success(frame):
+                        let remapped = HerdrBridgeFrame(
+                            channel: clientChannel,
+                            kind: frame.kind,
+                            payload: frame.payload
+                        )
+                        try? await binaryConn.sendBinaryFrame(remapped.encoded())
+                        if frame.kind == HerdrBridgeFrame.Kind.detach {
+                            await self.removeHerdrChannel(clientChannel)
+                        }
+                    case .failure:
+                        let eof = HerdrBridgeFrame(channel: clientChannel, kind: HerdrBridgeFrame.Kind.detach)
+                        try? await binaryConn.sendBinaryFrame(eof.encoded())
+                        await self.removeHerdrChannel(clientChannel)
+                    }
+                }
+            }
+            herdrChannels[clientChannel] = hcChannel
+            return try reply(HerdrBridgeTerminalAttachResult(channel: clientChannel, terminal: terminal))
+
+        case SanttyDaemonMethod.herdrTerminalDetach:
+            let p = try SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalDetachParams.self, from: params)
+            if let hcChannel = herdrChannels.removeValue(forKey: p.channel) {
+                await herdrBridge.detachChannel(hcChannel)
+            }
+            return try reply(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.herdrTerminalKill:
+            let p = try SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalKillParams.self, from: params)
+            try await herdrBridge.killTerminal(coreID: p.coreID, address: p.address, remote: p.remote)
+            return try reply(DaemonEmptyResult())
+
+        case SanttyDaemonMethod.herdrEventsSubscribe:
+            let snapshot = await startHerdrEventsSubscription()
+            return try reply(snapshot)
+
+        // MARK: - Mac Workspace Read-Only Projection
+
+        case SanttyDaemonMethod.workspaceSnapshot:
+            return try reply(await workspaceReader.currentSnapshot())
+
+        case SanttyDaemonMethod.workspaceSubscribe:
+            let snapshot = await startWorkspaceSubscription()
+            return try reply(snapshot)
+
+        // MARK: - Authenticated Mobile Endpoint Discovery
+
+        case SanttyDaemonMethod.mobileEndpoints:
+            guard let server else {
+                throw AgentTransportError("santtyd server is unavailable", kind: .closed)
+            }
+            return try reply(await server.mobileEndpoints())
+
+        // MARK: - Local-only Mobile Gateway Management
+
+        case SanttyDaemonMethod.mobileStatus:
+            guard isLocalTrustedPeer, let server else {
+                throw AgentTransportError("mobile.status is only available to local host clients", kind: .remoteError)
+            }
+            return try reply(await server.mobileStatus())
+
+        case SanttyDaemonMethod.mobileConfigure:
+            guard isLocalTrustedPeer, let server else {
+                throw AgentTransportError("mobile.configure is only available to local host clients", kind: .remoteError)
+            }
+            let p = try SanttyDaemonWireCodec.decodeValue(MobileServerConfigureParams.self, from: params)
+            return try reply(try await server.configureMobileServer(p))
+
+        case SanttyDaemonMethod.mobilePairCreate:
+            guard isLocalTrustedPeer, let server else {
+                throw AgentTransportError("mobile.pair.create is only available to local host clients", kind: .remoteError)
+            }
+            return try reply(try await server.createMobilePairing())
+
+        case SanttyDaemonMethod.mobileDeviceRevoke:
+            guard isLocalTrustedPeer, let server else {
+                throw AgentTransportError("mobile.device.revoke is only available to local host clients", kind: .remoteError)
+            }
+            let p = try SanttyDaemonWireCodec.decodeValue(MobileRevokeDeviceParams.self, from: params)
+            return try reply(try await server.revokeMobileDevice(deviceID: p.deviceID))
+
         default:
             throw AgentTransportError("Unknown santtyd method: \(request.method)", kind: .unsupported)
         }
+    }
+
+    private func removeHerdrChannel(_ clientChannel: UInt32) {
+        herdrChannels.removeValue(forKey: clientChannel)
+    }
+
+    private func startHerdrEventsSubscription() async -> HerdrBridgeEventPayload {
+        herdrEventsTask?.cancel()
+        let (snapshot, stream) = await herdrBridge.subscribeEvents()
+        herdrEventsTask = Task { [weak self] in
+            for await event in stream {
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if let encoded = try? SanttyDaemonWireCodec.encodeValue(event) {
+                    await self.sendNotification(SanttyDaemonRPCNotification(
+                        method: SanttyDaemonMethod.notifyHerdrEvent,
+                        params: encoded
+                    ))
+                }
+            }
+        }
+        return snapshot
+    }
+
+    private func startWorkspaceSubscription() async -> MobileWorkspaceSnapshot {
+        workspaceTask?.cancel()
+        let (snapshot, stream) = await workspaceReader.subscribe()
+        workspaceTask = Task { [weak self] in
+            for await updated in stream {
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if let encoded = try? SanttyDaemonWireCodec.encodeValue(updated) {
+                    await self.sendNotification(SanttyDaemonRPCNotification(
+                        method: SanttyDaemonMethod.notifyWorkspacesUpdated,
+                        params: encoded
+                    ))
+                }
+            }
+        }
+        return snapshot
+    }
+
+    private func startModelCatalogSubscription() async -> AgentModelCatalogSnapshot {
+        modelCatalogTask?.cancel()
+        let (snapshot, stream) = await manager.subscribeModelCatalog()
+        modelCatalogTask = Task { [weak self] in
+            for await updated in stream {
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if let encoded = try? SanttyDaemonWireCodec.encodeValue(updated) {
+                    await self.sendNotification(SanttyDaemonRPCNotification(
+                        method: SanttyDaemonMethod.notifyModelsUpdated,
+                        params: encoded
+                    ))
+                }
+            }
+        }
+        return snapshot
     }
 
     private func subscribeToThread(

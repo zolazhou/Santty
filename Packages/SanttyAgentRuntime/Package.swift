@@ -24,6 +24,7 @@ if embedSQLite {
         )
     )
     runtimeDependencies = [
+        "SanttyAgentClient",
         .target(name: "CSQLite", condition: .when(platforms: [.linux])),
     ]
 } else {
@@ -39,13 +40,20 @@ if embedSQLite {
             ]
         )
     )
-    runtimeDependencies = ["CSQLite"]
+    runtimeDependencies = ["SanttyAgentClient", "CSQLite"]
     #else
-    runtimeDependencies = []
+    runtimeDependencies = ["SanttyAgentClient"]
     #endif
 }
 
 targets.append(contentsOf: [
+    .target(
+        name: "SanttyAgentClient",
+        path: "Sources/SanttyAgentClient",
+        swiftSettings: [
+            .swiftLanguageMode(.v6),
+        ]
+    ),
     .target(
         name: "SanttyAgentRuntime",
         dependencies: runtimeDependencies,
@@ -64,7 +72,7 @@ targets.append(contentsOf: [
     ),
     .testTarget(
         name: "SanttyAgentRuntimeTests",
-        dependencies: ["SanttyAgentRuntime"],
+        dependencies: ["SanttyAgentRuntime", "SanttyAgentClient"],
         path: "Tests/SanttyAgentRuntimeTests",
         swiftSettings: [
             .swiftLanguageMode(.v6),
@@ -76,8 +84,13 @@ let package = Package(
     name: "SanttyAgentRuntime",
     platforms: [
         .macOS(.v14),
+        .iOS(.v17),
     ],
     products: [
+        .library(
+            name: "SanttyAgentClient",
+            targets: ["SanttyAgentClient"]
+        ),
         .library(
             name: "SanttyAgentRuntime",
             targets: ["SanttyAgentRuntime"]

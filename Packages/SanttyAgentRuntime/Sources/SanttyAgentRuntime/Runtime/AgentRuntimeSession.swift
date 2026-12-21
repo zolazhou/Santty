@@ -6,6 +6,7 @@ import Foundation
 public actor AgentRuntimeSession {
     public typealias AdapterFactory = @Sendable (AgentProviderLaunchSpec) -> any AgentProviderAdapter
     public typealias SummaryChangeHandler = @Sendable (AgentRuntimeSessionSummary) async -> Void
+    public typealias ModelsDiscoveredHandler = @Sendable (NativeAgentProviderID, [NativeAgentModelInfo]) async -> Void
 
     private static let maxInMemoryRingEvents = 4_096
 
@@ -13,6 +14,7 @@ public actor AgentRuntimeSession {
     private let threadStore: AgentThreadStore
     private let adapterFactory: AdapterFactory
     private let onSummaryChange: SummaryChangeHandler
+    private let onModelsDiscovered: ModelsDiscoveredHandler?
 
     private var core: AgentThreadCoreState
     private var launchSpec: AgentProviderLaunchSpec
@@ -44,7 +46,8 @@ public actor AgentRuntimeSession {
         threadStore: AgentThreadStore,
         daemonSocketPath: String? = nil,
         adapterFactory: @escaping AdapterFactory,
-        onSummaryChange: @escaping SummaryChangeHandler
+        onSummaryChange: @escaping SummaryChangeHandler,
+        onModelsDiscovered: ModelsDiscoveredHandler? = nil
     ) {
         self.threadID = threadID
         self.launchSpec = launchSpec
@@ -52,6 +55,7 @@ public actor AgentRuntimeSession {
         self.daemonSocketPath = daemonSocketPath
         self.adapterFactory = adapterFactory
         self.onSummaryChange = onSummaryChange
+        self.onModelsDiscovered = onModelsDiscovered
         self.core = AgentThreadCoreState(
             threadID: threadID,
             providerID: launchSpec.providerID,
@@ -282,6 +286,9 @@ public actor AgentRuntimeSession {
                 ))
             }
 
+            if !startResult.models.isEmpty {
+                await onModelsDiscovered?(core.providerID, startResult.models)
+            }
             if !core.turns.isEmpty {
                 await persistNow()
             }
@@ -706,6 +713,9 @@ public actor AgentRuntimeSession {
     // MARK: - Event Pipeline
 
     private func handleAdapterEvent(_ event: AgentSessionEvent) async {
+        if case let .sessionReady(_, _, _, _, models, _, _) = event, !models.isEmpty {
+            await onModelsDiscovered?(core.providerID, models)
+        }
         // Deduplicate synthetic sessionReady if performConnect already recorded an identical one,
         // while still finalizing any synthetic replay turn drained from the adapter stream right
         // before the adapter's own sessionReady event.

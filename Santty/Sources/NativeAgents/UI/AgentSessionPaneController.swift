@@ -1278,6 +1278,18 @@ final class AgentSessionPaneController: ScrollModePane {
         if let remote, remoteProviderAvailability == nil {
             refreshRemoteProviderAvailabilityInBackground(for: remote)
         }
+
+        // Hydrate picker with server-managed catalog from santtyd (local or remote).
+        Task { @MainActor [weak self, sessionService] in
+            guard let self, let catalog = try? await sessionService.modelCatalog() else { return }
+            guard !self.isClosed else { return }
+            for (pid, models) in catalog.typedModelsByProvider where !models.isEmpty {
+                if self.remote == nil {
+                    self.settingsStore.cacheModels(models, for: pid)
+                }
+                self.modelPickerPopover?.updateModels(models, for: pid)
+            }
+        }
     }
 
     private func buildRemotePickerProviders(
@@ -1337,7 +1349,7 @@ final class AgentSessionPaneController: ScrollModePane {
         }
 
         if let remote {
-            // Re-check remote availability on Retry without spawning any local macOS adapter.
+            // Probe models via remote santtyd without spawning any local macOS adapter.
             refreshRemoteProviderAvailabilityInBackground(for: remote)
             if let entry = remoteProviderAvailability?.first(where: { $0.providerID == providerID }),
                !entry.installed
@@ -1349,15 +1361,32 @@ final class AgentSessionPaneController: ScrollModePane {
                 )
                 return
             }
-            let cached = settingsStore.cachedModels(for: providerID)
-            if !cached.isEmpty {
-                modelPickerPopover?.updateModels(cached, for: providerID)
-            } else {
-                modelPickerPopover?.updateModels(
-                    [],
-                    for: providerID,
-                    errorMessage: "Select this agent to load models from \(remote.name)."
-                )
+            modelPickerPopover?.setProviderLoading(providerID, isLoading: true)
+            modelProbeTasks[providerID] = Task { @MainActor [weak self, sessionService] in
+                defer {
+                    if !Task.isCancelled {
+                        self?.modelProbeTasks.removeValue(forKey: providerID)
+                    }
+                }
+                do {
+                    let catalog = try await sessionService.probeProviderModels(providerID: providerID)
+                    guard let self, !self.isClosed, !Task.isCancelled else { return }
+                    let models = catalog.models(for: providerID)
+                    self.modelPickerPopover?.updateModels(
+                        models,
+                        for: providerID,
+                        errorMessage: models.isEmpty ? "Select this agent to load models from \(remote.name)." : nil
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, !self.isClosed, !Task.isCancelled else { return }
+                    self.modelPickerPopover?.updateModels(
+                        [],
+                        for: providerID,
+                        errorMessage: error.localizedDescription
+                    )
+                }
             }
             return
         }
@@ -1399,6 +1428,10 @@ final class AgentSessionPaneController: ScrollModePane {
             guard let self, !self.isClosed, !Task.isCancelled else { return }
             if !discoveredModels.isEmpty {
                 self.settingsStore.cacheModels(discoveredModels, for: providerID)
+                let modelsToSync = discoveredModels
+                Task { [sessionService = self.sessionService] in
+                    _ = try? await sessionService.updateModelCatalogCache(providerID: providerID, models: modelsToSync)
+                }
             }
             self.modelPickerPopover?.updateModels(
                 discoveredModels,

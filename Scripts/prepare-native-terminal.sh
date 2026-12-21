@@ -28,6 +28,10 @@ if ! grep -q 'public func presentExternalFrame()' "$root/SwiftTerm/Sources/Swift
     patch -s -d "$root/SwiftTerm" -p1 < "$repo_dir/Patches/SwiftTerm+ExternalFramePresentation.patch"
 fi
 
+if ! grep -Fq 'public func presentExternalFrame ()' "$root/SwiftTerm/Sources/SwiftTerm/iOS/iOSTerminalRenderView.swift"; then
+    patch -s -d "$root/SwiftTerm" -p1 < "$repo_dir/Patches/SwiftTerm+iOSExternalFramePresentation.patch"
+fi
+
 if ! grep -Fq 'NSGraphicsContext.current?.cgContext' "$root/SwiftTerm/Sources/SwiftTerm/Mac/MacCaretView.swift"; then
     patch -s -d "$root/SwiftTerm" -p1 < "$repo_dir/Patches/SwiftTerm+AppKitCaretDrawing.patch"
 fi

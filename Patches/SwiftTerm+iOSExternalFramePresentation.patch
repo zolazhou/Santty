@@ -1,0 +1,93 @@
+--- a/Sources/SwiftTerm/iOS/iOSTerminalRenderView.swift
++++ b/Sources/SwiftTerm/iOS/iOSTerminalRenderView.swift
+@@ -188,6 +188,13 @@
+     /// Asks for a new frame from the source. Safe from any thread.
+     public nonisolated func requestRedraw () {
+         frameSignal.markDirty()
++    }
++
++    /// Prepares and draws the current external frame synchronously on the
++    /// main actor so a virtualized UIScrollView host can relocate its bounded
++    /// surface at row boundaries without showing a stale snapshot.
++    public func presentExternalFrame () {
++        frameTick(externalRefresh: true)
+     }
+ 
+     // MARK: CoreGraphicsPaintHost
+@@ -391,7 +398,7 @@
+         return value
+     }
+ 
+-    func frameTick () {
++    func frameTick (externalRefresh: Bool = false) {
+         guard let source = frameSource else {
+             showEmpty()
+             return
+@@ -399,11 +406,24 @@
+         guard let viewState = captureFrameViewState(),
+               let prepared = owner.prepare(source: source, viewState: viewState) else { return }
+ #if canImport(MetalKit)
+-        if let metalRenderer {
+-            metalSurface?.isHidden = false
++        if let metalRenderer, let metalSurface {
++            let moved = presentedMetalFrame != frame
++            if externalRefresh, !moved, !metalSurface.isHidden, prepared.damage == .none { return }
++            let submitted = metalRenderer.completedRenders
++            metalSurface.isHidden = false
+             // The renderer draws the whole frame, cursor included. It keeps
+             // the rows it built, so an unchanged row costs little.
+             renderMetalFrame(metalRenderer, viewState: viewState)
++            if metalRenderer.completedRenders != submitted {
++                presentedMetalFrame = frame
++            } else if moved {
++                metalSurface.isHidden = true
++                caretView?.isHidden = false
++                setNeedsDisplay()
++                updateCaret(prepared.cursor, rows: prepared.rows)
++                return
++            }
++            caretView?.isHidden = true
+             return
+         }
+ #endif
+@@ -428,6 +448,7 @@
+ #if canImport(MetalKit)
+         // The renderer cannot draw without a snapshot, so hide its surface
+         // and let draw(_:) clear to the background.
++        presentedMetalFrame = nil
+         if let metalSurface, !metalSurface.isHidden {
+             metalSurface.isHidden = true
+             changed = true
+@@ -528,6 +549,7 @@
+ 
+     private var metalSurface: TerminalMetalLayerView?
+     private var metalRenderer: MetalTerminalRenderer?
++    private var presentedMetalFrame: CGRect?
+ 
+     /// Whether the view draws with the Metal renderer.
+     public var isUsingMetalRenderer: Bool { metalRenderer != nil }
+@@ -555,6 +577,7 @@
+         surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+         surface.isUserInteractionEnabled = false
+         surface.renderDevice = device
++        surface.metalLayer.presentsWithTransaction = true
+         surface.metalLayer.isOpaque = nativeBackgroundColor.cgColor.alpha >= 1
+         surface.renderContentsScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : backingScaleFactor()
+         let renderer = try MetalTerminalRenderer(target: surface)
+@@ -576,6 +599,7 @@
+         metalSurface?.removeFromSuperview()
+         metalSurface = nil
+         metalRenderer = nil
++        presentedMetalFrame = nil
+         caretView?.isHidden = false
+         caretView?.updateCursorStyle()
+         setNeedsDisplay()
+@@ -585,7 +609,7 @@
+     private func renderMetalFrame (_ renderer: MetalTerminalRenderer, viewState: FrameViewState) {
+         owner.withSnapshotForDrawing(viewState: viewState) { snapshot, context in
+             renderer.prepareSnapshotForImmediateDraw(snapshot: snapshot, context: context)
+-            renderer.render()
++            renderer.render(presentInTransaction: true)
+             renderer.discardPreparedSnapshot()
+         }
+     }

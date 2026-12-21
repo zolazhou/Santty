@@ -3,11 +3,13 @@ import Foundation
 /// Central actor owning all live `AgentRuntimeSession`s, the sole `AgentThreadStore`
 /// SQLite instance, idle session reaping, draining support, and global session list broadcasts.
 public actor AgentRuntimeManager {
-    public static let protocolVersion = 2
-    public static let binaryVersion = "1.5.2"
+    public static let protocolVersion = SanttyDaemonVersion.protocolVersion
+    public static let binaryVersion = SanttyDaemonVersion.binaryVersion
 
     public let daemonID: String
+    private var persistentHostID: String?
     public let threadStore: AgentThreadStore
+    public let modelCatalogStore: AgentModelCatalogStore
     public let gitWorkflowManager: GitWorkflowManager
     public let isInProcess: Bool
     public let socketPath: String?
@@ -18,6 +20,7 @@ public actor AgentRuntimeManager {
     private var sessions: [UUID: AgentRuntimeSession] = [:]
     private var cachedSummaries: [UUID: AgentRuntimeSessionSummary] = [:]
     private var summarySubscribers: [UUID: AsyncStream<[AgentRuntimeSessionSummary]>.Continuation] = [:]
+    private var activeModelProbeTasks: [NativeAgentProviderID: Task<AgentModelCatalogSnapshot, Error>] = [:]
     private var sweeperTask: Task<Void, Never>?
     private var isDraining = false
     private var onDrainReady: (@Sendable () async -> Void)?
@@ -25,6 +28,7 @@ public actor AgentRuntimeManager {
     public init(
         daemonID: String = UUID().uuidString,
         threadStore: AgentThreadStore = .shared,
+        modelCatalogStore: AgentModelCatalogStore? = nil,
         isInProcess: Bool = false,
         socketPath: String? = nil,
         idleTimeout: Duration = .seconds(30 * 60),
@@ -34,6 +38,7 @@ public actor AgentRuntimeManager {
     ) {
         self.daemonID = daemonID
         self.threadStore = threadStore
+        self.modelCatalogStore = modelCatalogStore ?? AgentModelCatalogStore(directory: threadStore.baseDirectory)
         self.gitWorkflowManager = gitWorkflowManager ?? GitWorkflowManager(threadStore: threadStore)
         self.isInProcess = isInProcess
         self.socketPath = socketPath
@@ -61,6 +66,10 @@ public actor AgentRuntimeManager {
 
     // MARK: - Daemon Info & Draining
 
+    public func setHostID(_ hostID: String?) {
+        persistentHostID = hostID
+    }
+
     public func daemonInfo() async -> AgentDaemonInfo {
         var runningTurns = 0
         for session in sessions.values {
@@ -70,6 +79,7 @@ public actor AgentRuntimeManager {
         }
         return AgentDaemonInfo(
             daemonID: daemonID,
+            hostID: persistentHostID,
             protocolVersion: Self.protocolVersion,
             binaryVersion: Self.binaryVersion,
             pid: ProcessInfo.processInfo.processIdentifier,
@@ -634,10 +644,122 @@ public actor AgentRuntimeManager {
             adapterFactory: adapterFactory,
             onSummaryChange: { [weak self] summary in
                 await self?.handleSessionSummaryChange(summary)
+            },
+            onModelsDiscovered: { [weak self] providerID, models in
+                guard let self else { return }
+                _ = await self.modelCatalogStore.updateModels(models, for: providerID)
             }
         )
         sessions[threadID] = session
         return session
+    }
+
+    // MARK: - Server-Managed Model Catalog & Favorites
+
+    public func modelCatalogSnapshot() async -> AgentModelCatalogSnapshot {
+        await modelCatalogStore.currentSnapshot()
+    }
+
+    public func subscribeModelCatalog() async -> (snapshot: AgentModelCatalogSnapshot, stream: AsyncStream<AgentModelCatalogSnapshot>) {
+        await modelCatalogStore.subscribe()
+    }
+
+    public func setModelFavorite(
+        providerID: NativeAgentProviderID,
+        modelID: String,
+        isFavorite: Bool
+    ) async -> AgentModelCatalogSnapshot {
+        await modelCatalogStore.setFavorite(providerID: providerID, modelID: modelID, isFavorite: isFavorite)
+    }
+
+    public func updateModelCatalogCache(
+        providerID: NativeAgentProviderID,
+        models: [NativeAgentModelInfo]
+    ) async -> AgentModelCatalogSnapshot {
+        await modelCatalogStore.updateModels(models, for: providerID)
+    }
+
+    /// Probes an installed provider on the host to discover its available models, persists
+    /// them to `modelCatalogStore`, and broadcasts the updated snapshot to all subscribers.
+    public func probeProviderModels(providerID: NativeAgentProviderID) async throws -> AgentModelCatalogSnapshot {
+        // 1. Reuse models from any already-running session for this provider.
+        for session in sessions.values {
+            let snap = await session.currentSnapshot()
+            if snap.providerID == providerID, !snap.availableModels.isEmpty {
+                return await modelCatalogStore.updateModels(snap.availableModels, for: providerID)
+            }
+        }
+
+        // 2. Coalesce concurrent probes for the same provider.
+        if let existing = activeModelProbeTasks[providerID] {
+            return try await existing.value
+        }
+
+        let providers = await listAvailableProviders()
+        let spec: AgentProviderLaunchSpec
+        if let match = providers.first(where: { $0.providerID == providerID }) {
+            guard match.installed else {
+                throw AgentTransportError(
+                    "\(match.displayName) ('\(match.executableName)') is not installed on this host.",
+                    kind: .remoteError
+                )
+            }
+            spec = AgentProviderLaunchSpec(
+                providerID: match.providerID,
+                displayName: match.displayName,
+                protocolKind: match.protocolKind,
+                executableName: match.executableName,
+                defaultArguments: match.defaultArguments,
+                executableOverridePath: match.resolvedExecutablePath
+            )
+        } else if let builtIn = AgentProviderLaunchSpec.builtIn(for: providerID) {
+            spec = Self.resolvingHostManagedAdapter(for: builtIn)
+        } else {
+            throw AgentTransportError("Unknown provider '\(providerID.rawValue)'.", kind: .remoteError)
+        }
+
+        let factory = adapterFactory
+        let store = modelCatalogStore
+        let cwd = FileManager.default.homeDirectoryForCurrentUser.path
+
+        let task = Task<AgentModelCatalogSnapshot, Error> {
+            let adapter = factory(spec)
+            do {
+                let startResult = try await withThrowingTaskGroup(of: AgentSessionStartResult.self) { group in
+                    group.addTask {
+                        try await adapter.startSession(AgentSessionStartRequest(
+                            workingDirectory: cwd,
+                            resumeSessionID: nil,
+                            suppressHistoryReplay: true,
+                            modelID: nil,
+                            reasoningEffort: nil,
+                            permissionMode: .ask
+                        ))
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: .seconds(15))
+                        throw AgentTransportError("Timed out probing models for \(spec.displayName).", kind: .timeout)
+                    }
+                    guard let first = try await group.next() else {
+                        throw AgentTransportError("Probe cancelled for \(spec.displayName).", kind: .closed)
+                    }
+                    group.cancelAll()
+                    return first
+                }
+                await adapter.stop()
+                if !startResult.models.isEmpty {
+                    return await store.updateModels(startResult.models, for: providerID)
+                }
+                return await store.currentSnapshot()
+            } catch {
+                await adapter.stop()
+                throw error
+            }
+        }
+
+        activeModelProbeTasks[providerID] = task
+        defer { activeModelProbeTasks.removeValue(forKey: providerID) }
+        return try await task.value
     }
 
     private func handleSessionSummaryChange(_ summary: AgentRuntimeSessionSummary) async {

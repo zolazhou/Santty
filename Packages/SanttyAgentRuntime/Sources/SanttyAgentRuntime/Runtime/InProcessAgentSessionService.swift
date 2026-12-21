@@ -31,6 +31,44 @@ public final class InProcessAgentSessionService: AgentSessionService, Sendable {
         await manager.listAvailableProviders()
     }
 
+    public func modelCatalog() async throws -> AgentModelCatalogSnapshot {
+        await manager.modelCatalogSnapshot()
+    }
+
+    public func subscribeModelCatalog() async -> AsyncStream<AgentModelCatalogSnapshot> {
+        let (initial, stream) = await manager.subscribeModelCatalog()
+        return AsyncStream { cont in
+            cont.yield(initial)
+            let task = Task {
+                for await snap in stream {
+                    if Task.isCancelled { break }
+                    cont.yield(snap)
+                }
+                cont.finish()
+            }
+            cont.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func probeProviderModels(providerID: NativeAgentProviderID) async throws -> AgentModelCatalogSnapshot {
+        try await manager.probeProviderModels(providerID: providerID)
+    }
+
+    public func setModelFavorite(
+        providerID: NativeAgentProviderID,
+        modelID: String,
+        isFavorite: Bool
+    ) async throws -> AgentModelCatalogSnapshot {
+        await manager.setModelFavorite(providerID: providerID, modelID: modelID, isFavorite: isFavorite)
+    }
+
+    public func updateModelCatalogCache(
+        providerID: NativeAgentProviderID,
+        models: [NativeAgentModelInfo]
+    ) async throws -> AgentModelCatalogSnapshot {
+        await manager.updateModelCatalogCache(providerID: providerID, models: models)
+    }
+
     public func listThreads(
         workingDirectory: String?,
         includeAllDirectories: Bool,

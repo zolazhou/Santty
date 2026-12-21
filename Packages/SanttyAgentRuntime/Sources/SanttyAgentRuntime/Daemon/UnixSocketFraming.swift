@@ -290,15 +290,6 @@ public enum UnixSocketSupport {
     }
 }
 
-/// Line-delimited bidirectional NDJSON stream abstraction shared by local Unix sockets
-/// and remote SSH/stdio `santtyd --connect` bridges.
-public protocol SanttyDaemonLineStream: AnyObject, Sendable {
-    var incomingLines: AsyncStream<Data> { get }
-    func sendLine(_ data: Data) async throws
-    func close()
-    func diagnosticStderr() async -> String
-}
-
 /// Persistent bidirectional LF-delimited NDJSON stream over an `AF_UNIX` socket descriptor.
 /// Uses dedicated GCD reader/writer queues so Swift's cooperative thread pool is never blocked.
 public final class UnixSocketLineConnection: SanttyDaemonLineStream, @unchecked Sendable {
