@@ -24,26 +24,48 @@ public struct MobileServerConfiguration: Codable, Sendable, Equatable {
     public static let defaultBindHost = "0.0.0.0"
     public static let defaultPort: UInt16 = 47821
 
+    public var hostID: String
     public var enabled: Bool
     public var bindHost: String
     public var port: UInt16
     public var devices: [MobilePairedDeviceRecord]
 
     public init(
+        hostID: String = UUID().uuidString,
         enabled: Bool = false,
         bindHost: String = MobileServerConfiguration.defaultBindHost,
         port: UInt16 = MobileServerConfiguration.defaultPort,
         devices: [MobilePairedDeviceRecord] = []
     ) {
+        self.hostID = hostID
         self.enabled = enabled
         self.bindHost = bindHost
         self.port = port
         self.devices = devices
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case hostID
+        case enabled
+        case bindHost
+        case port
+        case devices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedHostID = try container.decodeIfPresent(String.self, forKey: .hostID)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostID = (decodedHostID?.isEmpty == false) ? decodedHostID! : UUID().uuidString
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.bindHost = try container.decodeIfPresent(String.self, forKey: .bindHost) ?? Self.defaultBindHost
+        self.port = try container.decodeIfPresent(UInt16.self, forKey: .port) ?? Self.defaultPort
+        self.devices = try container.decodeIfPresent([MobilePairedDeviceRecord].self, forKey: .devices) ?? []
+    }
 }
 
-/// Manages mobile remote-access configuration, one-time pairing codes, and hashed Bearer device tokens
-/// in `~/.santty/run/mobile-server.json` (`0600`).
+/// Manages mobile remote-access configuration, persistent host identity, one-time pairing codes,
+/// and hashed Bearer device tokens in `~/.santty/run/mobile-server.json` (`0600`).
 public actor MobileAuthStore {
     private static let logger = AgentRuntimeLogger(category: "MobileAuthStore")
     private struct ActivePairing {
@@ -68,6 +90,15 @@ public actor MobileAuthStore {
         if let data = try? Data(contentsOf: resolvedURL),
            let decoded = try? JSONDecoder().decode(MobileServerConfiguration.self, from: data) {
             self.config = decoded
+            // If upgrading from a legacy mobile-server.json that lacked `hostID`, persist the generated ID immediately
+            // so subsequent restarts keep the exact same host identity.
+            if let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (rawObject["hostID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                if let encoded = try? enc.encode(decoded) {
+                    try? encoded.write(to: resolvedURL, options: .atomic)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: resolvedURL.path)
+                }
+            }
         } else {
             self.config = MobileServerConfiguration()
         }
@@ -75,6 +106,18 @@ public actor MobileAuthStore {
 
     public func currentConfig() -> MobileServerConfiguration {
         config
+    }
+
+    public func persistentHostID() -> String {
+        config.hostID
+    }
+
+    @discardableResult
+    public func ensureHostIDPersisted() throws -> String {
+        if !FileManager.default.fileExists(atPath: configURL.path) {
+            try persist()
+        }
+        return config.hostID
     }
 
     public func updateConfig(enabled: Bool, bindHost: String?, port: UInt16?) throws -> MobileServerConfiguration {
@@ -183,7 +226,8 @@ public actor MobileAuthStore {
         config.devices.map(\.summary)
     }
 
-    /// Enumerates non-loopback IPv4 addresses on this host, placing LAN and Tailscale (`100.64.0.0/10`)
+    /// Enumerates non-loopback IPv4 addresses on this host, filtering out link-local and
+    /// proxy/benchmark TUN ranges (`198.18.0.0/15`), and placing LAN and Tailscale (`100.64.0.0/10`)
     /// addresses first for QR code pairing and status display.
     public static func localHostAddresses() -> [String] {
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
@@ -192,11 +236,7 @@ public actor MobileAuthStore {
         }
         defer { freeifaddrs(ifaddrPtr) }
 
-        var tailscale: [String] = []
-        var privateLAN: [String] = []
-        var other: [String] = []
-        var seen = Set<String>()
-
+        var rawAddresses: [String] = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let current = cursor {
             defer { cursor = current.pointee.ifa_next }
@@ -208,22 +248,92 @@ public actor MobileAuthStore {
             memcpy(&sin, addr, MemoryLayout<sockaddr_in>.size)
             var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             guard inet_ntop(AF_INET, &sin.sin_addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
-            let ip = Self.decodeCString(buffer)
-            guard !ip.hasPrefix("169.254."), seen.insert(ip).inserted else { continue }
+            rawAddresses.append(Self.decodeCString(buffer))
+        }
+        return prioritizeReachableHostAddresses(rawAddresses)
+    }
 
-            let octets = ip.split(separator: ".").compactMap { Int($0) }
-            if octets.count == 4, octets[0] == 100, (64...127).contains(octets[1]) {
+    public static func prioritizeReachableHostAddresses(_ rawAddresses: [String]) -> [String] {
+        var tailscale: [String] = []
+        var privateLAN: [String] = []
+        var other: [String] = []
+        var seen = Set<String>()
+
+        for raw in rawAddresses {
+            let ip = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let octets = ip.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+            guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { continue }
+
+            // Exclude addresses unreachable from remote/mobile peers:
+            // - 0.0.0.0/8 (unspecified), 127.0.0.0/8 (loopback), 169.254.0.0/16 (link-local)
+            // - 198.18.0.0/15 (RFC 2544 / Surge, Clash, Shadowrocket Fake-IP TUN interfaces)
+            // - 224.0.0.0/4+ (multicast / reserved)
+            if octets[0] == 0
+                || octets[0] == 127
+                || (octets[0] == 169 && octets[1] == 254)
+                || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+                || octets[0] >= 224 {
+                continue
+            }
+
+            guard seen.insert(ip).inserted else { continue }
+
+            if octets[0] == 100, (64...127).contains(octets[1]) {
                 tailscale.append(ip)
-            } else if octets.count == 4,
-                      (octets[0] == 192 && octets[1] == 168)
-                        || octets[0] == 10
-                        || (octets[0] == 172 && (16...31).contains(octets[1])) {
+            } else if (octets[0] == 192 && octets[1] == 168)
+                || octets[0] == 10
+                || (octets[0] == 172 && (16...31).contains(octets[1])) {
                 privateLAN.append(ip)
             } else {
                 other.append(ip)
             }
         }
         return privateLAN + tailscale + other
+    }
+
+    public static func classifyEndpointKind(for host: String) -> MobileEndpointKind {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasSuffix(".ts.net") {
+            return .tailscale
+        }
+        if trimmed.hasSuffix(".local") {
+            return .lan
+        }
+        let octets = trimmed.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else {
+            return .custom
+        }
+        if octets[0] == 100, (64...127).contains(octets[1]) {
+            return .tailscale
+        }
+        if (octets[0] == 192 && octets[1] == 168)
+            || octets[0] == 10
+            || (octets[0] == 172 && (16...31).contains(octets[1])) {
+            return .lan
+        }
+        return .custom
+    }
+
+    public static func localEndpointHints(port: UInt16) -> [MobileEndpointHint] {
+        localHostAddresses().map { ip in
+            let kind = classifyEndpointKind(for: ip)
+            let label: String
+            switch kind {
+            case .lan: label = "LAN"
+            case .tailscale: label = "Tailscale"
+            case .custom: label = "Direct"
+            case .tunnel: label = "Tunnel"
+            case .relay: label = "Relay"
+            }
+            return MobileEndpointHint(
+                kind: kind,
+                host: ip,
+                port: port,
+                useTLS: false,
+                path: "/ws",
+                label: label
+            )
+        }
     }
 
     public static func currentHostDisplayName() -> String {

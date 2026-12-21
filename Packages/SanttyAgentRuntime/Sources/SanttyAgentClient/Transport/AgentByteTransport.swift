@@ -10,6 +10,7 @@ public struct AgentTransportError: Error, LocalizedError, Sendable, Equatable {
         case protocolError
         case remoteError
         case unsupported
+        case unauthorized
     }
 
     public let kind: Kind

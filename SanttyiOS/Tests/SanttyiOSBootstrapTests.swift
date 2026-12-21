@@ -725,4 +725,619 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         XCTAssertEqual(global.map(\.model.id), ["claude-sonnet-4-6"])
         XCTAssertEqual(global.first?.provider.id, .claudeCode)
     }
+
+    @MainActor
+    func testIOSATSAllowsTailscaleAndPairingFailuresPreserveAllAddresses() throws {
+        let ats = try XCTUnwrap(
+            Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any],
+            "SanttyiOS Info.plist must define NSAppTransportSecurity"
+        )
+        XCTAssertEqual(ats["NSAllowsArbitraryLoads"] as? Bool, true)
+        // On iOS 10+, setting NSAllowsLocalNetworking causes ATS to ignore NSAllowsArbitraryLoads
+        // and reject Tailscale (100.64.0.0/10) and MagicDNS HTTP/WS connections.
+        XCTAssertNil(ats["NSAllowsLocalNetworking"])
+
+        XCTAssertEqual(
+            AddHostSheet.formatPairingFailures([
+                ("192.168.31.173", "The request timed out."),
+            ]),
+            "The request timed out."
+        )
+        XCTAssertEqual(
+            AddHostSheet.formatPairingFailures([
+                ("192.168.31.173", "The request timed out."),
+                ("100.98.75.80", "Could not connect to the server."),
+            ]),
+            "192.168.31.173: The request timed out.\n100.98.75.80: Could not connect to the server."
+        )
+    }
+
+    @MainActor
+    func testBottomTabBarVisibilityAdaptsToPlacementAndRoutes() {
+        let hostID = UUID()
+        let wsID = UUID()
+        let tabID = UUID()
+        let paneID = UUID()
+        let binding = MobileWorkspaceHerdrBinding(coreID: "core1", address: "t1", remote: false)
+
+        // Routes: only concrete pane routes request hiding the bottom tab bar.
+        XCTAssertFalse(WorkspaceRoute.workspaceTabs(hostID: hostID, workspaceID: wsID).hidesBottomTabBar)
+        XCTAssertFalse(WorkspaceRoute.hostAllPanes(hostID: hostID).hidesBottomTabBar)
+        XCTAssertTrue(WorkspaceRoute.workspacePane(hostID: hostID, workspaceID: wsID, tabID: tabID, paneID: paneID).hidesBottomTabBar)
+        XCTAssertTrue(WorkspaceRoute.directTerminal(hostID: hostID, binding: binding, title: "zsh", subtitle: "Mac").hidesBottomTabBar)
+        XCTAssertTrue(WorkspaceRoute.directAgent(hostID: hostID, threadID: UUID(), providerID: "codex", workingDirectory: "~", title: "Codex", subtitle: "Mac").hidesBottomTabBar)
+
+        // Geometry detection:
+        // 1. Standard iPhone bottom tab bar -> hides.
+        XCTAssertTrue(
+            BottomTabBarVisibility.isHorizontalTabBar(
+                barBounds: CGRect(x: 0, y: 0, width: 393, height: 83)
+            )
+        )
+        // 2. iPad top tab bar -> also hides.
+        XCTAssertTrue(
+            BottomTabBarVisibility.isHorizontalTabBar(
+                barBounds: CGRect(x: 0, y: 0, width: 320, height: 50)
+            )
+        )
+        // 3. iPhone Duo vertical rail in leading safe area -> keeps visible.
+        XCTAssertFalse(
+            BottomTabBarVisibility.isHorizontalTabBar(
+                barBounds: CGRect(x: 0, y: 0, width: 72, height: 320)
+            )
+        )
+        // 4. Empty initial bounds prior to first layout -> treated as horizontal until measured.
+        XCTAssertTrue(
+            BottomTabBarVisibility.isHorizontalTabBar(barBounds: .zero)
+        )
+
+        // Live UITabBarController transition: bottom bar hides -> top bar hides -> unfolds to Duo vertical rail (restores) -> folds back (hides) -> pops pane (restores).
+        let tabController = UITabBarController()
+        let firstVC = UIViewController()
+        firstVC.tabBarItem = UITabBarItem(title: "Workspaces", image: nil, tag: 0)
+        tabController.viewControllers = [firstVC]
+        tabController.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        tabController.view.layoutIfNeeded()
+
+        let visibility = BottomTabBarVisibility()
+
+        // Bottom bar geometry -> hides when requested.
+        tabController.tabBar.frame = CGRect(x: 0, y: 769, width: 393, height: 83)
+        visibility.setHidden(true, in: tabController, animated: false)
+        if #available(iOS 18.0, *) {
+            XCTAssertTrue(tabController.isTabBarHidden)
+        } else {
+            XCTAssertTrue(tabController.tabBar.isHidden)
+        }
+
+        // Top bar geometry (iPad) -> remains hidden.
+        tabController.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        tabController.tabBar.frame = CGRect(x: 352, y: 24, width: 320, height: 50)
+        visibility.update(in: tabController, animated: false)
+        if #available(iOS 18.0, *) {
+            XCTAssertTrue(tabController.isTabBarHidden)
+        } else {
+            XCTAssertTrue(tabController.tabBar.isHidden)
+        }
+
+        // Unfolds to leading vertical rail (iPhone Duo) -> automatically un-hides while still in pane.
+        tabController.view.frame = CGRect(x: 0, y: 0, width: 852, height: 393)
+        tabController.tabBar.frame = CGRect(x: 0, y: 36, width: 72, height: 320)
+        visibility.update(in: tabController, animated: false)
+        if #available(iOS 18.0, *) {
+            XCTAssertFalse(tabController.isTabBarHidden)
+        } else {
+            XCTAssertFalse(tabController.tabBar.isHidden)
+        }
+
+        // Folds back to bottom bar -> hides again.
+        tabController.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        tabController.tabBar.frame = CGRect(x: 0, y: 769, width: 393, height: 83)
+        visibility.update(in: tabController, animated: false)
+        if #available(iOS 18.0, *) {
+            XCTAssertTrue(tabController.isTabBarHidden)
+        } else {
+            XCTAssertTrue(tabController.tabBar.isHidden)
+        }
+
+        // Popping out of pane -> restores tab bar.
+        visibility.setHidden(false, in: tabController, animated: false)
+        if #available(iOS 18.0, *) {
+            XCTAssertFalse(tabController.isTabBarHidden)
+        } else {
+            XCTAssertFalse(tabController.tabBar.isHidden)
+        }
+    }
+
+    @MainActor
+    func testSwiftUITabViewBridgeFindsTabBarControllerAndRespectsPlacement() async throws {
+        struct ProbeView: View {
+            @Binding var hide: Bool
+            var body: some View {
+                TabView {
+                    NavigationStack {
+                        Color.black
+                    }
+                    .hidesBottomTabBar(hide)
+                    .tabItem { Label("Workspaces", systemImage: "square.grid.2x2") }
+
+                    Color.gray
+                        .tabItem { Label("Inbox", systemImage: "tray") }
+                }
+            }
+        }
+
+        func findTabBarController(from root: UIViewController?) -> UITabBarController? {
+            guard let root else { return nil }
+            if let tab = root as? UITabBarController { return tab }
+            for child in root.children {
+                if let found = findTabBarController(from: child) { return found }
+            }
+            return nil
+        }
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene?.windows.first ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let originalRoot = window.rootViewController
+        defer { window.rootViewController = originalRoot }
+
+        var hideFlag = false
+        let binding = Binding(get: { hideFlag }, set: { hideFlag = $0 })
+        let hosting = UIHostingController(rootView: ProbeView(hide: binding))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        let tabController = try XCTUnwrap(findTabBarController(from: hosting), "SwiftUI TabView should host a UITabBarController")
+        let isHorizontal = BottomTabBarVisibility.isHorizontalTabBar(in: tabController)
+
+        // Request hiding horizontal tab bar (entering concrete pane).
+        hideFlag = true
+        hosting.rootView = ProbeView(hide: binding)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        if #available(iOS 18.0, *) {
+            XCTAssertEqual(tabController.isTabBarHidden, isHorizontal)
+        } else {
+            XCTAssertEqual(tabController.tabBar.isHidden, isHorizontal)
+        }
+
+        // Request restoring tab bar (popping back out of pane).
+        hideFlag = false
+        hosting.rootView = ProbeView(hide: binding)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        if #available(iOS 18.0, *) {
+            XCTAssertFalse(tabController.isTabBarHidden)
+        } else {
+            XCTAssertFalse(tabController.tabBar.isHidden)
+        }
+    }
+
+    func testTimelineAutoScrollPreservesReadingPositionWhenScrolledToMiddle() {
+        var state = TimelineAutoScrollState()
+
+        // Initially pinned to bottom so initial load / streaming follows output.
+        XCTAssertTrue(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertFalse(state.shouldShowJumpToBottomButton)
+
+        // At bottom of a 2000pt timeline in an 800pt viewport with 120pt bottom composer inset:
+        // maxOffsetY = 2000 + 120 - 800 = 1320.
+        state.handleScrollMetrics(
+            offsetY: 1320,
+            contentHeight: 2000,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 120
+        )
+        XCTAssertTrue(state.isPinnedToBottom)
+        XCTAssertTrue(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertFalse(state.shouldShowJumpToBottomButton)
+
+        // New timeline items arrive while user is at the bottom (no user scroll): content grows to 2300pt.
+        // Must remain pinned so auto-scroll continues to follow streaming output.
+        state.handleScrollMetrics(
+            offsetY: 1320,
+            contentHeight: 2300,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 120
+        )
+        XCTAssertTrue(state.isPinnedToBottom)
+        XCTAssertTrue(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertFalse(state.shouldShowJumpToBottomButton)
+
+        // User begins dragging upward -> immediately pause auto-scroll so we never fight the finger.
+        state.updateScrollPhase(isDragging: true, isDecelerating: false)
+        XCTAssertFalse(state.shouldAutoScrollOnContentUpdate)
+
+        // User scrolls to the middle of the timeline (offsetY = 700, well above bottom 1620).
+        state.handleScrollMetrics(
+            offsetY: 700,
+            contentHeight: 2300,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 120
+        )
+        state.updateScrollPhase(isDragging: false, isDecelerating: false)
+        XCTAssertFalse(state.isPinnedToBottom)
+        XCTAssertFalse(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertTrue(state.shouldShowJumpToBottomButton)
+
+        // Another new timeline item arrives (content grows to 2600pt) while user is reading the middle.
+        // Must NOT auto-scroll to the bottom.
+        state.handleScrollMetrics(
+            offsetY: 700,
+            contentHeight: 2600,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 120
+        )
+        XCTAssertFalse(state.isPinnedToBottom)
+        XCTAssertFalse(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertTrue(state.shouldShowJumpToBottomButton)
+
+        // User scrolls back near the bottom (maxOffsetY = 1920, offsetY = 1905 -> 15pt <= 24pt reattach threshold).
+        state.updateScrollPhase(isDragging: true, isDecelerating: false)
+        state.handleScrollMetrics(
+            offsetY: 1905,
+            contentHeight: 2600,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 120
+        )
+        state.updateScrollPhase(isDragging: false, isDecelerating: false)
+        XCTAssertTrue(state.isPinnedToBottom)
+        XCTAssertTrue(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertFalse(state.shouldShowJumpToBottomButton)
+
+        // Detach again, then explicitly jump to bottom (e.g. tapping jump button or sending a prompt).
+        state.updateScrollPhase(isDragging: true, isDecelerating: false)
+        state.handleScrollMetrics(
+            offsetY: 600,
+            contentHeight: 2600,
+            containerHeight: 800,
+            topInset: 0,
+            bottomInset: 120
+        )
+        state.updateScrollPhase(isDragging: false, isDecelerating: false)
+        XCTAssertFalse(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertTrue(state.shouldShowJumpToBottomButton)
+
+        state.pinToBottom()
+        XCTAssertTrue(state.isPinnedToBottom)
+        XCTAssertTrue(state.shouldAutoScrollOnContentUpdate)
+        XCTAssertFalse(state.shouldShowJumpToBottomButton)
+    }
+
+    @MainActor
+    func testUserMessageBubbleWidthAdaptsToContainerWidth() throws {
+        final class WidthRecorder {
+            var width: CGFloat = 0
+        }
+
+        func measureBubbleWidth(text: String, containerWidth: CGFloat) -> CGFloat {
+            let recorder = WidthRecorder()
+            let view = ProportionalMaxWidthLayout(ratio: 0.78, alignment: .trailing) {
+                Text(text)
+                    .font(.body)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.onAppear { recorder.width = geo.size.width }
+                        }
+                    )
+            }
+            .frame(width: containerWidth)
+
+            let hosting = UIHostingController(rootView: view)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: containerWidth, height: 400))
+            window.rootViewController = hosting
+            window.makeKeyAndVisible()
+            hosting.view.frame = CGRect(x: 0, y: 0, width: containerWidth, height: 400)
+            hosting.view.setNeedsLayout()
+            hosting.view.layoutIfNeeded()
+            return recorder.width
+        }
+
+        let longText = String(repeating: "Adaptive user message width on wide screens ", count: 8)
+        let narrowLongWidth = measureBubbleWidth(text: longText, containerWidth: 360)
+        let wideLongWidth = measureBubbleWidth(text: longText, containerWidth: 900)
+        let wideShortWidth = measureBubbleWidth(text: "OK", containerWidth: 900)
+
+        XCTAssertGreaterThan(narrowLongWidth, 200)
+        XCTAssertLessThanOrEqual(narrowLongWidth, floor(360 * 0.78) + 1)
+        // On a 900pt wide screen, long user messages must expand well beyond the old 320pt cap.
+        XCTAssertGreaterThan(wideLongWidth, 550)
+        XCTAssertLessThanOrEqual(wideLongWidth, floor(900 * 0.78) + 1)
+        // Short messages stay compact instead of stretching to 78% width.
+        XCTAssertLessThan(wideShortWidth, 120)
+    }
+
+    // MARK: - Virtual Host, Multi-Endpoint & Staggered Racing Tests
+
+    @MainActor
+    func testLegacyV1HostMigrationPreservesIDAndBuildsTypedEndpoints() throws {
+        let legacyID = UUID()
+        let suiteName = "Santty.ios.test.migration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let legacy = [
+            LegacySavedMobileHostV1(
+                id: legacyID,
+                name: "Studio Mac",
+                daemonID: "ephemeral-1",
+                deviceID: "dev-1",
+                host: "100.88.10.2",
+                alternateHosts: ["192.168.1.44", "100.88.10.2"],
+                port: 47821,
+                useTLS: false,
+                lastConnectedAt: Date(timeIntervalSince1970: 1_700_000_000)
+            ),
+        ]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: SanttyMobileAppStore.savedHostsV1Key)
+
+        let (decoded, migrated) = SanttyMobileAppStore.decodeSavedHosts(from: defaults)
+        XCTAssertTrue(migrated)
+        XCTAssertEqual(decoded.count, 1)
+
+        let host = try XCTUnwrap(decoded.first)
+        XCTAssertEqual(host.id, legacyID) // Preserves Keychain token key.
+        XCTAssertNil(host.hostID) // Binds on next authenticated connect.
+        XCTAssertTrue(host.bonjourEnabled)
+        XCTAssertTrue(host.autoSyncEndpoints)
+        XCTAssertEqual(host.routingPolicy, .auto)
+        XCTAssertEqual(host.endpoints.count, 2) // Deduplicated.
+        XCTAssertEqual(host.endpoints[0].kind, .tailscale)
+        XCTAssertEqual(host.endpoints[0].source, .manual)
+        XCTAssertEqual(host.endpoints[1].kind, .lan)
+        XCTAssertEqual(host.endpoints[1].source, .discovered)
+    }
+
+    func testMergeDiscoveredHintsPreservesManualRoutesAndDisabledFlags() {
+        let manualCustom = HostEndpoint.webSocket(
+            host: "mac.example.com",
+            port: 443,
+            useTLS: true,
+            path: "/santty/ws",
+            kind: .custom,
+            label: "Reverse Proxy",
+            source: .manual
+        )
+        let manualLAN = HostEndpoint.webSocket(
+            host: "192.168.1.10",
+            port: 47821,
+            kind: .lan,
+            label: "Home Ethernet",
+            source: .manual
+        )
+        var disabledTailscale = HostEndpoint.webSocket(
+            host: "100.64.0.9",
+            port: 47821,
+            kind: .tailscale,
+            label: "Tailscale",
+            source: .discovered
+        )
+        disabledTailscale.isEnabled = false
+        let staleLAN = HostEndpoint.webSocket(
+            host: "192.168.1.99",
+            port: 47821,
+            kind: .lan,
+            label: "LAN",
+            source: .discovered
+        )
+
+        var host = SavedMobileHost(
+            name: "MacBook Pro",
+            hostID: "host-abc",
+            daemonID: "d1",
+            deviceID: "dev1",
+            endpoints: [manualCustom, manualLAN, disabledTailscale, staleLAN]
+        )
+
+        host.mergeDiscoveredHints([
+            MobileEndpointHint(kind: .lan, host: "192.168.1.10", port: 47821),       // Matches manualLAN -> do not duplicate
+            MobileEndpointHint(kind: .lan, host: "192.168.1.22", port: 47821),       // New DHCP LAN IP -> added
+            MobileEndpointHint(kind: .tailscale, host: "100.64.0.9", port: 47821),   // Existing discovered -> keep disabled
+        ])
+
+        // Manual routes intact, stale discovered route pruned, new LAN IP added, disabled Tailscale kept disabled.
+        XCTAssertEqual(host.endpoints.count, 4)
+        XCTAssertTrue(host.endpoints.contains { $0.id == manualCustom.id && $0.source == .manual })
+        XCTAssertTrue(host.endpoints.contains { $0.id == manualLAN.id && $0.source == .manual })
+        XCTAssertFalse(host.endpoints.contains { $0.id == staleLAN.id })
+        XCTAssertTrue(host.endpoints.contains { $0.id == disabledTailscale.id && !$0.isEnabled })
+        XCTAssertTrue(host.endpoints.contains { $0.displayAddress == "192.168.1.22:47821" && $0.source == .discovered && $0.isEnabled })
+    }
+
+    func testRoutePlanPrefersBonjourAndLANOnWiFiAndSkipsLANOnCellular() {
+        let lan = HostEndpoint.webSocket(host: "192.168.1.10", port: 47821, kind: .lan, source: .discovered)
+        let tailscale = HostEndpoint.webSocket(host: "100.64.0.9", port: 47821, kind: .tailscale, source: .discovered)
+        let tunnel = HostEndpoint(
+            label: "CF Tunnel",
+            kind: .tunnel,
+            transport: .tunnel(url: "wss://mac.example.com/ws", provider: "Cloudflare"),
+            source: .manual
+        )
+        let host = SavedMobileHost(
+            name: "MacBook",
+            hostID: "host-1",
+            daemonID: "d1",
+            deviceID: "dev1",
+            bonjourEnabled: true,
+            endpoints: [tailscale, lan, tunnel]
+        )
+
+        // On Wi-Fi with Bonjour resolved to a new DHCP IP: Tier 0 = Bonjour + LAN, Tier 1 = Tailscale (delayed), Tier 2 = Tunnel.
+        let wifiPlan = HostEndpointRouter.buildPlan(
+            for: host,
+            resolvedBonjour: (host: "192.168.1.55", port: 47821),
+            isCellularOnly: false
+        )
+        XCTAssertEqual(wifiPlan.tier0.count, 2)
+        XCTAssertTrue(wifiPlan.tier0[0].isBonjour)
+        XCTAssertEqual(wifiPlan.tier0[0].transport.displayAddress, "192.168.1.55:47821")
+        XCTAssertEqual(wifiPlan.tier0[1].endpointID, lan.id)
+        XCTAssertEqual(wifiPlan.tier1.map(\.endpointID), [tailscale.id])
+        XCTAssertEqual(wifiPlan.tier2.map(\.endpointID), [tunnel.id])
+        XCTAssertGreaterThan(wifiPlan.tier1Delay, .zero)
+
+        // On Wi-Fi when Bonjour resolves to the SAME IP as saved LAN: deduplicated into 1 attempt.
+        let dedupPlan = HostEndpointRouter.buildPlan(
+            for: host,
+            resolvedBonjour: (host: "192.168.1.10", port: 47821),
+            isCellularOnly: false
+        )
+        XCTAssertEqual(dedupPlan.tier0.count, 1)
+        XCTAssertTrue(dedupPlan.tier0[0].isBonjour)
+
+        // On pure cellular: Tier 0 is skipped so Tailscale starts immediately at 0ms.
+        let cellularPlan = HostEndpointRouter.buildPlan(
+            for: host,
+            resolvedBonjour: (host: "192.168.1.55", port: 47821),
+            isCellularOnly: true
+        )
+        XCTAssertTrue(cellularPlan.tier0.isEmpty)
+        XCTAssertEqual(cellularPlan.tier1.map(\.endpointID), [tailscale.id])
+        XCTAssertEqual(cellularPlan.tier1Delay, .zero)
+
+        // Pinned policy dials only the pinned route.
+        var pinnedHost = host
+        pinnedHost.routingPolicy = .pinned(endpointID: tailscale.id)
+        let pinnedPlan = HostEndpointRouter.buildPlan(
+            for: pinnedHost,
+            resolvedBonjour: (host: "192.168.1.55", port: 47821),
+            isCellularOnly: false
+        )
+        XCTAssertEqual(pinnedPlan.tier0.map(\.endpointID), [tailscale.id])
+        XCTAssertTrue(pinnedPlan.tier1.isEmpty)
+        XCTAssertTrue(pinnedPlan.tier2.isEmpty)
+    }
+
+    func testStaggeredRacePicksLANWithoutWaitingForDeadTailscaleAndFallsBackWhenLANFails() async throws {
+        struct MockDialer: MobileEndpointDialer {
+            typealias Client = String
+            let behavior: @Sendable (ConnectionCandidate, String?) async throws -> DialSuccess<String>
+
+            func dial(
+                candidate: ConnectionCandidate,
+                token: String,
+                hostName: String,
+                expectedHostID: String?
+            ) async throws -> DialSuccess<String> {
+                try await behavior(candidate, expectedHostID)
+            }
+
+            func close(client: String) async {}
+        }
+
+        let lan = HostEndpoint.webSocket(host: "192.168.1.10", port: 47821, kind: .lan, source: .discovered)
+        let tailscale = HostEndpoint.webSocket(host: "100.64.0.9", port: 47821, kind: .tailscale, source: .discovered)
+        let host = SavedMobileHost(
+            name: "Mac",
+            hostID: "host-expected",
+            daemonID: "d1",
+            deviceID: "dev1",
+            bonjourEnabled: false,
+            endpoints: [tailscale, lan]
+        )
+        let plan = HostEndpointRouter.buildPlan(
+            for: host,
+            resolvedBonjour: nil,
+            isCellularOnly: false,
+            tier1Delay: .milliseconds(80)
+        )
+
+        // Case 1: LAN responds fast while Tailscale is dead/unreachable -> LAN wins immediately.
+        let lanWinsDialer = MockDialer { candidate, _ in
+            if candidate.kind == .lan {
+                return DialSuccess(
+                    client: "lan-client",
+                    daemonInfo: AgentDaemonInfo(
+                        daemonID: "d2",
+                        hostID: "host-expected",
+                        protocolVersion: 1,
+                        binaryVersion: "1.0",
+                        pid: 1,
+                        socketPath: nil,
+                        isInProcess: false,
+                        activeSessionCount: 0,
+                        runningTurnCount: 0,
+                        isDraining: false
+                    ),
+                    candidate: candidate,
+                    latencyMs: 12
+                )
+            }
+            throw AgentTransportError("Tailscale unreachable", kind: .timeout)
+        }
+        let win1 = try await HostEndpointRouter.race(
+            plan: plan,
+            token: "tok",
+            hostName: "Mac",
+            expectedHostID: "host-expected",
+            dialer: lanWinsDialer
+        )
+        XCTAssertEqual(win1.client, "lan-client")
+        XCTAssertEqual(win1.candidate.endpointID, lan.id)
+
+        // Case 2: LAN hangs/fails while away from home -> Tailscale fires after stagger delay and wins.
+        let tailscaleFallbackDialer = MockDialer { candidate, _ in
+            if candidate.kind == .lan {
+                try await Task.sleep(for: .seconds(5))
+                throw AgentTransportError("LAN timeout", kind: .timeout)
+            }
+            return DialSuccess(
+                client: "ts-client",
+                daemonInfo: AgentDaemonInfo(
+                    daemonID: "d2",
+                    hostID: "host-expected",
+                    protocolVersion: 1,
+                    binaryVersion: "1.0",
+                    pid: 1,
+                    socketPath: nil,
+                    isInProcess: false,
+                    activeSessionCount: 0,
+                    runningTurnCount: 0,
+                    isDraining: false
+                ),
+                candidate: candidate,
+                latencyMs: 35
+            )
+        }
+        let win2 = try await HostEndpointRouter.race(
+            plan: plan,
+            token: "tok",
+            hostName: "Mac",
+            expectedHostID: "host-expected",
+            dialer: tailscaleFallbackDialer
+        )
+        XCTAssertEqual(win2.client, "ts-client")
+        XCTAssertEqual(win2.candidate.endpointID, tailscale.id)
+
+        // Case 3: Unauthorized error surfaces as .unauthorized when all routes fail.
+        let unauthDialer = MockDialer { candidate, _ in
+            if candidate.kind == .lan {
+                throw AgentTransportError("HTTP 401", kind: .unauthorized, code: 401)
+            }
+            throw AgentTransportError("Timeout", kind: .timeout)
+        }
+        do {
+            _ = try await HostEndpointRouter.race(
+                plan: plan,
+                token: "tok",
+                hostName: "Mac",
+                expectedHostID: "host-expected",
+                dialer: unauthDialer
+            )
+            XCTFail("Expected unauthorized error")
+        } catch let err as AgentTransportError {
+            XCTAssertEqual(err.kind, .unauthorized)
+        }
+    }
 }

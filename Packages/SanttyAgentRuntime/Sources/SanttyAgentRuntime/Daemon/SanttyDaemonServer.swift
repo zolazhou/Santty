@@ -49,6 +49,8 @@ public actor SanttyDaemonServer {
         let fd = try UnixSocketSupport.createListeningSocket(at: socketPath)
         self.listeningFD = fd
         self.isRunning = true
+        let persistentHostID = await mobileAuthStore.persistentHostID()
+        await manager.setHostID(persistentHostID)
         await manager.startMaintenanceLoops()
         await workspaceReader.start()
 
@@ -64,6 +66,9 @@ public actor SanttyDaemonServer {
         self.mobileWebSocketServer = wsServer
 
         let mobileConfig = await mobileAuthStore.currentConfig()
+        if mobileConfig.enabled || !mobileConfig.devices.isEmpty {
+            _ = try? await mobileAuthStore.ensureHostIDPersisted()
+        }
         if mobileConfig.enabled {
             do {
                 try await wsServer.start(bindHost: mobileConfig.bindHost, port: mobileConfig.port)
@@ -118,8 +123,23 @@ public actor SanttyDaemonServer {
             port: cfg.port,
             hostName: MobileAuthStore.currentHostDisplayName(),
             daemonID: info.daemonID,
+            hostID: cfg.hostID,
             addresses: MobileAuthStore.localHostAddresses(),
+            endpoints: MobileAuthStore.localEndpointHints(port: cfg.port),
             devices: cfg.devices.map(\.summary)
+        )
+    }
+
+    public func mobileEndpoints() async -> MobileHostEndpointsResult {
+        if let mobileWebSocketServer {
+            return await mobileWebSocketServer.endpointsSnapshot()
+        }
+        let cfg = await mobileAuthStore.currentConfig()
+        return MobileHostEndpointsResult(
+            hostID: cfg.hostID,
+            hostName: MobileAuthStore.currentHostDisplayName(),
+            port: cfg.port,
+            endpoints: MobileAuthStore.localEndpointHints(port: cfg.port)
         )
     }
 
@@ -149,9 +169,11 @@ public actor SanttyDaemonServer {
         let payload = MobilePairingQRPayload(
             hostName: current.hostName,
             daemonID: current.daemonID,
+            hostID: current.hostID,
             hosts: current.addresses,
             port: current.port,
-            pairingCode: code
+            pairingCode: code,
+            endpoints: current.endpoints
         )
         return MobilePairCreateResult(payload: payload, expiresAtMs: expiresAtMs)
     }
@@ -752,6 +774,14 @@ private actor ClientSession {
         case SanttyDaemonMethod.workspaceSubscribe:
             let snapshot = await startWorkspaceSubscription()
             return try reply(snapshot)
+
+        // MARK: - Authenticated Mobile Endpoint Discovery
+
+        case SanttyDaemonMethod.mobileEndpoints:
+            guard let server else {
+                throw AgentTransportError("santtyd server is unavailable", kind: .closed)
+            }
+            return try reply(await server.mobileEndpoints())
 
         // MARK: - Local-only Mobile Gateway Management
 

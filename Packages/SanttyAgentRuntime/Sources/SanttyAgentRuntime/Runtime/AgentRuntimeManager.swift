@@ -7,6 +7,7 @@ public actor AgentRuntimeManager {
     public static let binaryVersion = SanttyDaemonVersion.binaryVersion
 
     public let daemonID: String
+    private var persistentHostID: String?
     public let threadStore: AgentThreadStore
     public let modelCatalogStore: AgentModelCatalogStore
     public let gitWorkflowManager: GitWorkflowManager
@@ -65,6 +66,10 @@ public actor AgentRuntimeManager {
 
     // MARK: - Daemon Info & Draining
 
+    public func setHostID(_ hostID: String?) {
+        persistentHostID = hostID
+    }
+
     public func daemonInfo() async -> AgentDaemonInfo {
         var runningTurns = 0
         for session in sessions.values {
@@ -74,6 +79,7 @@ public actor AgentRuntimeManager {
         }
         return AgentDaemonInfo(
             daemonID: daemonID,
+            hostID: persistentHostID,
             protocolVersion: Self.protocolVersion,
             binaryVersion: Self.binaryVersion,
             pid: ProcessInfo.processInfo.processIdentifier,

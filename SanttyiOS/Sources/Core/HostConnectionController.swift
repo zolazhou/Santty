@@ -29,6 +29,8 @@ final class HostConnectionController: Identifiable {
     let id: UUID
     var host: SavedMobileHost
     private(set) var state: ConnectionState = .disconnected
+    private(set) var activeRoute: ActiveRouteInfo?
+    private(set) var needsRepair = false
     private(set) var daemonInfo: AgentDaemonInfo?
     private(set) var workspaceSnapshot = MobileWorkspaceSnapshot(available: false)
     private(set) var herdrStatus: HerdrBridgeStatusResult?
@@ -41,16 +43,28 @@ final class HostConnectionController: Identifiable {
     private(set) var modelProbeErrors: [NativeAgentProviderID: String] = [:]
     private(set) var connectionGeneration: Int = 0
 
+    var onHostUpdated: ((SavedMobileHost) -> Void)?
+
+    private weak var bonjourBrowser: BonjourHostBrowser?
+    private weak var networkMonitor: MobileNetworkPathMonitor?
+
     private(set) var client: SanttyDaemonClient?
     private var connectTask: Task<Void, Never>?
     private var sessionsTask: Task<Void, Never>?
     private var herdrTask: Task<Void, Never>?
     private var workspaceTask: Task<Void, Never>?
     private var modelCatalogTask: Task<Void, Never>?
+    private var endpointSyncTask: Task<Void, Never>?
 
-    init(host: SavedMobileHost) {
+    init(
+        host: SavedMobileHost,
+        bonjourBrowser: BonjourHostBrowser? = nil,
+        networkMonitor: MobileNetworkPathMonitor? = nil
+    ) {
         self.id = host.id
         self.host = host
+        self.bonjourBrowser = bonjourBrowser
+        self.networkMonitor = networkMonitor
     }
 
     func connect() {
@@ -63,6 +77,8 @@ final class HostConnectionController: Identifiable {
     func disconnect() {
         connectTask?.cancel()
         connectTask = nil
+        endpointSyncTask?.cancel()
+        endpointSyncTask = nil
         sessionsTask?.cancel()
         sessionsTask = nil
         herdrTask?.cancel()
@@ -75,6 +91,7 @@ final class HostConnectionController: Identifiable {
         modelProbeErrors.removeAll()
         let existing = client
         client = nil
+        activeRoute = nil
         if let existing {
             Task { await existing.disconnect() }
         }
@@ -88,51 +105,146 @@ final class HostConnectionController: Identifiable {
 
     private func performConnect() async {
         guard let token = KeychainTokenStore.loadToken(forHostID: host.id), !token.isEmpty else {
+            needsRepair = true
             state = .error("Missing saved token; pair this host again.")
             return
         }
+        needsRepair = false
         state = .connecting
+        activeRoute = nil
 
-        // Try primary host first, then alternate addresses (e.g., LAN IP vs Tailscale IP).
-        var candidates = [host.host] + host.alternateHosts.filter { $0 != host.host }
-        candidates = candidates.filter { !$0.isEmpty }
+        let isCellularOnly = networkMonitor?.isCellularOnly ?? false
+        var resolvedBonjour: (host: String, port: UInt16)?
+        if !isCellularOnly,
+           host.bonjourEnabled,
+           host.routingPolicy.isAuto,
+           let matchedBonjour = bonjourBrowser?.discoveredHost(forHostID: host.hostID) {
+            resolvedBonjour = await BonjourHostBrowser.resolve(matchedBonjour.endpoint, timeoutSeconds: 2.0)
+        }
+        if Task.isCancelled { return }
 
-        var lastError: Error = AgentTransportError("No host address configured", kind: .closed)
-        for address in candidates {
-            if Task.isCancelled { return }
-            guard let url = SanttyMobilePairingClient.webSocketURL(
-                host: address,
-                port: host.port,
-                useTLS: host.useTLS
-            ) else { continue }
+        let plan = HostEndpointRouter.buildPlan(
+            for: host,
+            resolvedBonjour: resolvedBonjour,
+            isCellularOnly: isCellularOnly
+        )
 
-            let candidateClient = SanttyDaemonClient(
-                webSocketURL: url,
-                bearerToken: token,
-                displayName: host.name
+        if plan.isEmpty {
+            let msg = host.bonjourEnabled
+                ? "Waiting for \(host.name) on local network (or add a route)."
+                : "No enabled routes configured for \(host.name)."
+            state = .error(msg)
+            return
+        }
+
+        do {
+            let winner = try await HostEndpointRouter.race(
+                plan: plan,
+                token: token,
+                hostName: host.name,
+                expectedHostID: host.hostID,
+                dialer: LiveMobileEndpointDialer()
             )
-            do {
-                let info = try await candidateClient.daemonInfo()
-                if Task.isCancelled {
-                    await candidateClient.disconnect()
-                    return
-                }
-                if address != host.host {
-                    host.host = address
-                }
-                host.lastConnectedAt = Date()
-                self.client = candidateClient
-                self.daemonInfo = info
-                self.connectionGeneration &+= 1
-                self.state = .connected
-                startSubscriptions(client: candidateClient)
+            if Task.isCancelled {
+                await winner.client.disconnect()
                 return
-            } catch {
-                await candidateClient.disconnect()
-                lastError = error
+            }
+
+            let now = Date()
+            host.daemonID = winner.daemonInfo.daemonID
+            if let remoteHostID = winner.daemonInfo.hostID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !remoteHostID.isEmpty {
+                host.hostID = remoteHostID
+            }
+            host.lastConnectedAt = now
+            if let winnerEndpointID = winner.candidate.endpointID {
+                host.lastConnectedEndpointID = winnerEndpointID
+                if let idx = host.endpoints.firstIndex(where: { $0.id == winnerEndpointID }) {
+                    host.endpoints[idx].lastSucceededAt = now
+                }
+            }
+            onHostUpdated?(host)
+
+            self.client = winner.client
+            self.daemonInfo = winner.daemonInfo
+            self.activeRoute = ActiveRouteInfo(
+                endpointID: winner.candidate.endpointID,
+                isBonjour: winner.candidate.isBonjour,
+                kind: winner.candidate.kind,
+                label: winner.candidate.label,
+                address: winner.candidate.transport.displayAddress,
+                latencyMs: winner.latencyMs
+            )
+            self.needsRepair = false
+            self.connectionGeneration &+= 1
+            self.state = .connected
+            startSubscriptions(client: winner.client)
+            startEndpointSyncIfEnabled(client: winner.client)
+        } catch is CancellationError {
+            return
+        } catch let transportError as AgentTransportError where transportError.kind == .unauthorized {
+            needsRepair = true
+            state = .error("Authorization revoked or expired — tap Re-pair to re-authorize.")
+        } catch {
+            state = .error(error.localizedDescription)
+        }
+    }
+
+    private func startEndpointSyncIfEnabled(client: SanttyDaemonClient) {
+        endpointSyncTask?.cancel()
+        guard host.autoSyncEndpoints else { return }
+        endpointSyncTask = Task { [weak self] in
+            guard let self else { return }
+            guard let snapshot = try? await client.mobileEndpoints() else { return }
+            guard !Task.isCancelled, self.client === client else { return }
+            var updated = self.host
+            if !snapshot.hostID.isEmpty {
+                updated.hostID = snapshot.hostID
+            }
+            updated.mergeDiscoveredHints(snapshot.endpoints)
+            if updated != self.host {
+                self.host = updated
+                self.onHostUpdated?(updated)
             }
         }
-        state = .error(lastError.localizedDescription)
+    }
+
+    /// Tests a single candidate endpoint (used by Host Detail / Add Route sheet) without disrupting
+    /// the live session. Validates both reachability and persistent `hostID` match.
+    func testEndpoint(_ endpoint: HostEndpoint) async -> Result<ActiveRouteInfo, Error> {
+        guard let token = KeychainTokenStore.loadToken(forHostID: host.id), !token.isEmpty else {
+            return .failure(AgentTransportError("Missing saved token; pair this host first.", kind: .unauthorized))
+        }
+        let candidate = ConnectionCandidate(
+            endpointID: endpoint.id,
+            isBonjour: false,
+            kind: endpoint.kind,
+            label: endpoint.label,
+            transport: endpoint.transport,
+            tier: 0
+        )
+        let dialer = LiveMobileEndpointDialer(helloTimeout: .seconds(6), requestTimeout: 6)
+        do {
+            let success = try await dialer.dial(
+                candidate: candidate,
+                token: token,
+                hostName: host.name,
+                expectedHostID: host.hostID
+            )
+            await dialer.close(client: success.client)
+            return .success(
+                ActiveRouteInfo(
+                    endpointID: endpoint.id,
+                    isBonjour: false,
+                    kind: endpoint.kind,
+                    label: endpoint.label,
+                    address: endpoint.displayAddress,
+                    latencyMs: success.latencyMs
+                )
+            )
+        } catch {
+            return .failure(error)
+        }
     }
 
     private func startSubscriptions(client: SanttyDaemonClient) {
@@ -297,12 +409,14 @@ final class HostConnectionController: Identifiable {
     #if DEBUG
     func applyPreviewStateForTesting(
         state: ConnectionState,
+        activeRoute: ActiveRouteInfo? = nil,
         workspaceSnapshot: MobileWorkspaceSnapshot = MobileWorkspaceSnapshot(available: false),
         terminals: [HerdrBridgeTerminal] = [],
         runtimeSessions: [AgentRuntimeSessionSummary] = [],
         modelCatalog: AgentModelCatalogSnapshot = AgentModelCatalogSnapshot()
     ) {
         self.state = state
+        self.activeRoute = activeRoute
         self.workspaceSnapshot = workspaceSnapshot
         self.terminals = terminals
         self.runtimeSessions = runtimeSessions

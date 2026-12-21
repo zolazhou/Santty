@@ -4,6 +4,7 @@ import SwiftUI
 struct HostsAndSettingsView: View {
     @Environment(SanttyMobileAppStore.self) private var store
     @State private var showAddHost = false
+    @State private var selectedDetailHostID: UUID?
 
     var body: some View {
         @Bindable var terminalSettings = store.terminalSettings
@@ -76,6 +77,9 @@ struct HostsAndSettingsView: View {
                 }
             }
             .navigationTitle("Hosts & Settings")
+            .navigationDestination(item: $selectedDetailHostID) { hostID in
+                HostDetailView(hostID: hostID)
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -98,6 +102,7 @@ struct HostsAndSettingsView: View {
             Circle()
                 .fill(statusColor(for: controller?.state))
                 .frame(width: 10, height: 10)
+
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(host.name).font(.headline)
@@ -109,9 +114,27 @@ struct HostsAndSettingsView: View {
                             .background(Color.accentColor.opacity(0.2), in: Capsule())
                     }
                 }
-                Text(host.displayAddress)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+
+                if let activeRoute = controller?.activeRoute, controller?.state.isConnected == true {
+                    HStack(spacing: 5) {
+                        Text(activeRoute.badgeLabel)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.green)
+                        Text(activeRoute.address)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("\(host.displayAddress) · \(host.enabledRouteCount) \(host.enabledRouteCount == 1 ? "route" : "routes")")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
                 if let state = controller?.state, !state.isConnected {
                     Text(state.label)
                         .font(.caption)
@@ -123,7 +146,14 @@ struct HostsAndSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                store.selectedHostID = host.id
+                store.selectedTab = .workspaces
+            }
+
             Spacer()
+
             Button {
                 if controller?.state.isConnected == true {
                     controller?.reconnect()
@@ -134,11 +164,37 @@ struct HostsAndSettingsView: View {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Reconnect \(host.name)")
+
+            Button {
+                selectedDetailHostID = host.id
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Manage routes for \(host.name)")
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.selectedHostID = host.id
-            store.selectedTab = .workspaces
+        .contextMenu {
+            Button {
+                selectedDetailHostID = host.id
+            } label: {
+                Label("Manage Routes & Settings", systemImage: "slider.horizontal.3")
+            }
+            Button {
+                if controller?.state.isConnected == true {
+                    controller?.reconnect()
+                } else {
+                    controller?.connect()
+                }
+            } label: {
+                Label(controller?.state.isConnected == true ? "Reconnect" : "Connect", systemImage: "arrow.clockwise")
+            }
+            Button(role: .destructive) {
+                store.removeHost(host.id)
+            } label: {
+                Label("Remove Host", systemImage: "trash")
+            }
         }
     }
 

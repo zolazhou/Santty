@@ -49,16 +49,30 @@ public actor MobileWebSocketServer {
     public func status() async -> MobileServerStatus {
         let cfg = await authStore.currentConfig()
         let daemonID = await daemonIDProvider()
+        let effectivePort = isListening ? currentPort : cfg.port
         return MobileServerStatus(
             enabled: cfg.enabled,
             listening: isListening,
             bindHost: isListening ? currentBindHost : cfg.bindHost,
-            port: isListening ? currentPort : cfg.port,
+            port: effectivePort,
             hostName: MobileAuthStore.currentHostDisplayName(),
             daemonID: daemonID,
+            hostID: cfg.hostID,
             addresses: MobileAuthStore.localHostAddresses(),
+            endpoints: MobileAuthStore.localEndpointHints(port: effectivePort),
             devices: cfg.devices.map(\.summary),
             lastError: lastError
+        )
+    }
+
+    public func endpointsSnapshot() async -> MobileHostEndpointsResult {
+        let cfg = await authStore.currentConfig()
+        let effectivePort = isListening ? currentPort : cfg.port
+        return MobileHostEndpointsResult(
+            hostID: cfg.hostID,
+            hostName: MobileAuthStore.currentHostDisplayName(),
+            port: effectivePort,
+            endpoints: MobileAuthStore.localEndpointHints(port: effectivePort)
         )
     }
 
@@ -81,7 +95,8 @@ public actor MobileWebSocketServer {
             queue.async { [weak self] in
                 self?.acceptLoop(fd: fd)
             }
-            startBonjourIfSupported(port: actualPort)
+            let hostID = await authStore.persistentHostID()
+            startBonjourIfSupported(port: actualPort, hostID: hostID)
             Self.logger.info("Mobile WebSocket gateway listening on \(bindHost):\(actualPort)")
         } catch {
             self.lastError = error.localizedDescription
@@ -102,24 +117,65 @@ public actor MobileWebSocketServer {
         acceptQueue = nil
     }
 
-    private func startBonjourIfSupported(port: UInt16) {
+    /// Encodes RFC 1035 DNS-SD TXT record carrying the persistent `hostID` (`hid`) and protocol version (`v`).
+    public static func buildBonjourTXTRecord(hostID: String, protocolVersion: Int) -> Data {
+        let entries = [
+            "hid=\(hostID)",
+            "v=\(protocolVersion)",
+        ]
+        var data = Data()
+        for entry in entries {
+            let bytes = Array(entry.utf8)
+            guard !bytes.isEmpty, bytes.count <= 255 else { continue }
+            data.append(UInt8(bytes.count))
+            data.append(contentsOf: bytes)
+        }
+        return data
+    }
+
+    public static func parseBonjourTXTRecord(_ data: Data) -> [String: String] {
+        var result: [String: String] = [:]
+        var idx = data.startIndex
+        while idx < data.endIndex {
+            let length = Int(data[idx])
+            idx = data.index(after: idx)
+            guard length > 0, idx + length <= data.endIndex else { break }
+            let slice = data[idx..<(idx + length)]
+            idx += length
+            if let text = String(data: slice, encoding: .utf8),
+               let eq = text.firstIndex(of: "=") {
+                let key = String(text[..<eq])
+                let val = String(text[text.index(after: eq)...])
+                result[key] = val
+            }
+        }
+        return result
+    }
+
+    private func startBonjourIfSupported(port: UInt16, hostID: String) {
         #if canImport(dnssd)
         var ref: DNSServiceRef?
         let hostName = MobileAuthStore.currentHostDisplayName()
-        let err = DNSServiceRegister(
-            &ref,
-            0,
-            0,
-            hostName,
-            "_santty._tcp",
-            nil,
-            nil,
-            port.bigEndian,
-            0,
-            nil,
-            nil,
-            nil
+        let txtData = Self.buildBonjourTXTRecord(
+            hostID: hostID,
+            protocolVersion: SanttyDaemonVersion.protocolVersion
         )
+        let err = txtData.withUnsafeBytes { rawBuf in
+            DNSServiceRegister(
+                &ref,
+                0,
+                0,
+                hostName,
+                "_santty._tcp",
+                nil,
+                nil,
+                port.bigEndian,
+                UInt16(rawBuf.count),
+                rawBuf.baseAddress,
+                nil,
+                nil
+            )
+        }
         if err == kDNSServiceErr_NoError {
             bonjourRef = ref
         }
@@ -220,12 +276,16 @@ public actor MobileWebSocketServer {
                 return
             }
             let daemonID = await daemonIDProvider()
+            let hostID = await authStore.persistentHostID()
+            let effectivePort = isListening ? currentPort : await authStore.currentConfig().port
             let response = MobilePairResponse(
                 token: result.token,
                 deviceID: result.device.id,
                 daemonID: daemonID,
+                hostID: hostID,
                 hostName: MobileAuthStore.currentHostDisplayName(),
-                protocolVersion: SanttyDaemonVersion.protocolVersion
+                protocolVersion: SanttyDaemonVersion.protocolVersion,
+                endpoints: MobileAuthStore.localEndpointHints(port: effectivePort)
             )
             let payload = try JSONEncoder().encode(response)
             Self.writeHTTPResponse(fd: fd, status: "200 OK", contentType: "application/json", body: payload)

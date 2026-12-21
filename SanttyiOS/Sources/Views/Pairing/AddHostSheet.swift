@@ -6,14 +6,24 @@ struct AddHostSheet: View {
     @Environment(SanttyMobileAppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    /// When non-nil, re-authorizes this existing virtual device in-place without losing saved routes.
+    let repairingHost: SavedMobileHost?
+
     @State private var hostAddress = ""
     @State private var portText = "47821"
+    @State private var useTLS = false
+    @State private var wsPath = "/ws"
+    @State private var showAdvanced = false
     @State private var pairingCode = ""
     @State private var deviceName = UIDevice.current.name
     @State private var showQRScanner = false
     @State private var isPairing = false
     @State private var statusText: String?
     @State private var errorMessage: String?
+
+    init(repairingHost: SavedMobileHost? = nil) {
+        self.repairingHost = repairingHost
+    }
 
     private var canPair: Bool {
         !isPairing
@@ -24,6 +34,14 @@ struct AddHostSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let repairingHost {
+                    Section {
+                        Text("Re-pair \"\(repairingHost.name)\" to refresh its access token. All saved LAN, Tailscale, and custom routes will be kept.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section {
                     Button {
                         showQRScanner = true
@@ -49,15 +67,25 @@ struct AddHostSheet: View {
                 if !store.bonjourBrowser.discovered.isEmpty {
                     Section("On Your Network") {
                         ForEach(store.bonjourBrowser.discovered) { item in
+                            let alreadyPaired = item.hostID.map { hid in
+                                store.hosts.contains(where: { $0.hostID == hid })
+                            } ?? false
                             Button {
                                 resolveBonjour(item)
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: MobileSystemPresentation.hostSymbol(for: item.name))
                                         .foregroundStyle(.secondary)
-                                    Text(item.name)
-                                        .foregroundStyle(.primary)
-                                        .font(.body.weight(.medium))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name)
+                                            .foregroundStyle(.primary)
+                                            .font(.body.weight(.medium))
+                                        if alreadyPaired {
+                                            Text("Already paired · tap to re-pair")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
                                     Spacer()
                                     Image(systemName: "chevron.right")
                                         .font(.footnote.weight(.semibold))
@@ -96,6 +124,16 @@ struct AddHostSheet: View {
                         TextField("iPhone", text: $deviceName)
                             .multilineTextAlignment(.trailing)
                     }
+                    DisclosureGroup("Advanced (TLS / Custom Path)", isExpanded: $showAdvanced) {
+                        Toggle("Use TLS (https / wss)", isOn: $useTLS)
+                        LabeledContent("WebSocket Path") {
+                            TextField("/ws", text: $wsPath)
+                                .multilineTextAlignment(.trailing)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.body.monospaced())
+                        }
+                    }
                 }
 
                 if let statusText {
@@ -128,7 +166,7 @@ struct AddHostSheet: View {
                                     .tint(.white)
                                     .padding(.trailing, 6)
                             }
-                            Text(isPairing ? "Pairing…" : "Pair & Connect")
+                            Text(isPairing ? "Pairing…" : (repairingHost == nil ? "Pair & Connect" : "Re-pair & Connect"))
                                 .font(.headline)
                             Spacer()
                         }
@@ -141,7 +179,7 @@ struct AddHostSheet: View {
                     .listRowBackground(Color.clear)
                 }
             }
-            .navigationTitle("Add Host")
+            .navigationTitle(repairingHost == nil ? "Add Host" : "Re-pair Host")
             .navigationBarTitleDisplayMode(.inline)
             .presentationDragIndicator(.visible)
             .toolbar {
@@ -154,12 +192,28 @@ struct AddHostSheet: View {
                     .accessibilityLabel("Close")
                 }
             }
-            .onAppear { store.bonjourBrowser.start() }
-            .onDisappear { store.bonjourBrowser.stop() }
+            .onAppear {
+                store.bonjourBrowser.start()
+                prefillFromRepairTargetIfNeeded()
+            }
             .sheet(isPresented: $showQRScanner) {
                 QRScannerSheet { raw in
                     handleQRPayload(raw)
                 }
+            }
+        }
+    }
+
+    private func prefillFromRepairTargetIfNeeded() {
+        guard hostAddress.isEmpty, let repairingHost else { return }
+        if let primary = repairingHost.primaryEndpoint,
+           case let .webSocket(host, port, tls, path) = primary.transport {
+            hostAddress = host
+            portText = "\(port)"
+            useTLS = tls
+            wsPath = path
+            if tls || path != "/ws" {
+                showAdvanced = true
             }
         }
     }
@@ -172,6 +226,8 @@ struct AddHostSheet: View {
             if let resolved = await BonjourHostBrowser.resolve(item.endpoint) {
                 hostAddress = resolved.host
                 portText = "\(resolved.port)"
+                useTLS = false
+                wsPath = "/ws"
             } else {
                 errorMessage = "Could not resolve \(item.name) on the local network."
             }
@@ -184,11 +240,20 @@ struct AddHostSheet: View {
             errorMessage = "Unrecognized QR code format."
             return
         }
-        hostAddress = qr.hosts.first ?? ""
+        let candidateHosts = qr.endpoints?.map(\.host).filter { !$0.isEmpty } ?? qr.hosts
+        hostAddress = candidateHosts.first ?? ""
         portText = "\(qr.port)"
+        useTLS = false
+        wsPath = "/ws"
         pairingCode = qr.pairingCode
         Task {
-            await pairWithCandidates(hosts: qr.hosts, port: qr.port, code: qr.pairingCode)
+            await pairWithCandidates(
+                hosts: candidateHosts,
+                port: qr.port,
+                useTLS: false,
+                path: "/ws",
+                code: qr.pairingCode
+            )
         }
     }
 
@@ -196,10 +261,23 @@ struct AddHostSheet: View {
         let host = hostAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let port = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 47821
         let code = pairingCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        await pairWithCandidates(hosts: [host], port: port, code: code)
+        let normalizedPath = SanttyMobilePairingClient.normalizedWebSocketPath(wsPath)
+        await pairWithCandidates(
+            hosts: [host],
+            port: port,
+            useTLS: useTLS,
+            path: normalizedPath,
+            code: code
+        )
     }
 
-    private func pairWithCandidates(hosts: [String], port: UInt16, code: String) async {
+    private func pairWithCandidates(
+        hosts: [String],
+        port: UInt16,
+        useTLS: Bool,
+        path: String,
+        code: String
+    ) async {
         let candidates = hosts.filter { !$0.isEmpty }
         guard !candidates.isEmpty else {
             errorMessage = "Enter a host IP or Tailscale address."
@@ -212,7 +290,7 @@ struct AddHostSheet: View {
             statusText = nil
         }
 
-        var lastError: Error = AgentTransportError("Unable to reach host", kind: .closed)
+        var failures: [(address: String, message: String)] = []
         for address in candidates {
             statusText = "Pairing with \(address):\(port)…"
             do {
@@ -220,20 +298,40 @@ struct AddHostSheet: View {
                     host: address,
                     port: port,
                     pairingCode: code,
-                    deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines),
+                    useTLS: useTLS,
+                    path: path
                 )
                 try store.addPairedHost(
                     response: response,
                     primaryAddress: address,
                     alternateAddresses: candidates,
-                    port: port
+                    port: port,
+                    useTLS: useTLS,
+                    path: path,
+                    updatingExistingHostID: repairingHost?.id
                 )
                 dismiss()
                 return
+            } catch let transportError as AgentTransportError where transportError.kind == .remoteError {
+                // Server was reached and rejected the pairing request (e.g. invalid/expired code);
+                // don't mask that response by trying unreachable fallback addresses.
+                errorMessage = transportError.localizedDescription
+                return
             } catch {
-                lastError = error
+                failures.append((address: address, message: error.localizedDescription))
             }
         }
-        errorMessage = lastError.localizedDescription
+        errorMessage = Self.formatPairingFailures(failures)
+    }
+
+    static func formatPairingFailures(_ failures: [(address: String, message: String)]) -> String {
+        guard !failures.isEmpty else { return "Unable to reach host" }
+        if failures.count == 1 {
+            return failures[0].message
+        }
+        return failures
+            .map { "\($0.address): \($0.message)" }
+            .joined(separator: "\n")
     }
 }

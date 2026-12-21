@@ -21,17 +21,26 @@ public final class WebSocketDaemonConnection: SanttyDaemonBinaryStream, @uncheck
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
 
-    public init(url: URL, bearerToken: String, maxMessageSize: Int = 64 * 1024 * 1024) {
+    public init(
+        url: URL,
+        bearerToken: String,
+        maxMessageSize: Int = 64 * 1024 * 1024,
+        requestTimeout: TimeInterval = 15,
+        additionalHeaders: [String: String] = [:]
+    ) {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = false
-        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = 0
         self.session = URLSession(configuration: config)
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = requestTimeout
         if !bearerToken.isEmpty {
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+        for (header, value) in additionalHeaders {
+            request.setValue(value, forHTTPHeaderField: header)
         }
         let wsTask = session.webSocketTask(with: request)
         wsTask.maximumMessageSize = maxMessageSize
@@ -103,9 +112,14 @@ public final class WebSocketDaemonConnection: SanttyDaemonBinaryStream, @uncheck
     }
 
     private func recordError(_ error: Error) {
+        let httpStatus = (task.response as? HTTPURLResponse)?.statusCode
         lock.withLock {
             if lastErrorMessage.isEmpty {
-                lastErrorMessage = error.localizedDescription
+                if httpStatus == 401 {
+                    lastErrorMessage = "HTTP 401 Unauthorized"
+                } else {
+                    lastErrorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -157,16 +171,36 @@ public final class WebSocketDaemonConnection: SanttyDaemonBinaryStream, @uncheck
 
 /// Performs one-time pairing over HTTP `POST /pair` on the same host/port as `santtyd`'s WebSocket gateway.
 public enum SanttyMobilePairingClient {
+    public static func normalizedWebSocketPath(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "/ws" }
+        return trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+    }
+
+    public static func pairingPath(forWebSocketPath rawPath: String) -> String {
+        let wsPath = normalizedWebSocketPath(rawPath)
+        if wsPath == "/ws" {
+            return "/pair"
+        }
+        if wsPath.hasSuffix("/ws") {
+            let prefix = wsPath.dropLast(3)
+            return "\(prefix)/pair"
+        }
+        return "/pair"
+    }
+
     public static func pair(
         host: String,
         port: UInt16,
         pairingCode: String,
         deviceName: String,
-        useTLS: Bool = false
+        useTLS: Bool = false,
+        path: String = "/ws"
     ) async throws -> MobilePairResponse {
         let scheme = useTLS ? "https" : "http"
         let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        guard let url = URL(string: "\(scheme)://\(formattedHost):\(port)/pair") else {
+        let pairPath = pairingPath(forWebSocketPath: path)
+        guard let url = URL(string: "\(scheme)://\(formattedHost):\(port)\(pairPath)") else {
             throw AgentTransportError("Invalid host address: \(host)", kind: .protocolError)
         }
         var request = URLRequest(url: url)
@@ -192,10 +226,16 @@ public enum SanttyMobilePairingClient {
         return try JSONDecoder().decode(MobilePairResponse.self, from: data)
     }
 
-    public static func webSocketURL(host: String, port: UInt16, useTLS: Bool = false) -> URL? {
+    public static func webSocketURL(
+        host: String,
+        port: UInt16,
+        useTLS: Bool = false,
+        path: String = "/ws"
+    ) -> URL? {
         let scheme = useTLS ? "wss" : "ws"
         let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return URL(string: "\(scheme)://\(formattedHost):\(port)/ws")
+        let normalizedPath = normalizedWebSocketPath(path)
+        return URL(string: "\(scheme)://\(formattedHost):\(port)\(normalizedPath)")
     }
 }
 #endif

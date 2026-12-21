@@ -2,6 +2,7 @@ import Foundation
 
 public struct AgentDaemonInfo: Codable, Sendable, Equatable {
     public let daemonID: String
+    public let hostID: String?
     public let protocolVersion: Int
     public let binaryVersion: String
     public let pid: Int32
@@ -13,6 +14,7 @@ public struct AgentDaemonInfo: Codable, Sendable, Equatable {
 
     public init(
         daemonID: String,
+        hostID: String? = nil,
         protocolVersion: Int,
         binaryVersion: String,
         pid: Int32,
@@ -23,6 +25,7 @@ public struct AgentDaemonInfo: Codable, Sendable, Equatable {
         isDraining: Bool
     ) {
         self.daemonID = daemonID
+        self.hostID = hostID
         self.protocolVersion = protocolVersion
         self.binaryVersion = binaryVersion
         self.pid = pid

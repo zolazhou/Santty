@@ -53,6 +53,25 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertNil(afterRevoke)
     }
 
+    func testPrioritizeReachableHostAddressesFiltersProxyTUNAndOrdersLANBeforeTailscale() {
+        let filtered = MobileAuthStore.prioritizeReachableHostAddresses([
+            "198.18.0.1",
+            "198.19.255.10",
+            "169.254.12.34",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.251",
+            "100.98.75.80",
+            "203.0.113.5",
+            "192.168.31.173",
+            "192.168.31.173",
+            "10.0.0.5",
+        ])
+
+        XCTAssertEqual(filtered, ["192.168.31.173", "10.0.0.5", "100.98.75.80", "203.0.113.5"])
+        XCTAssertFalse(MobileAuthStore.localHostAddresses().contains { $0.hasPrefix("198.18.") || $0.hasPrefix("198.19.") })
+    }
+
     func testWebSocketGatewayPairingAuthWorkspaceProjectionAndRevoke() async throws {
         let dir = try makeTempDir("ws")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -524,5 +543,117 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertEqual(diskSnap.models(for: .codex).map(\.id), ["gpt-5.4", "gpt-5.4-mini"])
         XCTAssertEqual(diskSnap.models(for: .claudeCode).map(\.id), ["claude-sonnet-4-6"])
         XCTAssertEqual(diskSnap.favorites, [AgentModelFavorite(providerID: .codex, modelID: "gpt-5.4")])
+    }
+
+    func testPersistentHostIDSurvivesRestartAndLegacyUpgrade() async throws {
+        let dir = try makeTempDir("hostid")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configURL = dir.appendingPathComponent("mobile-server.json")
+
+        // 1. Legacy mobile-server.json without `hostID` upgrades cleanly and persists a stable hostID.
+        let legacyJSON = """
+        {
+          "bindHost": "0.0.0.0",
+          "devices": [],
+          "enabled": true,
+          "port": 47821
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: configURL, options: .atomic)
+
+        let store1 = MobileAuthStore(configURL: configURL)
+        let generatedHostID = await store1.persistentHostID()
+        XCTAssertFalse(generatedHostID.isEmpty)
+
+        // 2. Reloading after daemon restart keeps the exact same hostID.
+        let store2 = MobileAuthStore(configURL: configURL)
+        let reloadedHostID = await store2.persistentHostID()
+        XCTAssertEqual(reloadedHostID, generatedHostID)
+    }
+
+    func testBonjourTXTRecordRoundTripAndEndpointClassification() {
+        let hostID = "8F4E62B0-1234-4567-89AB-CDEF01234567"
+        let encoded = MobileWebSocketServer.buildBonjourTXTRecord(hostID: hostID, protocolVersion: 7)
+        let parsed = MobileWebSocketServer.parseBonjourTXTRecord(encoded)
+        XCTAssertEqual(parsed["hid"], hostID)
+        XCTAssertEqual(parsed["v"], "7")
+
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "192.168.1.25"), .lan)
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "10.0.0.8"), .lan)
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "172.16.4.2"), .lan)
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "macbook.local"), .lan)
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "100.64.12.9"), .tailscale)
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "macbook.tail1234.ts.net"), .tailscale)
+        XCTAssertEqual(MobileAuthStore.classifyEndpointKind(for: "santty.example.com"), .custom)
+    }
+
+    func testAuthenticatedMobileEndpointsRPCAndPersistentHostIDAcrossRestarts() async throws {
+        let dir = try makeTempDir("endpoints")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let socketPath = dir.appendingPathComponent("santtyd.sock").path
+        let mobileConfigURL = dir.appendingPathComponent("mobile-server.json")
+        let threadsDir = dir.appendingPathComponent("threads")
+        let port = UInt16.random(in: 49200...59900)
+
+        // Start server instance #1 and pair a mobile device.
+        let manager1 = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: threadsDir), isInProcess: false, socketPath: socketPath)
+        let server1 = SanttyDaemonServer(
+            socketPath: socketPath,
+            manager: manager1,
+            mobileConfigURL: mobileConfigURL,
+            workspaceFileURL: dir.appendingPathComponent("workspace.json")
+        )
+        try await server1.start()
+
+        let local1 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        let status1 = try await local1.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: port))
+        let hostID1 = try XCTUnwrap(status1.hostID)
+        XCTAssertFalse(hostID1.isEmpty)
+
+        let pairCreated = try await local1.mobileCreatePairing()
+        XCTAssertEqual(pairCreated.payload.hostID, hostID1)
+
+        let paired = try await SanttyMobilePairingClient.pair(
+            host: "127.0.0.1",
+            port: port,
+            pairingCode: pairCreated.payload.pairingCode,
+            deviceName: "Roaming iPhone"
+        )
+        XCTAssertEqual(paired.hostID, hostID1)
+        XCTAssertNotNil(paired.endpoints)
+
+        let wsURL = try XCTUnwrap(SanttyMobilePairingClient.webSocketURL(host: "127.0.0.1", port: port))
+        let mobile1 = SanttyDaemonClient(webSocketURL: wsURL, bearerToken: paired.token, displayName: "Roaming iPhone")
+        let info1 = try await mobile1.daemonInfo()
+        XCTAssertEqual(info1.hostID, hostID1)
+
+        // Authenticated mobile client CAN call mobile.endpoints (unlike local-only mobile.status).
+        let epResult = try await mobile1.mobileEndpoints()
+        XCTAssertEqual(epResult.hostID, hostID1)
+        XCTAssertEqual(epResult.port, port)
+
+        await mobile1.disconnect()
+        await local1.disconnect()
+        await server1.stop()
+
+        // Start server instance #2 (new ephemeral daemonID, same mobile-server.json).
+        let manager2 = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: threadsDir), isInProcess: false, socketPath: socketPath)
+        let server2 = SanttyDaemonServer(
+            socketPath: socketPath,
+            manager: manager2,
+            mobileConfigURL: mobileConfigURL,
+            workspaceFileURL: dir.appendingPathComponent("workspace.json")
+        )
+        try await server2.start()
+        defer { Task { await server2.stop() } }
+
+        // Existing token still authenticates without re-pairing and sees the exact same hostID.
+        let mobile2 = SanttyDaemonClient(webSocketURL: wsURL, bearerToken: paired.token, displayName: "Roaming iPhone")
+        defer { Task { await mobile2.disconnect() } }
+        let info2 = try await mobile2.daemonInfo()
+        XCTAssertNotEqual(info2.daemonID, info1.daemonID)
+        XCTAssertEqual(info2.hostID, hostID1)
     }
 }

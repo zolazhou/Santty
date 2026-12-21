@@ -61,6 +61,9 @@ extension SanttyDaemonCLI {
                     }
                 } else {
                     print("Mobile gateway: \(status.enabled ? (status.listening ? "listening" : "enabled (not listening)") : "disabled")")
+                    if let hostID = status.hostID, !hostID.isEmpty {
+                        print("Host ID: \(hostID)")
+                    }
                     print("Bind: \(status.bindHost):\(status.port)")
                     if !status.addresses.isEmpty {
                         print("Addresses: \(status.addresses.joined(separator: ", "))")

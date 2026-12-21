@@ -57,6 +57,22 @@ struct MobileSettingsPane: View {
                         }
                     }
 
+                    if let hostID = status.hostID, !hostID.isEmpty {
+                        LabeledContent("Host ID") {
+                            HStack(spacing: 6) {
+                                Text(String(hostID.prefix(12)) + "…")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                Button("Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(hostID, forType: .string)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+
                     if status.listening, !status.addresses.isEmpty {
                         LabeledContent("Reachable Addresses") {
                             VStack(alignment: .trailing, spacing: 4) {

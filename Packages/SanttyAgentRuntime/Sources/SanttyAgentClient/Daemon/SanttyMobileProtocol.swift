@@ -592,30 +592,88 @@ public struct MobileWorkspaceSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-// MARK: - Mobile Pairing DTOs
+// MARK: - Mobile Pairing & Endpoint Discovery DTOs
+
+public enum MobileEndpointKind: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case lan
+    case tailscale
+    case custom
+    case tunnel
+    case relay
+}
+
+public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
+    public let kind: MobileEndpointKind
+    public let host: String
+    public let port: UInt16
+    public let useTLS: Bool
+    public let path: String
+    public let label: String?
+
+    public init(
+        kind: MobileEndpointKind,
+        host: String,
+        port: UInt16,
+        useTLS: Bool = false,
+        path: String = "/ws",
+        label: String? = nil
+    ) {
+        self.kind = kind
+        self.host = host
+        self.port = port
+        self.useTLS = useTLS
+        self.path = path
+        self.label = label
+    }
+}
+
+public struct MobileHostEndpointsResult: Codable, Sendable, Equatable {
+    public let hostID: String
+    public let hostName: String
+    public let port: UInt16
+    public let endpoints: [MobileEndpointHint]
+
+    public init(
+        hostID: String,
+        hostName: String,
+        port: UInt16,
+        endpoints: [MobileEndpointHint]
+    ) {
+        self.hostID = hostID
+        self.hostName = hostName
+        self.port = port
+        self.endpoints = endpoints
+    }
+}
 
 public struct MobilePairingQRPayload: Codable, Sendable, Equatable {
     public let version: Int
     public let hostName: String
     public let daemonID: String
+    public let hostID: String?
     public let hosts: [String]
     public let port: UInt16
     public let pairingCode: String
+    public let endpoints: [MobileEndpointHint]?
 
     public init(
         version: Int = 1,
         hostName: String,
         daemonID: String,
+        hostID: String? = nil,
         hosts: [String],
         port: UInt16,
-        pairingCode: String
+        pairingCode: String,
+        endpoints: [MobileEndpointHint]? = nil
     ) {
         self.version = version
         self.hostName = hostName
         self.daemonID = daemonID
+        self.hostID = hostID
         self.hosts = hosts
         self.port = port
         self.pairingCode = pairingCode
+        self.endpoints = endpoints
     }
 }
 
@@ -633,21 +691,27 @@ public struct MobilePairResponse: Codable, Sendable, Equatable {
     public let token: String
     public let deviceID: String
     public let daemonID: String
+    public let hostID: String?
     public let hostName: String
     public let protocolVersion: Int
+    public let endpoints: [MobileEndpointHint]?
 
     public init(
         token: String,
         deviceID: String,
         daemonID: String,
+        hostID: String? = nil,
         hostName: String,
-        protocolVersion: Int
+        protocolVersion: Int,
+        endpoints: [MobileEndpointHint]? = nil
     ) {
         self.token = token
         self.deviceID = deviceID
         self.daemonID = daemonID
+        self.hostID = hostID
         self.hostName = hostName
         self.protocolVersion = protocolVersion
+        self.endpoints = endpoints
     }
 }
 
@@ -672,7 +736,9 @@ public struct MobileServerStatus: Codable, Sendable, Equatable {
     public let port: UInt16
     public let hostName: String
     public let daemonID: String
+    public let hostID: String?
     public let addresses: [String]
+    public let endpoints: [MobileEndpointHint]?
     public let devices: [MobileDeviceSummary]
     public let lastError: String?
 
@@ -683,7 +749,9 @@ public struct MobileServerStatus: Codable, Sendable, Equatable {
         port: UInt16,
         hostName: String,
         daemonID: String,
+        hostID: String? = nil,
         addresses: [String],
+        endpoints: [MobileEndpointHint]? = nil,
         devices: [MobileDeviceSummary],
         lastError: String? = nil
     ) {
@@ -693,7 +761,9 @@ public struct MobileServerStatus: Codable, Sendable, Equatable {
         self.port = port
         self.hostName = hostName
         self.daemonID = daemonID
+        self.hostID = hostID
         self.addresses = addresses
+        self.endpoints = endpoints
         self.devices = devices
         self.lastError = lastError
     }

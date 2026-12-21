@@ -61,7 +61,10 @@ public actor SanttyDaemonClient: AgentSessionService {
     public init(
         webSocketURL: URL,
         bearerToken: String,
-        displayName: String? = nil
+        displayName: String? = nil,
+        helloTimeout: Duration = .seconds(12),
+        requestTimeout: TimeInterval = 15,
+        additionalHeaders: [String: String] = [:]
     ) {
         let label = displayName ?? webSocketURL.host ?? webSocketURL.absoluteString
         self.init(
@@ -69,11 +72,16 @@ public actor SanttyDaemonClient: AgentSessionService {
                 socketPath: webSocketURL.absoluteString,
                 isRemoteTransport: true,
                 autoDrainOnVersionMismatch: false,
-                helloTimeout: .seconds(12),
+                helloTimeout: helloTimeout,
                 remoteLabel: label,
                 sshTarget: nil
             ) {
-                WebSocketDaemonConnection(url: webSocketURL, bearerToken: bearerToken)
+                WebSocketDaemonConnection(
+                    url: webSocketURL,
+                    bearerToken: bearerToken,
+                    requestTimeout: requestTimeout,
+                    additionalHeaders: additionalHeaders
+                )
             }
         )
     }
@@ -207,6 +215,14 @@ public actor SanttyDaemonClient: AgentSessionService {
                 throw AgentTransportError(
                     "santtyd is not installed on \(hostName). Install Santty.app on macOS or deploy Linux santtyd with: Scripts/deploy-santtyd-linux.sh \(targetHint)",
                     kind: .notInstalled
+                )
+            }
+            if stderrText.contains("HTTP 401") {
+                let hostName = remoteLabel ?? "host"
+                throw AgentTransportError(
+                    "Authorization rejected by \(hostName) (HTTP 401). Pair this device again.",
+                    kind: .unauthorized,
+                    code: 401
                 )
             }
             if let remoteLabel, !stderrText.isEmpty {
@@ -1339,7 +1355,11 @@ public actor SanttyDaemonClient: AgentSessionService {
         workspaceSubscribers[subID]?.yield(snapshot)
     }
 
-    // MARK: - Local Mobile Gateway Management RPCs
+    // MARK: - Mobile Endpoint Discovery & Gateway Management RPCs
+
+    public func mobileEndpoints() async throws -> MobileHostEndpointsResult {
+        try await call(method: SanttyDaemonMethod.mobileEndpoints, params: nil, timeout: .seconds(8))
+    }
 
     public func mobileStatus() async throws -> MobileServerStatus {
         try await call(method: SanttyDaemonMethod.mobileStatus, params: nil, timeout: .seconds(10))

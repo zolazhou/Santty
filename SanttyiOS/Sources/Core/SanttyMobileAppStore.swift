@@ -29,7 +29,8 @@ struct MobileInboxItem: Identifiable, Equatable {
 @MainActor
 @Observable
 final class SanttyMobileAppStore {
-    private static let savedHostsKey = "ios.savedMobileHosts.v1"
+    static let savedHostsV1Key = "ios.savedMobileHosts.v1"
+    static let savedHostsV2Key = "ios.savedMobileHosts.v2"
     private static let selectedHostKey = "ios.selectedMobileHostID"
 
     private(set) var hosts: [SavedMobileHost] = []
@@ -46,6 +47,9 @@ final class SanttyMobileAppStore {
 
     let terminalSettings = MobileTerminalSettingsStore()
     let bonjourBrowser = BonjourHostBrowser()
+    let networkMonitor = MobileNetworkPathMonitor()
+
+    private let skipPersistence: Bool
 
     enum AppTab: Hashable {
         case workspaces
@@ -54,11 +58,61 @@ final class SanttyMobileAppStore {
     }
 
     init() {
+        self.skipPersistence = false
         loadSavedHosts()
+        configureDiscoveryCallbacks()
+        networkMonitor.start()
+        bonjourBrowser.start()
         for host in hosts {
-            let controller = HostConnectionController(host: host)
+            let controller = makeController(for: host)
             controllers[host.id] = controller
             controller.connect()
+        }
+    }
+
+    private func configureDiscoveryCallbacks() {
+        bonjourBrowser.onHostsChanged = { [weak self] discovered in
+            guard let self else { return }
+            let discoveredIDs = Set(discovered.compactMap(\.hostID))
+            guard !discoveredIDs.isEmpty else { return }
+            for host in self.hosts {
+                guard host.bonjourEnabled,
+                      let hid = host.hostID,
+                      discoveredIDs.contains(hid),
+                      let controller = self.controllers[host.id],
+                      !controller.state.isConnected,
+                      !controller.needsRepair else { continue }
+                controller.connect()
+            }
+        }
+
+        networkMonitor.onPathChanged = { [weak self] in
+            guard let self, self.networkMonitor.isSatisfied else { return }
+            for controller in self.controllers.values {
+                if !controller.state.isConnected && !controller.needsRepair {
+                    controller.connect()
+                }
+            }
+        }
+    }
+
+    private func makeController(for host: SavedMobileHost) -> HostConnectionController {
+        let controller = HostConnectionController(
+            host: host,
+            bonjourBrowser: bonjourBrowser,
+            networkMonitor: networkMonitor
+        )
+        controller.onHostUpdated = { [weak self] updated in
+            self?.syncHostFromController(updated)
+        }
+        return controller
+    }
+
+    private func syncHostFromController(_ updated: SavedMobileHost) {
+        guard let idx = hosts.firstIndex(where: { $0.id == updated.id }) else { return }
+        if hosts[idx] != updated {
+            hosts[idx] = updated
+            persistHosts()
         }
     }
 
@@ -67,6 +121,10 @@ final class SanttyMobileAppStore {
             return controller
         }
         return hosts.first.flatMap { controllers[$0.id] }
+    }
+
+    func host(for id: UUID) -> SavedMobileHost? {
+        hosts.first { $0.id == id }
     }
 
     /// Resolves a direct Linux `HostConnectionController` by its `herdr-core` coreID or host name
@@ -92,37 +150,173 @@ final class SanttyMobileAppStore {
         primaryAddress: String,
         alternateAddresses: [String],
         port: UInt16,
-        useTLS: Bool = false
+        useTLS: Bool = false,
+        path: String = "/ws",
+        updatingExistingHostID: UUID? = nil
     ) throws {
-        // Update existing entry for same daemonID if re-pairing.
-        let hostID: UUID
-        if let existing = hosts.first(where: { $0.daemonID == response.daemonID }) {
-            hostID = existing.id
-            controllers[hostID]?.disconnect()
-            hosts.removeAll { $0.id == hostID }
-        } else {
-            hostID = UUID()
+        // Match existing virtual device by explicit re-pair target, persistent hostID, or legacy daemonID.
+        let existing: SavedMobileHost? = {
+            if let updatingExistingHostID,
+               let match = hosts.first(where: { $0.id == updatingExistingHostID }) {
+                return match
+            }
+            if let responseHostID = response.hostID, !responseHostID.isEmpty,
+               let match = hosts.first(where: { $0.hostID == responseHostID }) {
+                return match
+            }
+            return hosts.first(where: { $0.daemonID == response.daemonID })
+        }()
+
+        let hostID = existing?.id ?? UUID()
+        if let existing {
+            controllers[existing.id]?.disconnect()
         }
 
         try KeychainTokenStore.save(token: response.token, forHostID: hostID)
-        let saved = SavedMobileHost(
-            id: hostID,
-            name: response.hostName,
-            daemonID: response.daemonID,
-            deviceID: response.deviceID,
+
+        let primaryEndpoint = HostEndpoint.webSocket(
             host: primaryAddress,
-            alternateHosts: alternateAddresses.filter { $0 != primaryAddress },
             port: port,
             useTLS: useTLS,
-            lastConnectedAt: Date()
+            path: path,
+            source: .manual,
+            lastSucceededAt: Date()
         )
-        hosts.append(saved)
+
+        var saved: SavedMobileHost
+        if var existing {
+            existing.hostID = response.hostID ?? existing.hostID
+            existing.daemonID = response.daemonID
+            existing.deviceID = response.deviceID
+            existing.lastConnectedAt = Date()
+            existing.upsertManualEndpoint(primaryEndpoint)
+            if let hints = response.endpoints, !hints.isEmpty {
+                existing.mergeDiscoveredHints(hints)
+            } else if !alternateAddresses.isEmpty {
+                let fallbackHints = alternateAddresses.map { addr in
+                    MobileEndpointHint(
+                        kind: HostEndpoint.classifyKind(forHost: addr),
+                        host: addr,
+                        port: port,
+                        useTLS: useTLS,
+                        path: path
+                    )
+                }
+                existing.mergeDiscoveredHints(fallbackHints)
+            }
+            saved = existing
+        } else {
+            saved = SavedMobileHost(
+                id: hostID,
+                name: response.hostName,
+                hostID: response.hostID,
+                daemonID: response.daemonID,
+                deviceID: response.deviceID,
+                bonjourEnabled: true,
+                autoSyncEndpoints: true,
+                routingPolicy: .auto,
+                endpoints: [primaryEndpoint],
+                lastConnectedEndpointID: primaryEndpoint.id,
+                lastConnectedAt: Date()
+            )
+            if let hints = response.endpoints, !hints.isEmpty {
+                saved.mergeDiscoveredHints(hints)
+            } else if !alternateAddresses.isEmpty {
+                let fallbackHints = alternateAddresses.map { addr in
+                    MobileEndpointHint(
+                        kind: HostEndpoint.classifyKind(forHost: addr),
+                        host: addr,
+                        port: port,
+                        useTLS: useTLS,
+                        path: path
+                    )
+                }
+                saved.mergeDiscoveredHints(fallbackHints)
+            }
+        }
+
+        if let idx = hosts.firstIndex(where: { $0.id == hostID }) {
+            hosts[idx] = saved
+        } else {
+            hosts.append(saved)
+        }
         persistHosts()
         selectedHostID = hostID
 
-        let controller = HostConnectionController(host: saved)
+        let controller = makeController(for: saved)
         controllers[hostID] = controller
         controller.connect()
+    }
+
+    func updateHost(_ updated: SavedMobileHost, reconnect: Bool = false) {
+        guard let idx = hosts.firstIndex(where: { $0.id == updated.id }) else { return }
+        hosts[idx] = updated
+        persistHosts()
+        if let controller = controllers[updated.id] {
+            controller.host = updated
+            if reconnect {
+                controller.reconnect()
+            }
+        }
+    }
+
+    func renameHost(_ hostID: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var target = host(for: hostID) else { return }
+        target.name = trimmed
+        updateHost(target, reconnect: false)
+    }
+
+    func upsertEndpoint(_ endpoint: HostEndpoint, inHostID hostID: UUID, reconnectIfDisconnected: Bool = true) {
+        guard var target = host(for: hostID) else { return }
+        target.upsertManualEndpoint(endpoint)
+        let shouldReconnect = reconnectIfDisconnected && (controllers[hostID]?.state.isConnected != true)
+        updateHost(target, reconnect: shouldReconnect)
+    }
+
+    func removeEndpoint(_ endpointID: UUID, fromHostID hostID: UUID) {
+        guard var target = host(for: hostID) else { return }
+        target.endpoints.removeAll { $0.id == endpointID }
+        if case let .pinned(pinnedID) = target.routingPolicy, pinnedID == endpointID {
+            target.routingPolicy = .auto
+        }
+        if target.lastConnectedEndpointID == endpointID {
+            target.lastConnectedEndpointID = nil
+        }
+        let wasActive = controllers[hostID]?.activeRoute?.endpointID == endpointID
+        updateHost(target, reconnect: wasActive)
+    }
+
+    func setEndpointEnabled(_ endpointID: UUID, enabled: Bool, inHostID hostID: UUID) {
+        guard var target = host(for: hostID),
+              let idx = target.endpoints.firstIndex(where: { $0.id == endpointID }) else { return }
+        target.endpoints[idx].isEnabled = enabled
+        if !enabled, case let .pinned(pinnedID) = target.routingPolicy, pinnedID == endpointID {
+            target.routingPolicy = .auto
+        }
+        let wasActive = !enabled && controllers[hostID]?.activeRoute?.endpointID == endpointID
+        let shouldConnect = enabled && (controllers[hostID]?.state.isConnected != true)
+        updateHost(target, reconnect: wasActive || shouldConnect)
+    }
+
+    func setRoutingPolicy(_ policy: HostRoutingPolicy, forHostID hostID: UUID) {
+        guard var target = host(for: hostID), target.routingPolicy != policy else { return }
+        target.routingPolicy = policy
+        updateHost(target, reconnect: true)
+    }
+
+    func setBonjourEnabled(_ enabled: Bool, forHostID hostID: UUID) {
+        guard var target = host(for: hostID), target.bonjourEnabled != enabled else { return }
+        target.bonjourEnabled = enabled
+        let wasBonjourActive = !enabled && (controllers[hostID]?.activeRoute?.isBonjour == true)
+        let shouldConnect = enabled && (controllers[hostID]?.state.isConnected != true)
+        updateHost(target, reconnect: wasBonjourActive || shouldConnect)
+    }
+
+    func setAutoSyncEndpoints(_ enabled: Bool, forHostID hostID: UUID) {
+        guard var target = host(for: hostID), target.autoSyncEndpoints != enabled else { return }
+        target.autoSyncEndpoints = enabled
+        updateHost(target, reconnect: false)
     }
 
     func removeHost(_ id: UUID) {
@@ -134,6 +328,15 @@ final class SanttyMobileAppStore {
             selectedHostID = hosts.first?.id
         }
         persistHosts()
+    }
+
+    func handleScenePhaseChanged(isActive: Bool) {
+        if isActive {
+            bonjourBrowser.start()
+            reconnectAllOnForeground()
+        } else {
+            bonjourBrowser.stop()
+        }
     }
 
     func reconnectAllOnForeground() {
@@ -232,10 +435,23 @@ final class SanttyMobileAppStore {
         unifiedInboxItems.filter { $0.priority == .needsAttention }.count
     }
 
+    static func decodeSavedHosts(from defaults: UserDefaults = .standard) -> (hosts: [SavedMobileHost], migratedFromV1: Bool) {
+        if let v2Data = defaults.data(forKey: savedHostsV2Key),
+           let decoded = try? JSONDecoder().decode([SavedMobileHost].self, from: v2Data) {
+            return (decoded, false)
+        }
+        if let v1Data = defaults.data(forKey: savedHostsV1Key),
+           let legacy = try? JSONDecoder().decode([LegacySavedMobileHostV1].self, from: v1Data) {
+            return (legacy.map { $0.migratedToV2() }, true)
+        }
+        return ([], false)
+    }
+
     private func loadSavedHosts() {
-        if let data = UserDefaults.standard.data(forKey: Self.savedHostsKey),
-           let decoded = try? JSONDecoder().decode([SavedMobileHost].self, from: data) {
-            hosts = decoded
+        let (decoded, migrated) = Self.decodeSavedHosts(from: .standard)
+        hosts = decoded
+        if migrated {
+            persistHosts()
         }
         if let rawSelected = UserDefaults.standard.string(forKey: Self.selectedHostKey),
            let uuid = UUID(uuidString: rawSelected),
@@ -247,8 +463,9 @@ final class SanttyMobileAppStore {
     }
 
     private func persistHosts() {
+        guard !skipPersistence else { return }
         if let data = try? JSONEncoder().encode(hosts) {
-            UserDefaults.standard.set(data, forKey: Self.savedHostsKey)
+            UserDefaults.standard.set(data, forKey: Self.savedHostsV2Key)
         }
     }
 
@@ -264,7 +481,7 @@ final class SanttyMobileAppStore {
     }
 
     private init(skipPersistence: Bool) {
-        _ = skipPersistence
+        self.skipPersistence = skipPersistence
     }
     #endif
 }

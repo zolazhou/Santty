@@ -113,6 +113,9 @@ public enum SanttyDaemonMethod {
     public static let mobilePairCreate = "mobile.pair.create"
     public static let mobileDeviceRevoke = "mobile.device.revoke"
 
+    // Authenticated Mobile Endpoint Discovery (readable by paired mobile clients & local peers)
+    public static let mobileEndpoints = "mobile.endpoints"
+
     // Server -> Client push notifications
     public static let notifySessionEvent = "session.event"
     public static let notifySessionsUpdated = "sessions.updated"

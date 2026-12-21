@@ -30,9 +30,7 @@ struct SanttyiOSApp: App {
             .environment(store)
             .preferredColorScheme(.dark)
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
-                    store.reconnectAllOnForeground()
-                }
+                store.handleScenePhaseChanged(isActive: phase == .active)
             }
         }
     }
