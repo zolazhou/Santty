@@ -38,6 +38,8 @@ struct MobileAgentPaneView: View {
     @State private var activeDiffSheet: DiffSheetRequest?
     @State private var activeFilePreview: FilePreviewRequest?
     @State private var lightboxImage: UIImage?
+    @State private var autoScroll = TimelineAutoScrollController()
+    @State private var jumpToBottomNonce = 0
 
     init(
         hostController: HostConnectionController,
@@ -306,51 +308,84 @@ struct MobileAgentPaneView: View {
     private var timelineScrollView: some View {
         let rows = flattenedRows
         return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if let error = controller.errorMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                            Text(error).font(.caption).foregroundStyle(.red)
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if let error = controller.errorMessage {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                                Text(error).font(.caption).foregroundStyle(.red)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
 
-                    if controller.isLoading && controller.state.turns.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Connecting to agent session…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                        if controller.isLoading && controller.state.turns.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Connecting to agent session…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 36)
+                            .frame(maxWidth: .infinity)
+                        } else if rows.isEmpty {
+                            ContentUnavailableView(
+                                "Start a Conversation",
+                                systemImage: "sparkles",
+                                description: Text(controller.workingDirectory)
+                            )
+                            .padding(.top, 32)
+                        } else {
+                            ForEach(rows) { row in
+                                timelineRowView(row)
+                            }
                         }
-                        .padding(.top, 36)
-                        .frame(maxWidth: .infinity)
-                    } else if rows.isEmpty {
-                        ContentUnavailableView(
-                            "Start a Conversation",
-                            systemImage: "sparkles",
-                            description: Text(controller.workingDirectory)
-                        )
-                        .padding(.top, 32)
-                    } else {
-                        ForEach(rows) { row in
-                            timelineRowView(row)
-                        }
+                        Color.clear.frame(height: 6).id("timeline-bottom")
                     }
-                    Color.clear.frame(height: 6).id("timeline-bottom")
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 12)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: controller.state.revision) {
-                withAnimation(.easeOut(duration: 0.15)) {
+                .scrollDismissesKeyboard(.interactively)
+                .modifier(TimelineScrollTrackerModifier(autoScroll: autoScroll))
+                .onChange(of: controller.state.revision) {
+                    guard autoScroll.shouldAutoScrollOnContentUpdate else { return }
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo("timeline-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: controller.threadID) {
+                    autoScroll.pinToBottom()
                     proxy.scrollTo("timeline-bottom", anchor: .bottom)
                 }
+                .onChange(of: jumpToBottomNonce) {
+                    autoScroll.pinToBottom()
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("timeline-bottom", anchor: .bottom)
+                    }
+                }
+
+                if autoScroll.showJumpToBottomButton {
+                    Button {
+                        jumpToBottomNonce &+= 1
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .tint(.primary)
+                    .background(.regularMaterial, in: Circle())
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 12)
+                    .accessibilityLabel("Scroll to bottom")
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
             }
+            .animation(.easeOut(duration: 0.15), value: autoScroll.showJumpToBottomButton)
         }
     }
 
@@ -571,24 +606,25 @@ struct MobileAgentPaneView: View {
             }
 
             if !text.isEmpty {
-                Text(text)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        Color(.secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
-                    .textSelection(.enabled)
-                    .contextMenu {
-                        Button {
-                            UIPasteboard.general.string = text
-                        } label: {
-                            Label("Copy", systemImage: "doc.on.doc")
+                ProportionalMaxWidthLayout(ratio: 0.78, alignment: .trailing) {
+                    Text(text)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            Color(.secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                        .textSelection(.enabled)
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = text
+                            } label: {
+                                Label("Copy", systemImage: "doc.on.doc")
+                            }
                         }
-                    }
-                    .frame(maxWidth: 320, alignment: .trailing)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1048,6 +1084,7 @@ struct MobileAgentPaneView: View {
                             let uploads = pendingUploads.map(\.attachment)
                             composerText = ""
                             pendingUploads = []
+                            jumpToBottomNonce &+= 1
                             Task { await controller.sendPrompt(text: text, uploadedAttachments: uploads) }
                         },
                         onStop: {
@@ -1663,5 +1700,212 @@ private struct FloatingComposerCardSurfaceModifier: ViewModifier {
                 shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
             )
             .shadow(color: .black.opacity(0.38), radius: 16, y: 4)
+    }
+}
+
+/// Constrains its child to at most `ratio` of the proposed container width while
+/// keeping short content at its natural intrinsic width (aligned with macOS's 78% user bubble).
+struct ProportionalMaxWidthLayout: Layout {
+    let ratio: CGFloat
+    let alignment: HorizontalAlignment
+
+    init(ratio: CGFloat = 0.78, alignment: HorizontalAlignment = .trailing) {
+        self.ratio = ratio
+        self.alignment = alignment
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let maxChildWidth = proposal.width.map { max(0, floor($0 * ratio)) }
+        let childSize = subview.sizeThatFits(
+            ProposedViewSize(width: maxChildWidth, height: proposal.height)
+        )
+        let resolvedWidth = proposal.width ?? childSize.width
+        return CGSize(width: resolvedWidth, height: childSize.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let maxChildWidth = max(0, floor(bounds.width * ratio))
+        let childSize = subview.sizeThatFits(
+            ProposedViewSize(width: maxChildWidth, height: bounds.height)
+        )
+        let placedWidth = min(childSize.width, maxChildWidth)
+        let x: CGFloat
+        switch alignment {
+        case .leading:
+            x = bounds.minX
+        case .center:
+            x = bounds.midX - placedWidth / 2
+        default:
+            x = bounds.maxX - placedWidth
+        }
+        subview.place(
+            at: CGPoint(x: x, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: placedWidth, height: childSize.height)
+        )
+    }
+}
+
+/// Pure state machine governing sticky-to-bottom auto-scroll in `MobileAgentPaneView`.
+/// Keeps the timeline pinned while streaming new items, detaches as soon as the user scrolls
+/// away from the bottom, and re-pins when scrolling back to the bottom or explicitly jumping.
+struct TimelineAutoScrollState: Equatable {
+    static let detachThreshold: CGFloat = 36
+    static let reattachThreshold: CGFloat = 24
+
+    private(set) var isPinnedToBottom: Bool = true
+    private(set) var isUserDragging: Bool = false
+    private(set) var isUserDecelerating: Bool = false
+    private(set) var isScrolledAwayFromBottom: Bool = false
+    private var lastOffsetY: CGFloat?
+
+    var shouldAutoScrollOnContentUpdate: Bool {
+        isPinnedToBottom && !isUserDragging
+    }
+
+    var shouldShowJumpToBottomButton: Bool {
+        !isPinnedToBottom && isScrolledAwayFromBottom
+    }
+
+    mutating func updateScrollPhase(isDragging: Bool, isDecelerating: Bool) {
+        isUserDragging = isDragging
+        isUserDecelerating = isDecelerating
+    }
+
+    mutating func handleScrollMetrics(
+        offsetY: CGFloat,
+        contentHeight: CGFloat,
+        containerHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat
+    ) {
+        let maxOffsetY = max(-topInset, contentHeight + bottomInset - containerHeight)
+        let distanceFromBottom = max(0, maxOffsetY - offsetY)
+        let movedUpward = lastOffsetY.map { offsetY < $0 - 2 } ?? false
+        lastOffsetY = offsetY
+
+        isScrolledAwayFromBottom = distanceFromBottom > Self.detachThreshold
+
+        if distanceFromBottom <= Self.reattachThreshold {
+            isPinnedToBottom = true
+        } else if (isUserDragging || isUserDecelerating || movedUpward),
+                  distanceFromBottom > Self.detachThreshold {
+            isPinnedToBottom = false
+        }
+    }
+
+    mutating func detachFromBottom() {
+        isPinnedToBottom = false
+        isScrolledAwayFromBottom = true
+    }
+
+    mutating func pinToBottom() {
+        isPinnedToBottom = true
+        isScrolledAwayFromBottom = false
+    }
+}
+
+/// `@Observable` wrapper that isolates high-frequency scroll metrics from SwiftUI body updates,
+/// publishing only `showJumpToBottomButton` transitions.
+@MainActor
+@Observable
+private final class TimelineAutoScrollController {
+    @ObservationIgnored private var state = TimelineAutoScrollState()
+    private(set) var showJumpToBottomButton: Bool = false
+
+    var shouldAutoScrollOnContentUpdate: Bool {
+        state.shouldAutoScrollOnContentUpdate
+    }
+
+    func updateScrollPhase(isDragging: Bool, isDecelerating: Bool) {
+        state.updateScrollPhase(isDragging: isDragging, isDecelerating: isDecelerating)
+        syncPublished()
+    }
+
+    func handleScrollMetrics(
+        offsetY: CGFloat,
+        contentHeight: CGFloat,
+        containerHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat
+    ) {
+        state.handleScrollMetrics(
+            offsetY: offsetY,
+            contentHeight: contentHeight,
+            containerHeight: containerHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        syncPublished()
+    }
+
+    func detachFromBottom() {
+        state.detachFromBottom()
+        syncPublished()
+    }
+
+    func pinToBottom() {
+        state.pinToBottom()
+        syncPublished()
+    }
+
+    private func syncPublished() {
+        let next = state.shouldShowJumpToBottomButton
+        if showJumpToBottomButton != next {
+            showJumpToBottomButton = next
+        }
+    }
+}
+
+private struct TimelineScrollMetrics: Equatable {
+    let offsetY: CGFloat
+    let contentHeight: CGFloat
+    let containerHeight: CGFloat
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+}
+
+private struct TimelineScrollTrackerModifier: ViewModifier {
+    let autoScroll: TimelineAutoScrollController
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, newPhase in
+                    autoScroll.updateScrollPhase(
+                        isDragging: newPhase == .interacting,
+                        isDecelerating: newPhase == .decelerating
+                    )
+                }
+                .onScrollGeometryChange(for: TimelineScrollMetrics.self) { geo in
+                    TimelineScrollMetrics(
+                        offsetY: geo.contentOffset.y,
+                        contentHeight: geo.contentSize.height,
+                        containerHeight: geo.containerSize.height,
+                        topInset: geo.contentInsets.top,
+                        bottomInset: geo.contentInsets.bottom
+                    )
+                } action: { _, metrics in
+                    autoScroll.handleScrollMetrics(
+                        offsetY: metrics.offsetY,
+                        contentHeight: metrics.contentHeight,
+                        containerHeight: metrics.containerHeight,
+                        topInset: metrics.topInset,
+                        bottomInset: metrics.bottomInset
+                    )
+                }
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        // Dragging downward scrolls content upward toward older messages.
+                        if value.translation.height > 16 {
+                            autoScroll.detachFromBottom()
+                        }
+                    }
+            )
+        }
     }
 }

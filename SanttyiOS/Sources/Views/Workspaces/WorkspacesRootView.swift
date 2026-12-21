@@ -7,6 +7,15 @@ enum WorkspaceRoute: Hashable {
     case workspacePane(hostID: UUID, workspaceID: UUID, tabID: UUID, paneID: UUID)
     case directTerminal(hostID: UUID, binding: MobileWorkspaceHerdrBinding, title: String, subtitle: String)
     case directAgent(hostID: UUID, threadID: UUID, providerID: String?, workingDirectory: String?, title: String?, subtitle: String)
+
+    var hidesBottomTabBar: Bool {
+        switch self {
+        case .workspacePane, .directTerminal, .directAgent:
+            true
+        case .workspaceTabs, .hostAllPanes:
+            false
+        }
+    }
 }
 
 /// Screen 01: Workspaces root grouped by paired Host, with live connection
@@ -18,6 +27,10 @@ struct WorkspacesRootView: View {
     @State private var showAddHost = false
     @State private var newTerminalHostID: UUID?
     @State private var newAgentHostID: UUID?
+
+    private var hidesBottomTabBar: Bool {
+        store.selectedTab == .workspaces && (path.last?.hidesBottomTabBar == true)
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -118,6 +131,7 @@ struct WorkspacesRootView: View {
                 }
             }
         }
+        .hidesBottomTabBar(hidesBottomTabBar)
     }
 
     private var emptyHostsView: some View {

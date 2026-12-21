@@ -17,7 +17,7 @@ var infoPlistEntries: [String: Plist.Value] = [
     "NSPrincipalClass": "NSApplication",
     "LSApplicationCategoryType": "public.app-category.productivity",
     "CFBundleShortVersionString": "1.5.1",
-    "CFBundleVersion": "12",
+    "CFBundleVersion": "14",
     "NSAppTransportSecurity": [
         "NSAllowsArbitraryLoadsInWebContent": true
     ],
@@ -62,12 +62,16 @@ let iosInfoPlistEntries: [String: Plist.Value] = [
         "UIInterfaceOrientationLandscapeLeft",
         "UIInterfaceOrientationLandscapeRight",
     ],
-    "NSLocalNetworkUsageDescription": "Santty discovers and connects to santtyd on your Mac or Linux hosts over the local network or Tailscale.",
+    "NSLocalNetworkUsageDescription":
+        "Santty discovers and connects to santtyd on your Mac or Linux hosts over the local network or Tailscale.",
     "NSBonjourServices": ["_santty._tcp"],
-    "NSCameraUsageDescription": "Scan the pairing QR code from Santty on your Mac to connect quickly.",
+    "NSCameraUsageDescription":
+        "Scan the pairing QR code from Santty on your Mac to connect quickly.",
+    // Only set NSAllowsArbitraryLoads; on iOS 10+ adding NSAllowsLocalNetworking
+    // causes ATS to ignore NSAllowsArbitraryLoads and block Tailscale (100.64.0.0/10)
+    // and MagicDNS connections.
     "NSAppTransportSecurity": [
-        "NSAllowsLocalNetworking": true,
-        "NSAllowsArbitraryLoads": true,
+        "NSAllowsArbitraryLoads": true
     ],
 ]
 
@@ -114,20 +118,20 @@ let project = Project(
             scripts: [
                 .post(
                     script: """
-                    set -eu
-                    mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-                    /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santty" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santty"
-                    """,
+                        set -eu
+                        mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+                        /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santty" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santty"
+                        """,
                     name: "Embed Santty CLI",
                     inputPaths: ["$(BUILT_PRODUCTS_DIR)/santty"],
                     outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santty"]
                 ),
                 .post(
                     script: """
-                    set -eu
-                    mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-                    /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santtyd" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
-                    """,
+                        set -eu
+                        mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+                        /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santtyd" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
+                        """,
                     name: "Embed Santty Daemon",
                     inputPaths: ["$(BUILT_PRODUCTS_DIR)/santtyd"],
                     outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd"]
@@ -156,7 +160,7 @@ let project = Project(
             settings: .settings(
                 base: [
                     "ASSETCATALOG_COMPILER_APPICON_NAME": "$(SANTTY_APP_ICON_NAME)",
-                    "OTHER_LDFLAGS": ["$(inherited)", "-lc++"]
+                    "OTHER_LDFLAGS": ["$(inherited)", "-lc++"],
                 ],
                 configurations: [
                     .debug(
@@ -186,11 +190,12 @@ let project = Project(
             deploymentTargets: .macOS("14.0"),
             infoPlist: nil,
             sources: ["SanttyCLI/**", "Santty/Shared/**"],
-            settings: .settings(base: signingSettings.merging([
-                "PRODUCT_MODULE_NAME": "SanttyCLI",
-                "SKIP_INSTALL": "YES",
-                "ENABLE_HARDENED_RUNTIME": "YES",
-            ]) { _, new in new })
+            settings: .settings(
+                base: signingSettings.merging([
+                    "PRODUCT_MODULE_NAME": "SanttyCLI",
+                    "SKIP_INSTALL": "YES",
+                    "ENABLE_HARDENED_RUNTIME": "YES",
+                ]) { _, new in new })
         ),
         .target(
             name: "SanttyDaemon",
@@ -205,13 +210,14 @@ let project = Project(
                 .package(product: "SanttyAgentRuntime"),
                 .sdk(name: "sqlite3", type: .library),
             ],
-            settings: .settings(base: signingSettings.merging([
-                "PRODUCT_MODULE_NAME": "SanttyDaemon",
-                // The embedded helper must resolve the runtime after the app leaves DerivedData.
-                "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
-                "SKIP_INSTALL": "YES",
-                "ENABLE_HARDENED_RUNTIME": "YES",
-            ]) { _, new in new })
+            settings: .settings(
+                base: signingSettings.merging([
+                    "PRODUCT_MODULE_NAME": "SanttyDaemon",
+                    // The embedded helper must resolve the runtime after the app leaves DerivedData.
+                    "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
+                    "SKIP_INSTALL": "YES",
+                    "ENABLE_HARDENED_RUNTIME": "YES",
+                ]) { _, new in new })
         ),
         .target(
             name: "SanttyTests",
@@ -288,13 +294,13 @@ let project = Project(
                     .debug(
                         name: "Debug",
                         settings: signingSettings.merging([
-                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios.dev",
+                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios.dev"
                         ]) { _, new in new }
                     ),
                     .release(
                         name: "Release",
                         settings: signingSettings.merging([
-                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios",
+                            "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios"
                         ]) { _, new in new }
                     ),
                 ]
