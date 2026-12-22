@@ -1,0 +1,8 @@
+target/
+.env
+.env.*
+build.sh
+upgrade.sh
+deploy*.sh
+k8s.local.yaml
+.DS_Store

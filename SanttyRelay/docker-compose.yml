@@ -1,0 +1,17 @@
+services:
+  santty-relay:
+    build: .
+    container_name: santty-relay
+    restart: unless-stopped
+    ports:
+      # Bind to loopback when placing behind Caddy/Nginx on the same server.
+      # Change to "8080:8080" if exposing directly or behind a cloud load balancer.
+      - "127.0.0.1:8080:8080"
+    environment:
+      SANTTY_RELAY_LISTEN: "0.0.0.0:8080"
+      # Replace with a strong random token: openssl rand -hex 24
+      SANTTY_RELAY_TOKEN: "${SANTTY_RELAY_TOKEN:?Set SANTTY_RELAY_TOKEN in .env}"
+      SANTTY_RELAY_TRUST_PROXY: "true"
+      # Optional: require clients to also send X-Santty-Relay-Token
+      # SANTTY_RELAY_REQUIRE_CLIENT_TOKEN: "true"
+      RUST_LOG: "santty_relay=info"

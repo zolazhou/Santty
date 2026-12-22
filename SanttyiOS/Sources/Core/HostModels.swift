@@ -97,8 +97,8 @@ enum HostEndpointTransport: Codable, Sendable, Equatable, Hashable {
             return true
         case .tunnel:
             return webSocketURL != nil
-        case .relay:
-            return false
+        case let .relay(relayURL, hostID, _):
+            return RelayURLBuilder.clientConnectURL(baseURL: relayURL, relayHostID: hostID) != nil
         }
     }
 }
@@ -171,7 +171,22 @@ struct HostEndpoint: Codable, Sendable, Equatable, Identifiable, Hashable {
     }
 
     static func fromHint(_ hint: MobileEndpointHint) -> HostEndpoint {
-        HostEndpoint(
+        if hint.kind == .relay,
+           let relayURL = hint.relayURL, !relayURL.isEmpty,
+           let relayHostID = hint.relayHostID, !relayHostID.isEmpty {
+            return HostEndpoint(
+                label: hint.label ?? defaultLabel(for: .relay),
+                kind: .relay,
+                transport: .relay(
+                    relayURL: relayURL,
+                    hostID: relayHostID,
+                    relayTokenRef: hint.relayToken
+                ),
+                source: .discovered,
+                isEnabled: true
+            )
+        }
+        return HostEndpoint(
             label: hint.label ?? defaultLabel(for: hint.kind),
             kind: hint.kind,
             transport: .webSocket(
@@ -258,6 +273,8 @@ struct SavedMobileHost: Codable, Sendable, Equatable, Identifiable, Hashable {
     let id: UUID
     var name: String
     var hostID: String?
+    var hostPubKey: String?
+    var relayHostID: String?
     var daemonID: String
     var deviceID: String
     var bonjourEnabled: Bool
@@ -271,6 +288,8 @@ struct SavedMobileHost: Codable, Sendable, Equatable, Identifiable, Hashable {
         id: UUID = UUID(),
         name: String,
         hostID: String? = nil,
+        hostPubKey: String? = nil,
+        relayHostID: String? = nil,
         daemonID: String,
         deviceID: String,
         bonjourEnabled: Bool = true,
@@ -283,6 +302,8 @@ struct SavedMobileHost: Codable, Sendable, Equatable, Identifiable, Hashable {
         self.id = id
         self.name = name
         self.hostID = hostID
+        self.hostPubKey = hostPubKey
+        self.relayHostID = relayHostID
         self.daemonID = daemonID
         self.deviceID = deviceID
         self.bonjourEnabled = bonjourEnabled

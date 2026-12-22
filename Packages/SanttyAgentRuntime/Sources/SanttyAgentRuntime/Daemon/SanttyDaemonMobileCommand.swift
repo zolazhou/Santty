@@ -6,6 +6,10 @@ extension SanttyDaemonCLI {
         var socketPath = SanttyDaemonPaths.defaultSocketPath()
         var bindHost: String?
         var port: UInt16?
+        var relayURL: String?
+        var relayToken: String?
+        var relayClientToken: String?
+        var relayDisable = false
         var jsonOutput = false
         var positional: [String] = []
 
@@ -24,6 +28,18 @@ extension SanttyDaemonCLI {
                     port = parsed
                 }
                 i += 2
+            case "--url" where i + 1 < args.count:
+                relayURL = args[i + 1]
+                i += 2
+            case "--token" where i + 1 < args.count:
+                relayToken = args[i + 1]
+                i += 2
+            case "--client-token" where i + 1 < args.count:
+                relayClientToken = args[i + 1]
+                i += 2
+            case "--disable":
+                relayDisable = true
+                i += 1
             case "--json":
                 jsonOutput = true
                 i += 1
@@ -69,8 +85,44 @@ extension SanttyDaemonCLI {
                         print("Addresses: \(status.addresses.joined(separator: ", "))")
                     }
                     print("Paired devices: \(status.devices.count)")
+                    if let relay = status.relay {
+                        let rtt = relay.latencyMs.map { " (\($0) ms)" } ?? ""
+                        print("Relay: \(relay.state)\(rtt)")
+                        if let url = relay.relayURL, !url.isEmpty {
+                            print("Relay URL: \(url)")
+                        }
+                        if let rid = relay.relayHostID, !rid.isEmpty {
+                            print("Relay Host ID: \(rid)")
+                        }
+                        if let err = relay.lastError, !err.isEmpty {
+                            print("Relay error: \(err)")
+                        }
+                    }
                     if let err = status.lastError {
                         print("Last error: \(err)")
+                    }
+                }
+                return 0
+
+            case "relay":
+                let current = try await client.mobileStatus()
+                let status = try await client.mobileConfigure(
+                    MobileServerConfigureParams(
+                        enabled: current.enabled,
+                        relayEnabled: !relayDisable,
+                        relayURL: relayURL,
+                        relayHostToken: relayToken,
+                        relayClientToken: relayClientToken
+                    )
+                )
+                if jsonOutput, let data = try? encoder.encode(status), let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                } else if relayDisable {
+                    print("Self-hosted relay disabled.")
+                } else {
+                    print("Self-hosted relay configured: \(status.relay?.relayURL ?? "(unset)") [\(status.relay?.state ?? "unknown")]")
+                    if let rid = status.relayHostID {
+                        print("Relay Host ID: \(rid)")
                     }
                 }
                 return 0
@@ -154,12 +206,13 @@ extension SanttyDaemonCLI {
     private static func printMobileUsage() {
         print("""
         USAGE:
-          \(commandName) mobile <status|enable|disable|pair|devices|revoke> [OPTIONS]
+          \(commandName) mobile <status|enable|disable|relay|pair|devices|revoke> [OPTIONS]
 
         SUBCOMMANDS:
-          status                Show mobile gateway status and reachable LAN/Tailscale addresses
+          status                Show mobile gateway status and reachable LAN/Tailscale/Relay addresses
           enable                Enable WebSocket gateway (--host <ip>, --port <port>)
           disable               Disable WebSocket gateway and disconnect active mobile clients
+          relay                 Configure self-hosted relay (--url <url>, --token <host-token>, --client-token <tok>, --disable)
           pair                  Generate a 5-minute one-time pairing code for Santty iOS
           devices               List paired mobile devices
           revoke <device-id>    Revoke a paired device token and disconnect it immediately

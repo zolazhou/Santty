@@ -87,6 +87,41 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
     #endif
 
+    #if canImport(CryptoKit) && !os(Linux)
+    public init(
+        relayURL: String,
+        relayHostID: String,
+        hostPubKey: String,
+        bearerToken: String,
+        relayToken: String? = nil,
+        displayName: String? = nil,
+        helloTimeout: Duration = .seconds(12),
+        requestTimeout: TimeInterval = 15
+    ) {
+        let normalizedURL = RelayURLBuilder.normalizeBaseURL(relayURL) ?? relayURL
+        let label = displayName ?? URL(string: normalizedURL)?.host ?? "Relay"
+        self.init(
+            connector: SanttyDaemonConnector(
+                socketPath: "relay://\(relayHostID)@\(normalizedURL)",
+                isRemoteTransport: true,
+                autoDrainOnVersionMismatch: false,
+                helloTimeout: helloTimeout,
+                remoteLabel: label,
+                sshTarget: nil
+            ) {
+                try RelayWebSocketDaemonConnection(
+                    relayURL: normalizedURL,
+                    relayHostID: relayHostID,
+                    hostPubKey: hostPubKey,
+                    bearerToken: bearerToken,
+                    relayToken: relayToken,
+                    requestTimeout: requestTimeout
+                )
+            }
+        )
+    }
+    #endif
+
     // MARK: - Connection Management
 
     public func disconnect() async {

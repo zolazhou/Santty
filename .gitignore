@@ -5,6 +5,12 @@ Tuist/.cache/
 Packages/**/.build/
 Packages/**/.swiftpm/
 Packages/SanttyAgentRuntime/Sources/CSQLiteAmalgamation/
+SanttyRelay/target/
+SanttyRelay/.env
+SanttyRelay/build.sh
+SanttyRelay/upgrade.sh
+SanttyRelay/deploy*.sh
+SanttyRelay/k8s.local.yaml
 *.xcodeproj
 *.xcworkspace
 Vendor/

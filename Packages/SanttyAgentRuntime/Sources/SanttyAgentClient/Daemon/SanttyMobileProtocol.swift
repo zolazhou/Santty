@@ -609,6 +609,14 @@ public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
     public let useTLS: Bool
     public let path: String
     public let label: String?
+    /// For `.relay` endpoints: the normalized relay base URL (e.g. `https://relay.example.com`).
+    public let relayURL: String?
+    /// For `.relay` endpoints: the self-certifying 32-char lowercase hex `relayHostID`.
+    public let relayHostID: String?
+    /// Host Ed25519 public key (base64url no-pad) used to verify E2E handshake signatures.
+    public let hostPubKey: String?
+    /// Optional client relay access token (`X-Santty-Relay-Token`) if required by the relay.
+    public let relayToken: String?
 
     public init(
         kind: MobileEndpointKind,
@@ -616,7 +624,11 @@ public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
         port: UInt16,
         useTLS: Bool = false,
         path: String = "/ws",
-        label: String? = nil
+        label: String? = nil,
+        relayURL: String? = nil,
+        relayHostID: String? = nil,
+        hostPubKey: String? = nil,
+        relayToken: String? = nil
     ) {
         self.kind = kind
         self.host = host
@@ -624,6 +636,66 @@ public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
         self.useTLS = useTLS
         self.path = path
         self.label = label
+        self.relayURL = relayURL
+        self.relayHostID = relayHostID
+        self.hostPubKey = hostPubKey
+        self.relayToken = relayToken
+    }
+}
+
+public struct MobileRelayConfiguration: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var relayURL: String
+    public var hostToken: String
+    public var clientToken: String
+
+    public init(
+        enabled: Bool = false,
+        relayURL: String = "",
+        hostToken: String = "",
+        clientToken: String = ""
+    ) {
+        self.enabled = enabled
+        self.relayURL = relayURL
+        self.hostToken = hostToken
+        self.clientToken = clientToken
+    }
+}
+
+public struct MobileRelayStatus: Codable, Sendable, Equatable {
+    public let enabled: Bool
+    public let state: String
+    public let relayURL: String?
+    public let relayHostID: String?
+    public let hostPubKey: String?
+    public let latencyMs: Int?
+    public let activeStreams: Int
+    public let lastError: String?
+    public let hasHostToken: Bool
+    public let hasClientToken: Bool
+
+    public init(
+        enabled: Bool = false,
+        state: String = "disabled",
+        relayURL: String? = nil,
+        relayHostID: String? = nil,
+        hostPubKey: String? = nil,
+        latencyMs: Int? = nil,
+        activeStreams: Int = 0,
+        lastError: String? = nil,
+        hasHostToken: Bool = false,
+        hasClientToken: Bool = false
+    ) {
+        self.enabled = enabled
+        self.state = state
+        self.relayURL = relayURL
+        self.relayHostID = relayHostID
+        self.hostPubKey = hostPubKey
+        self.latencyMs = latencyMs
+        self.activeStreams = activeStreams
+        self.lastError = lastError
+        self.hasHostToken = hasHostToken
+        self.hasClientToken = hasClientToken
     }
 }
 
@@ -631,17 +703,23 @@ public struct MobileHostEndpointsResult: Codable, Sendable, Equatable {
     public let hostID: String
     public let hostName: String
     public let port: UInt16
+    public let hostPubKey: String?
+    public let relayHostID: String?
     public let endpoints: [MobileEndpointHint]
 
     public init(
         hostID: String,
         hostName: String,
         port: UInt16,
+        hostPubKey: String? = nil,
+        relayHostID: String? = nil,
         endpoints: [MobileEndpointHint]
     ) {
         self.hostID = hostID
         self.hostName = hostName
         self.port = port
+        self.hostPubKey = hostPubKey
+        self.relayHostID = relayHostID
         self.endpoints = endpoints
     }
 }
@@ -651,6 +729,8 @@ public struct MobilePairingQRPayload: Codable, Sendable, Equatable {
     public let hostName: String
     public let daemonID: String
     public let hostID: String?
+    public let hostPubKey: String?
+    public let relayHostID: String?
     public let hosts: [String]
     public let port: UInt16
     public let pairingCode: String
@@ -661,6 +741,8 @@ public struct MobilePairingQRPayload: Codable, Sendable, Equatable {
         hostName: String,
         daemonID: String,
         hostID: String? = nil,
+        hostPubKey: String? = nil,
+        relayHostID: String? = nil,
         hosts: [String],
         port: UInt16,
         pairingCode: String,
@@ -670,6 +752,8 @@ public struct MobilePairingQRPayload: Codable, Sendable, Equatable {
         self.hostName = hostName
         self.daemonID = daemonID
         self.hostID = hostID
+        self.hostPubKey = hostPubKey
+        self.relayHostID = relayHostID
         self.hosts = hosts
         self.port = port
         self.pairingCode = pairingCode
@@ -692,6 +776,8 @@ public struct MobilePairResponse: Codable, Sendable, Equatable {
     public let deviceID: String
     public let daemonID: String
     public let hostID: String?
+    public let hostPubKey: String?
+    public let relayHostID: String?
     public let hostName: String
     public let protocolVersion: Int
     public let endpoints: [MobileEndpointHint]?
@@ -701,6 +787,8 @@ public struct MobilePairResponse: Codable, Sendable, Equatable {
         deviceID: String,
         daemonID: String,
         hostID: String? = nil,
+        hostPubKey: String? = nil,
+        relayHostID: String? = nil,
         hostName: String,
         protocolVersion: Int,
         endpoints: [MobileEndpointHint]? = nil
@@ -709,6 +797,8 @@ public struct MobilePairResponse: Codable, Sendable, Equatable {
         self.deviceID = deviceID
         self.daemonID = daemonID
         self.hostID = hostID
+        self.hostPubKey = hostPubKey
+        self.relayHostID = relayHostID
         self.hostName = hostName
         self.protocolVersion = protocolVersion
         self.endpoints = endpoints
@@ -737,10 +827,13 @@ public struct MobileServerStatus: Codable, Sendable, Equatable {
     public let hostName: String
     public let daemonID: String
     public let hostID: String?
+    public let hostPubKey: String?
+    public let relayHostID: String?
     public let addresses: [String]
     public let endpoints: [MobileEndpointHint]?
     public let devices: [MobileDeviceSummary]
     public let lastError: String?
+    public let relay: MobileRelayStatus?
 
     public init(
         enabled: Bool,
@@ -750,10 +843,13 @@ public struct MobileServerStatus: Codable, Sendable, Equatable {
         hostName: String,
         daemonID: String,
         hostID: String? = nil,
+        hostPubKey: String? = nil,
+        relayHostID: String? = nil,
         addresses: [String],
         endpoints: [MobileEndpointHint]? = nil,
         devices: [MobileDeviceSummary],
-        lastError: String? = nil
+        lastError: String? = nil,
+        relay: MobileRelayStatus? = nil
     ) {
         self.enabled = enabled
         self.listening = listening
@@ -762,10 +858,13 @@ public struct MobileServerStatus: Codable, Sendable, Equatable {
         self.hostName = hostName
         self.daemonID = daemonID
         self.hostID = hostID
+        self.hostPubKey = hostPubKey
+        self.relayHostID = relayHostID
         self.addresses = addresses
         self.endpoints = endpoints
         self.devices = devices
         self.lastError = lastError
+        self.relay = relay
     }
 }
 
@@ -773,11 +872,29 @@ public struct MobileServerConfigureParams: Codable, Sendable, Equatable {
     public let enabled: Bool
     public let bindHost: String?
     public let port: UInt16?
+    public let relayEnabled: Bool?
+    public let relayURL: String?
+    /// When non-nil, updates the saved relay host token; pass empty string to clear.
+    public let relayHostToken: String?
+    /// When non-nil, updates the saved optional client relay token; pass empty string to clear.
+    public let relayClientToken: String?
 
-    public init(enabled: Bool, bindHost: String? = nil, port: UInt16? = nil) {
+    public init(
+        enabled: Bool,
+        bindHost: String? = nil,
+        port: UInt16? = nil,
+        relayEnabled: Bool? = nil,
+        relayURL: String? = nil,
+        relayHostToken: String? = nil,
+        relayClientToken: String? = nil
+    ) {
         self.enabled = enabled
         self.bindHost = bindHost
         self.port = port
+        self.relayEnabled = relayEnabled
+        self.relayURL = relayURL
+        self.relayHostToken = relayHostToken
+        self.relayClientToken = relayClientToken
     }
 }
 

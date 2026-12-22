@@ -8,6 +8,10 @@ struct MobileSettingsPane: View {
     @State private var status: MobileServerStatus?
     @State private var isEnabled = false
     @State private var portText = "\(MobileServerConfiguration.defaultPort)"
+    @State private var relayEnabled = false
+    @State private var relayURLText = ""
+    @State private var relayHostTokenDraft = ""
+    @State private var relayClientTokenDraft = ""
     @State private var pairing: MobilePairCreateResult?
     @State private var isBusy = false
     @State private var errorMessage: String?
@@ -33,7 +37,8 @@ struct MobileSettingsPane: View {
 
                 LabeledContent("Port") {
                     HStack(spacing: 8) {
-                        TextField("47821", text: $portText)
+                        TextField("", text: $portText, prompt: Text(verbatim: "47821"))
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 90)
                             .disabled(isBusy)
@@ -101,6 +106,106 @@ struct MobileSettingsPane: View {
                 }
             } header: {
                 Text("Mobile Gateway")
+            }
+
+            Section {
+                Toggle(isOn: $relayEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Enable Self-Hosted Relay")
+                        Text("Connects outbound over HTTPS/WSS to your own santty-relay server with end-to-end encryption (Ed25519 + X25519 + ChaCha20-Poly1305).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .settingsTarget("Enable Self-Hosted Relay")
+                .disabled(isBusy || !isEnabled)
+                .onChange(of: relayEnabled) { _, newValue in
+                    guard status?.relay?.enabled != newValue else { return }
+                    if !newValue || !relayURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        applyRelayConfiguration(enabled: newValue)
+                    }
+                }
+
+                LabeledContent("Relay URL") {
+                    TextField("", text: $relayURLText, prompt: Text(verbatim: "https://relay.example.com"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 280)
+                        .disabled(isBusy)
+                }
+
+                LabeledContent("Host Token") {
+                    SecureField(
+                        "",
+                        text: $relayHostTokenDraft,
+                        prompt: Text(verbatim: status?.relay?.hasHostToken == true ? "Saved (enter to replace)" : "SANTTY_RELAY_TOKEN")
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 280)
+                    .disabled(isBusy)
+                }
+
+                LabeledContent("Client Token") {
+                    SecureField(
+                        "",
+                        text: $relayClientTokenDraft,
+                        prompt: Text(verbatim: status?.relay?.hasClientToken == true ? "Saved (optional, enter to replace)" : "Optional (leave blank unless required)")
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 280)
+                    .disabled(isBusy)
+                }
+
+                HStack {
+                    if let relay = status?.relay {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(relayStateColor(relay.state))
+                                .frame(width: 8, height: 8)
+                            Text(relayStatusLabel(relay))
+                                .font(.caption)
+                                .foregroundStyle(relay.state == "error" ? .red : .secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Refresh") {
+                        Task { await refreshStatus() }
+                    }
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                    Button("Save & Apply") {
+                        applyRelayConfiguration(enabled: relayEnabled)
+                    }
+                    .controlSize(.small)
+                    .disabled(isBusy || !isEnabled)
+                }
+
+                if let relayHostID = status?.relayHostID, !relayHostID.isEmpty {
+                    LabeledContent("Relay Host ID") {
+                        HStack(spacing: 6) {
+                            Text(relayHostID)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            Button("Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(relayHostID, forType: .string)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                if let relayErr = status?.relay?.lastError, !relayErr.isEmpty {
+                    Text(relayErr)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            } header: {
+                Text("Self-Hosted Relay")
             }
 
             if status?.listening == true {
@@ -220,6 +325,10 @@ struct MobileSettingsPane: View {
             status = fetched
             isEnabled = fetched.enabled
             portText = "\(fetched.port)"
+            relayEnabled = fetched.relay?.enabled ?? false
+            if relayURLText.isEmpty, let url = fetched.relay?.relayURL {
+                relayURLText = url
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -238,6 +347,7 @@ struct MobileSettingsPane: View {
                 status = updated
                 isEnabled = updated.enabled
                 portText = "\(updated.port)"
+                relayEnabled = updated.relay?.enabled ?? false
                 if !updated.listening {
                     pairing = nil
                 }
@@ -248,6 +358,75 @@ struct MobileSettingsPane: View {
                     isEnabled = prev.enabled
                 }
             }
+        }
+    }
+
+    private func applyRelayConfiguration(enabled: Bool) {
+        let trimmedURL = relayURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostToken: String? = relayHostTokenDraft.isEmpty ? nil : relayHostTokenDraft
+        let clientToken: String? = relayClientTokenDraft.isEmpty ? nil : relayClientTokenDraft
+        isBusy = true
+        Task {
+            defer { isBusy = false }
+            do {
+                let updated = try await SanttyAgentServiceRegistry.shared.daemonClient.mobileConfigure(
+                    MobileServerConfigureParams(
+                        enabled: isEnabled,
+                        relayEnabled: enabled,
+                        relayURL: trimmedURL,
+                        relayHostToken: hostToken,
+                        relayClientToken: clientToken
+                    )
+                )
+                status = updated
+                relayEnabled = updated.relay?.enabled ?? enabled
+                if let savedURL = updated.relay?.relayURL, !savedURL.isEmpty {
+                    relayURLText = savedURL
+                }
+                relayHostTokenDraft = ""
+                relayClientTokenDraft = ""
+                // Refresh QR payload if open so it carries the updated relay route.
+                if pairing != nil {
+                    pairing = try? await SanttyAgentServiceRegistry.shared.daemonClient.mobileCreatePairing()
+                }
+                errorMessage = nil
+                // Poll briefly after connecting so live "connected (RTT ms)" status shows up.
+                if enabled {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    if let refreshed = try? await SanttyAgentServiceRegistry.shared.daemonClient.mobileStatus() {
+                        status = refreshed
+                    }
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                if let prev = status?.relay {
+                    relayEnabled = prev.enabled
+                }
+            }
+        }
+    }
+
+    private func relayStateColor(_ state: String) -> Color {
+        switch state {
+        case "connected": return .green
+        case "connecting": return .orange
+        case "error": return .red
+        default: return .secondary
+        }
+    }
+
+    private func relayStatusLabel(_ relay: MobileRelayStatus) -> String {
+        switch relay.state {
+        case "connected":
+            let rtt = relay.latencyMs.map { " · \($0) ms" } ?? ""
+            let streams = relay.activeStreams > 0 ? " · \(relay.activeStreams) active" : ""
+            return "Connected\(rtt)\(streams)"
+        case "connecting":
+            return "Connecting…"
+        case "error":
+            return "Disconnected (retrying)"
+        default:
+            return "Off"
         }
     }
 

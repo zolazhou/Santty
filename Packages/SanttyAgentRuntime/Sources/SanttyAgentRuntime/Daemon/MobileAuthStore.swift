@@ -25,31 +25,39 @@ public struct MobileServerConfiguration: Codable, Sendable, Equatable {
     public static let defaultPort: UInt16 = 47821
 
     public var hostID: String
+    public var hostIdentitySeed: String?
     public var enabled: Bool
     public var bindHost: String
     public var port: UInt16
     public var devices: [MobilePairedDeviceRecord]
+    public var relay: MobileRelayConfiguration
 
     public init(
         hostID: String = UUID().uuidString,
+        hostIdentitySeed: String? = nil,
         enabled: Bool = false,
         bindHost: String = MobileServerConfiguration.defaultBindHost,
         port: UInt16 = MobileServerConfiguration.defaultPort,
-        devices: [MobilePairedDeviceRecord] = []
+        devices: [MobilePairedDeviceRecord] = [],
+        relay: MobileRelayConfiguration = MobileRelayConfiguration()
     ) {
         self.hostID = hostID
+        self.hostIdentitySeed = hostIdentitySeed
         self.enabled = enabled
         self.bindHost = bindHost
         self.port = port
         self.devices = devices
+        self.relay = relay
     }
 
     private enum CodingKeys: String, CodingKey {
         case hostID
+        case hostIdentitySeed
         case enabled
         case bindHost
         case port
         case devices
+        case relay
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,10 +65,14 @@ public struct MobileServerConfiguration: Codable, Sendable, Equatable {
         let decodedHostID = try container.decodeIfPresent(String.self, forKey: .hostID)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.hostID = (decodedHostID?.isEmpty == false) ? decodedHostID! : UUID().uuidString
+        let decodedSeed = try container.decodeIfPresent(String.self, forKey: .hostIdentitySeed)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostIdentitySeed = (decodedSeed?.isEmpty == false) ? decodedSeed : nil
         self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
         self.bindHost = try container.decodeIfPresent(String.self, forKey: .bindHost) ?? Self.defaultBindHost
         self.port = try container.decodeIfPresent(UInt16.self, forKey: .port) ?? Self.defaultPort
         self.devices = try container.decodeIfPresent([MobilePairedDeviceRecord].self, forKey: .devices) ?? []
+        self.relay = try container.decodeIfPresent(MobileRelayConfiguration.self, forKey: .relay) ?? MobileRelayConfiguration()
     }
 }
 
@@ -114,14 +126,91 @@ public actor MobileAuthStore {
 
     @discardableResult
     public func ensureHostIDPersisted() throws -> String {
-        if !FileManager.default.fileExists(atPath: configURL.path) {
+        var needsPersist = !FileManager.default.fileExists(atPath: configURL.path)
+        if config.hostIdentitySeed == nil {
+            config.hostIdentitySeed = RelayBase64URL.encode(Data(Self.randomBytes(count: 32)))
+            needsPersist = true
+        }
+        if needsPersist {
             try persist()
         }
         return config.hostID
     }
 
-    public func updateConfig(enabled: Bool, bindHost: String?, port: UInt16?) throws -> MobileServerConfiguration {
+    #if canImport(CryptoKit)
+    public func ensureHostIdentity() throws -> RelayHostIdentity {
+        if let seed = config.hostIdentitySeed,
+           let existing = try? RelayHostIdentity(seedBase64URL: seed) {
+            return existing
+        }
+        let fresh = RelayHostIdentity()
+        config.hostIdentitySeed = fresh.seedBase64URL
+        try persist()
+        return fresh
+    }
+
+    public func hostPubKeyBase64URL() -> String? {
+        if let seed = config.hostIdentitySeed,
+           let identity = try? RelayHostIdentity(seedBase64URL: seed) {
+            return identity.publicKeyBase64URL
+        }
+        return nil
+    }
+
+    public func relayHostID() -> String? {
+        if let seed = config.hostIdentitySeed,
+           let identity = try? RelayHostIdentity(seedBase64URL: seed) {
+            return identity.relayHostID
+        }
+        return nil
+    }
+    #else
+    public func hostPubKeyBase64URL() -> String? { nil }
+    public func relayHostID() -> String? { nil }
+    #endif
+
+    public func advertisedEndpointHints(port: UInt16) -> [MobileEndpointHint] {
+        var hints = Self.localEndpointHints(port: port)
+        if config.relay.enabled,
+           let normalizedRelay = RelayURLBuilder.normalizeBaseURL(config.relay.relayURL),
+           let relayHostID = relayHostID(),
+           let hostPubKey = hostPubKeyBase64URL() {
+            let comps = URLComponents(string: normalizedRelay)
+            let relayHost = comps?.host ?? normalizedRelay
+            let isTLS = (comps?.scheme?.lowercased() ?? "https") == "https" || (comps?.scheme?.lowercased() == "wss")
+            let relayPort = UInt16(comps?.port ?? (isTLS ? 443 : 80))
+            let clientToken = config.relay.clientToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            hints.append(
+                MobileEndpointHint(
+                    kind: .relay,
+                    host: relayHost,
+                    port: relayPort,
+                    useTLS: isTLS,
+                    path: "/v1/hosts/\(relayHostID)/ws",
+                    label: "Relay",
+                    relayURL: normalizedRelay,
+                    relayHostID: relayHostID,
+                    hostPubKey: hostPubKey,
+                    relayToken: clientToken.isEmpty ? nil : clientToken
+                )
+            )
+        }
+        return hints
+    }
+
+    public func updateConfig(
+        enabled: Bool,
+        bindHost: String?,
+        port: UInt16?,
+        relayEnabled: Bool? = nil,
+        relayURL: String? = nil,
+        relayHostToken: String? = nil,
+        relayClientToken: String? = nil
+    ) throws -> MobileServerConfiguration {
         config.enabled = enabled
+        if config.hostIdentitySeed == nil {
+            config.hostIdentitySeed = RelayBase64URL.encode(Data(Self.randomBytes(count: 32)))
+        }
         if let bindHost {
             let trimmed = bindHost.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -130,6 +219,25 @@ public actor MobileAuthStore {
         }
         if let port, port >= 1024 {
             config.port = port
+        }
+        if let relayEnabled {
+            config.relay.enabled = relayEnabled
+        }
+        if let relayURL {
+            let trimmed = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                config.relay.relayURL = ""
+            } else if let normalized = RelayURLBuilder.normalizeBaseURL(trimmed) {
+                config.relay.relayURL = normalized
+            } else {
+                throw AgentTransportError("Invalid Relay URL: \(trimmed)", kind: .protocolError)
+            }
+        }
+        if let relayHostToken {
+            config.relay.hostToken = relayHostToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let relayClientToken {
+            config.relay.clientToken = relayClientToken.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         try persist()
         return config

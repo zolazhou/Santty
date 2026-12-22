@@ -68,17 +68,23 @@ protocol MobileEndpointDialer: Sendable {
     func close(client: Client) async
 }
 
-/// Default production dialer supporting `.webSocket` and WebSocket-backed `.tunnel` transports,
-/// with clean extensibility points for dedicated tunnel/relay transports.
+/// Default production dialer supporting `.webSocket`, WebSocket-backed `.tunnel`,
+/// and E2E-encrypted `.relay` transports.
 struct LiveMobileEndpointDialer: MobileEndpointDialer {
     typealias Client = SanttyDaemonClient
 
     let helloTimeout: Duration
     let requestTimeout: TimeInterval
+    let expectedHostPubKey: String?
 
-    init(helloTimeout: Duration = .seconds(8), requestTimeout: TimeInterval = 8) {
+    init(
+        helloTimeout: Duration = .seconds(8),
+        requestTimeout: TimeInterval = 8,
+        expectedHostPubKey: String? = nil
+    ) {
         self.helloTimeout = helloTimeout
         self.requestTimeout = requestTimeout
+        self.expectedHostPubKey = expectedHostPubKey
     }
 
     func dial(
@@ -88,34 +94,51 @@ struct LiveMobileEndpointDialer: MobileEndpointDialer {
         expectedHostID: String?
     ) async throws -> DialSuccess<SanttyDaemonClient> {
         let start = ContinuousClock.now
-        let url: URL
-        let headers: [String: String]
+        let client: SanttyDaemonClient
 
         switch candidate.transport {
         case .webSocket:
             guard let built = candidate.transport.webSocketURL else {
                 throw AgentTransportError("Invalid WebSocket address: \(candidate.transport.displayAddress)", kind: .protocolError)
             }
-            url = built
-            headers = [:]
+            client = SanttyDaemonClient(
+                webSocketURL: built,
+                bearerToken: token,
+                displayName: hostName,
+                helloTimeout: helloTimeout,
+                requestTimeout: requestTimeout
+            )
         case .tunnel:
             guard let built = candidate.transport.webSocketURL else {
                 throw AgentTransportError("Invalid tunnel URL: \(candidate.transport.displayAddress)", kind: .protocolError)
             }
-            url = built
-            headers = candidate.transport.additionalHeaders
-        case .relay:
-            throw AgentTransportError("Relay transport is reserved and not yet configured.", kind: .unsupported)
+            client = SanttyDaemonClient(
+                webSocketURL: built,
+                bearerToken: token,
+                displayName: hostName,
+                helloTimeout: helloTimeout,
+                requestTimeout: requestTimeout,
+                additionalHeaders: candidate.transport.additionalHeaders
+            )
+        case let .relay(relayURL, relayHostID, relayTokenRef):
+            guard let pubKey = expectedHostPubKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !pubKey.isEmpty else {
+                throw AgentTransportError(
+                    "Missing pinned host public key for E2E relay; re-pair or reconnect once on LAN to sync.",
+                    kind: .protocolError
+                )
+            }
+            client = SanttyDaemonClient(
+                relayURL: relayURL,
+                relayHostID: relayHostID,
+                hostPubKey: pubKey,
+                bearerToken: token,
+                relayToken: relayTokenRef,
+                displayName: hostName,
+                helloTimeout: helloTimeout,
+                requestTimeout: requestTimeout
+            )
         }
-
-        let client = SanttyDaemonClient(
-            webSocketURL: url,
-            bearerToken: token,
-            displayName: hostName,
-            helloTimeout: helloTimeout,
-            requestTimeout: requestTimeout,
-            additionalHeaders: headers
-        )
 
         do {
             let info = try await client.daemonInfo()
@@ -248,9 +271,10 @@ enum HostEndpointRouter {
             }
         }
 
-        // Tier 1: Tailscale + Custom direct routes.
+        // Tier 1: Tailscale + Custom direct routes + Self-Hosted E2E Relay
+        // (races in parallel off-LAN / on cellular so fast domestic relays beat slow Tailscale DERP).
         let directEndpoints = sortEndpoints(
-            host.endpoints.filter { $0.isEnabled && ($0.kind == .tailscale || $0.kind == .custom) }
+            host.endpoints.filter { $0.isEnabled && ($0.kind == .tailscale || $0.kind == .custom || $0.kind == .relay) }
         )
         for ep in directEndpoints {
             guard seenKeys.insert(ep.transport.normalizedKey).inserted else { continue }
@@ -267,9 +291,9 @@ enum HostEndpointRouter {
             )
         }
 
-        // Tier 2: Reserved Tunnel + Relay fallback routes.
+        // Tier 2: External Tunnel fallback routes.
         let fallbackEndpoints = sortEndpoints(
-            host.endpoints.filter { $0.isEnabled && ($0.kind == .tunnel || $0.kind == .relay) }
+            host.endpoints.filter { $0.isEnabled && $0.kind == .tunnel }
         )
         for ep in fallbackEndpoints {
             guard seenKeys.insert(ep.transport.normalizedKey).inserted else { continue }

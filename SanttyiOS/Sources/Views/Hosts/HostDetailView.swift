@@ -455,6 +455,8 @@ private struct EndpointEditorSheet: View {
     @State private var tunnelURL: String = ""
     @State private var tunnelProvider: String = ""
     @State private var relayURL: String = ""
+    @State private var relayHostID: String = ""
+    @State private var relayClientToken: String = ""
 
     @State private var isTesting = false
     @State private var testStatus: (ok: Bool, message: String)?
@@ -469,8 +471,40 @@ private struct EndpointEditorSheet: View {
             let trimmed = tunnelURL.trimmingCharacters(in: .whitespacesAndNewlines)
             return !trimmed.isEmpty && HostEndpointTransport.tunnel(url: trimmed).webSocketURL != nil
         case .relay:
-            return !relayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let url = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rid = effectiveRelayHostID
+            return RelayURLBuilder.clientConnectURL(baseURL: url, relayHostID: rid) != nil
         }
+    }
+
+    private var effectiveRelayHostID: String {
+        let draft = relayHostID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !draft.isEmpty { return draft }
+        return (host.relayHostID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var relayValidationMessage: String? {
+        guard kind == .relay else { return nil }
+        let url = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if url.isEmpty {
+            return "Enter your santty-relay server URL (e.g. https://relay.example.com)."
+        }
+        if RelayURLBuilder.normalizeBaseURL(url) == nil {
+            return "Relay URL is invalid."
+        }
+        let rid = effectiveRelayHostID
+        if rid.isEmpty {
+            return "Enter the 32-character hex Relay Host ID shown in Santty → Settings → Mobile on your host."
+        }
+        if rid.count != 32 || !rid.unicodeScalars.allSatisfy({
+            ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102)
+        }) {
+            return "Relay Host ID must be exactly 32 hex characters (currently \(rid.count)). Do not paste the Host Token here."
+        }
+        if (host.hostPubKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            return "This host has not synced its E2E public key yet. Reconnect once over LAN/Tailscale or re-pair with a fresh QR code."
+        }
+        return nil
     }
 
     var body: some View {
@@ -482,7 +516,7 @@ private struct EndpointEditorSheet: View {
                         Text("Tailscale (IP / MagicDNS)").tag(MobileEndpointKind.tailscale)
                         Text("Custom Direct (Domain / Proxy)").tag(MobileEndpointKind.custom)
                         Text("Tunnel (WSS URL)").tag(MobileEndpointKind.tunnel)
-                        Text("Relay (Reserved)").tag(MobileEndpointKind.relay)
+                        Text("Self-Hosted Relay (E2E)").tag(MobileEndpointKind.relay)
                     }
                     .onChange(of: kind) { _, newKind in
                         testStatus = nil
@@ -552,20 +586,39 @@ private struct EndpointEditorSheet: View {
                 case .relay:
                     Section {
                         LabeledContent("Relay URL") {
-                            TextField("wss://relay.example.com", text: $relayURL)
+                            TextField("https://relay.example.com", text: $relayURL)
                                 .multilineTextAlignment(.trailing)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
+                        LabeledContent("Relay Host ID") {
+                            TextField(host.relayHostID ?? "32-char hex ID", text: $relayHostID)
+                                .multilineTextAlignment(.trailing)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.caption.monospaced())
+                        }
+                        LabeledContent("Client Token") {
+                            SecureField("Optional", text: $relayClientToken)
+                                .multilineTextAlignment(.trailing)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
                     } header: {
-                        Text("Relay Endpoint (Reserved)")
+                        Text("Self-Hosted Relay (E2E Encrypted)")
                     } footer: {
-                        Text("Relay transport is reserved in the host schema and will activate automatically once relay support is enabled.")
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let validationMessage = relayValidationMessage {
+                                Text(validationMessage)
+                                    .foregroundStyle(.orange)
+                            }
+                            Text("Routes over standard HTTPS/WSS through your santty-relay server with end-to-end encryption verified against this host's pinned Ed25519 key.")
+                        }
                     }
                 }
 
-                if kind != .relay, let controller {
+                if let controller {
                     Section {
                         Button {
                             Task { await testDraft(controller: controller) }
@@ -633,8 +686,10 @@ private struct EndpointEditorSheet: View {
         case let .tunnel(url, provider, _):
             tunnelURL = url
             tunnelProvider = provider ?? ""
-        case let .relay(url, _, _):
+        case let .relay(url, rid, tokenRef):
             relayURL = url
+            relayHostID = rid
+            relayClientToken = tokenRef ?? ""
         }
     }
 
@@ -675,13 +730,19 @@ private struct EndpointEditorSheet: View {
             )
 
         case .relay:
-            let trimmedURL = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedURL.isEmpty else { return nil }
+            guard let normalizedURL = RelayURLBuilder.normalizeBaseURL(relayURL) else { return nil }
+            let rid = effectiveRelayHostID
+            guard rid.count == 32 else { return nil }
+            let cleanToken = relayClientToken.trimmingCharacters(in: .whitespacesAndNewlines)
             return HostEndpoint(
                 id: endpointID,
                 label: trimmedLabel.isEmpty ? "Relay" : trimmedLabel,
                 kind: .relay,
-                transport: .relay(relayURL: trimmedURL, hostID: host.hostID ?? host.id.uuidString),
+                transport: .relay(
+                    relayURL: normalizedURL,
+                    hostID: rid,
+                    relayTokenRef: cleanToken.isEmpty ? nil : cleanToken
+                ),
                 source: .manual,
                 isEnabled: isEnabled,
                 lastSucceededAt: existingEndpoint?.lastSucceededAt

@@ -240,8 +240,13 @@ struct AddHostSheet: View {
             errorMessage = "Unrecognized QR code format."
             return
         }
-        let candidateHosts = qr.endpoints?.map(\.host).filter { !$0.isEmpty } ?? qr.hosts
-        hostAddress = candidateHosts.first ?? ""
+        let allHints = qr.endpoints ?? []
+        let relayHint = allHints.first(where: { $0.kind == .relay && $0.relayURL != nil && $0.relayHostID != nil })
+        let directHosts = allHints
+            .filter { $0.kind != .relay && !$0.host.isEmpty }
+            .map(\.host)
+        let candidateHosts = directHosts.isEmpty ? qr.hosts : directHosts
+        hostAddress = candidateHosts.first ?? relayHint?.relayURL ?? ""
         portText = "\(qr.port)"
         useTLS = false
         wsPath = "/ws"
@@ -252,7 +257,9 @@ struct AddHostSheet: View {
                 port: qr.port,
                 useTLS: false,
                 path: "/ws",
-                code: qr.pairingCode
+                code: qr.pairingCode,
+                relayHint: relayHint,
+                fallbackHostPubKey: qr.hostPubKey
             )
         }
     }
@@ -267,7 +274,9 @@ struct AddHostSheet: View {
             port: port,
             useTLS: useTLS,
             path: normalizedPath,
-            code: code
+            code: code,
+            relayHint: nil,
+            fallbackHostPubKey: nil
         )
     }
 
@@ -276,10 +285,12 @@ struct AddHostSheet: View {
         port: UInt16,
         useTLS: Bool,
         path: String,
-        code: String
+        code: String,
+        relayHint: MobileEndpointHint?,
+        fallbackHostPubKey: String?
     ) async {
         let candidates = hosts.filter { !$0.isEmpty }
-        guard !candidates.isEmpty else {
+        guard !candidates.isEmpty || relayHint != nil else {
             errorMessage = "Enter a host IP or Tailscale address."
             return
         }
@@ -290,8 +301,27 @@ struct AddHostSheet: View {
             statusText = nil
         }
 
+        let isCellular = store.networkMonitor.isCellularOnly
+        let orderedDirect = isCellular
+            ? candidates.filter { HostEndpoint.classifyKind(forHost: $0) != .lan }
+            : candidates
+
         var failures: [(address: String, message: String)] = []
-        for address in candidates {
+
+        // On cellular, try Relay first if present since it avoids LAN timeouts and slow DERP.
+        if isCellular, let relayHint,
+           await tryRelayPairing(
+               relayHint: relayHint,
+               fallbackHostPubKey: fallbackHostPubKey,
+               code: code,
+               alternateAddresses: candidates,
+               port: port,
+               failures: &failures
+           ) {
+            return
+        }
+
+        for address in orderedDirect {
             statusText = "Pairing with \(address):\(port)…"
             do {
                 let response = try await SanttyMobilePairingClient.pair(
@@ -314,15 +344,80 @@ struct AddHostSheet: View {
                 dismiss()
                 return
             } catch let transportError as AgentTransportError where transportError.kind == .remoteError {
-                // Server was reached and rejected the pairing request (e.g. invalid/expired code);
-                // don't mask that response by trying unreachable fallback addresses.
                 errorMessage = transportError.localizedDescription
                 return
             } catch {
                 failures.append((address: address, message: error.localizedDescription))
             }
         }
+
+        // Fall back to E2E-encrypted pairing over self-hosted Relay when direct routes fail.
+        if !isCellular, let relayHint,
+           await tryRelayPairing(
+               relayHint: relayHint,
+               fallbackHostPubKey: fallbackHostPubKey,
+               code: code,
+               alternateAddresses: candidates,
+               port: port,
+               failures: &failures
+           ) {
+            return
+        }
+
         errorMessage = Self.formatPairingFailures(failures)
+    }
+
+    private func tryRelayPairing(
+        relayHint: MobileEndpointHint,
+        fallbackHostPubKey: String?,
+        code: String,
+        alternateAddresses: [String],
+        port: UInt16,
+        failures: inout [(address: String, message: String)]
+    ) async -> Bool {
+        guard let relayURL = relayHint.relayURL, !relayURL.isEmpty,
+              let relayHostID = relayHint.relayHostID, !relayHostID.isEmpty,
+              let hostPubKey = relayHint.hostPubKey ?? fallbackHostPubKey, !hostPubKey.isEmpty else {
+            return false
+        }
+        statusText = "Pairing via Relay (\(relayHint.host))…"
+        do {
+            let response = try await RelayWebSocketDaemonConnection.pairOverRelay(
+                relayURL: relayURL,
+                relayHostID: relayHostID,
+                hostPubKey: hostPubKey,
+                relayToken: relayHint.relayToken,
+                pairingCode: code,
+                deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            let relayEndpoint = HostEndpoint(
+                label: relayHint.label ?? "Relay",
+                kind: .relay,
+                transport: .relay(
+                    relayURL: relayURL,
+                    hostID: relayHostID,
+                    relayTokenRef: relayHint.relayToken
+                ),
+                source: .discovered,
+                isEnabled: true,
+                lastSucceededAt: Date()
+            )
+            try store.addPairedHost(
+                response: response,
+                primaryEndpoint: relayEndpoint,
+                alternateAddresses: alternateAddresses,
+                port: port,
+                updatingExistingHostID: repairingHost?.id
+            )
+            dismiss()
+            return true
+        } catch let transportError as AgentTransportError where transportError.kind == .remoteError {
+            errorMessage = transportError.localizedDescription
+            return true
+        } catch {
+            failures.append((address: "Relay (\(relayHint.host))", message: error.localizedDescription))
+            return false
+        }
     }
 
     static func formatPairingFailures(_ failures: [(address: String, message: String)]) -> String {

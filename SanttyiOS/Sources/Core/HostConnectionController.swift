@@ -143,7 +143,7 @@ final class HostConnectionController: Identifiable {
                 token: token,
                 hostName: host.name,
                 expectedHostID: host.hostID,
-                dialer: LiveMobileEndpointDialer()
+                dialer: LiveMobileEndpointDialer(expectedHostPubKey: host.hostPubKey)
             )
             if Task.isCancelled {
                 await winner.client.disconnect()
@@ -201,6 +201,12 @@ final class HostConnectionController: Identifiable {
             if !snapshot.hostID.isEmpty {
                 updated.hostID = snapshot.hostID
             }
+            if let pubKey = snapshot.hostPubKey, !pubKey.isEmpty {
+                updated.hostPubKey = pubKey
+            }
+            if let rid = snapshot.relayHostID, !rid.isEmpty {
+                updated.relayHostID = rid
+            }
             updated.mergeDiscoveredHints(snapshot.endpoints)
             if updated != self.host {
                 self.host = updated
@@ -223,7 +229,11 @@ final class HostConnectionController: Identifiable {
             transport: endpoint.transport,
             tier: 0
         )
-        let dialer = LiveMobileEndpointDialer(helloTimeout: .seconds(6), requestTimeout: 6)
+        let dialer = LiveMobileEndpointDialer(
+            helloTimeout: .seconds(6),
+            requestTimeout: 6,
+            expectedHostPubKey: host.hostPubKey
+        )
         do {
             let success = try await dialer.dial(
                 candidate: candidate,

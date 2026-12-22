@@ -1,0 +1,8 @@
+# Example Caddyfile for automatic HTTPS (port 443) in front of santty-relay.
+# Replace relay.example.com with your domain pointing to this server.
+
+relay.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}

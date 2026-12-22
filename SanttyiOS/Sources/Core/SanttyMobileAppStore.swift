@@ -147,9 +147,10 @@ final class SanttyMobileAppStore {
 
     func addPairedHost(
         response: MobilePairResponse,
-        primaryAddress: String,
-        alternateAddresses: [String],
-        port: UInt16,
+        primaryAddress: String? = nil,
+        primaryEndpoint explicitPrimary: HostEndpoint? = nil,
+        alternateAddresses: [String] = [],
+        port: UInt16 = 47821,
         useTLS: Bool = false,
         path: String = "/ws",
         updatingExistingHostID: UUID? = nil
@@ -174,22 +175,32 @@ final class SanttyMobileAppStore {
 
         try KeychainTokenStore.save(token: response.token, forHostID: hostID)
 
-        let primaryEndpoint = HostEndpoint.webSocket(
-            host: primaryAddress,
-            port: port,
-            useTLS: useTLS,
-            path: path,
-            source: .manual,
-            lastSucceededAt: Date()
-        )
+        let primaryEndpoint: HostEndpoint? = {
+            if let explicitPrimary { return explicitPrimary }
+            if let primaryAddress, !primaryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return HostEndpoint.webSocket(
+                    host: primaryAddress,
+                    port: port,
+                    useTLS: useTLS,
+                    path: path,
+                    source: .manual,
+                    lastSucceededAt: Date()
+                )
+            }
+            return nil
+        }()
 
         var saved: SavedMobileHost
         if var existing {
             existing.hostID = response.hostID ?? existing.hostID
+            existing.hostPubKey = response.hostPubKey ?? existing.hostPubKey
+            existing.relayHostID = response.relayHostID ?? existing.relayHostID
             existing.daemonID = response.daemonID
             existing.deviceID = response.deviceID
             existing.lastConnectedAt = Date()
-            existing.upsertManualEndpoint(primaryEndpoint)
+            if let primaryEndpoint {
+                existing.upsertManualEndpoint(primaryEndpoint)
+            }
             if let hints = response.endpoints, !hints.isEmpty {
                 existing.mergeDiscoveredHints(hints)
             } else if !alternateAddresses.isEmpty {
@@ -210,13 +221,15 @@ final class SanttyMobileAppStore {
                 id: hostID,
                 name: response.hostName,
                 hostID: response.hostID,
+                hostPubKey: response.hostPubKey,
+                relayHostID: response.relayHostID,
                 daemonID: response.daemonID,
                 deviceID: response.deviceID,
                 bonjourEnabled: true,
                 autoSyncEndpoints: true,
                 routingPolicy: .auto,
-                endpoints: [primaryEndpoint],
-                lastConnectedEndpointID: primaryEndpoint.id,
+                endpoints: primaryEndpoint.map { [$0] } ?? [],
+                lastConnectedEndpointID: primaryEndpoint?.id,
                 lastConnectedAt: Date()
             )
             if let hints = response.endpoints, !hints.isEmpty {

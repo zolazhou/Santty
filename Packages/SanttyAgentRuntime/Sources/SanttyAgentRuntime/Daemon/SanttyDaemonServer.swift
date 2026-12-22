@@ -22,6 +22,9 @@ public actor SanttyDaemonServer {
 
     private let onDrainExit: (@Sendable () async -> Void)?
     private var mobileWebSocketServer: MobileWebSocketServer?
+    #if canImport(CryptoKit) && !os(Linux)
+    private var mobileRelayClient: MobileRelayClient?
+    #endif
     private var listeningFD: Int32 = -1
     private var acceptQueue: DispatchQueue?
     private var isRunning = false
@@ -65,6 +68,25 @@ public actor SanttyDaemonServer {
         )
         self.mobileWebSocketServer = wsServer
 
+        #if canImport(CryptoKit) && !os(Linux)
+        let relayClient = MobileRelayClient(
+            authStore: mobileAuthStore,
+            daemonIDProvider: { [manager] in
+                await manager.daemonInfo().daemonID
+            },
+            boundPortProvider: { [wsServer, mobileAuthStore] in
+                if let bound = await wsServer.boundPort() {
+                    return bound
+                }
+                return await mobileAuthStore.currentConfig().port
+            },
+            onAuthenticatedConnection: { [weak self] deviceID, connection in
+                await self?.registerWebSocketClient(deviceID: deviceID, connection: connection)
+            }
+        )
+        self.mobileRelayClient = relayClient
+        #endif
+
         let mobileConfig = await mobileAuthStore.currentConfig()
         if mobileConfig.enabled || !mobileConfig.devices.isEmpty {
             _ = try? await mobileAuthStore.ensureHostIDPersisted()
@@ -75,6 +97,9 @@ public actor SanttyDaemonServer {
             } catch {
                 Self.logger.error("Failed starting mobile WebSocket listener: \(error.localizedDescription)")
             }
+            #if canImport(CryptoKit) && !os(Linux)
+            await relayClient.apply(config: mobileConfig.relay, gatewayEnabled: true)
+            #endif
         }
 
         let queue = DispatchQueue(label: "Santty.daemon.accept", qos: .userInitiated)
@@ -96,6 +121,10 @@ public actor SanttyDaemonServer {
         }
         unlink(socketPath)
 
+        #if canImport(CryptoKit) && !os(Linux)
+        await mobileRelayClient?.stop()
+        mobileRelayClient = nil
+        #endif
         await mobileWebSocketServer?.stop()
         mobileWebSocketServer = nil
         await workspaceReader.stop()
@@ -111,11 +140,23 @@ public actor SanttyDaemonServer {
     }
 
     public func mobileStatus() async -> MobileServerStatus {
+        #if canImport(CryptoKit) && !os(Linux)
+        let relayStatus: MobileRelayStatus? = if let mobileRelayClient {
+            await mobileRelayClient.status()
+        } else {
+            nil
+        }
+        #else
+        let relayStatus: MobileRelayStatus? = nil
+        #endif
         if let mobileWebSocketServer {
-            return await mobileWebSocketServer.status()
+            return await mobileWebSocketServer.status(relayStatus: relayStatus)
         }
         let cfg = await mobileAuthStore.currentConfig()
         let info = await manager.daemonInfo()
+        let hostPubKey = await mobileAuthStore.hostPubKeyBase64URL()
+        let relayHostID = await mobileAuthStore.relayHostID()
+        let endpoints = await mobileAuthStore.advertisedEndpointHints(port: cfg.port)
         return MobileServerStatus(
             enabled: cfg.enabled,
             listening: false,
@@ -124,9 +165,12 @@ public actor SanttyDaemonServer {
             hostName: MobileAuthStore.currentHostDisplayName(),
             daemonID: info.daemonID,
             hostID: cfg.hostID,
+            hostPubKey: hostPubKey,
+            relayHostID: relayHostID,
             addresses: MobileAuthStore.localHostAddresses(),
-            endpoints: MobileAuthStore.localEndpointHints(port: cfg.port),
-            devices: cfg.devices.map(\.summary)
+            endpoints: endpoints,
+            devices: cfg.devices.map(\.summary),
+            relay: relayStatus
         )
     }
 
@@ -135,11 +179,16 @@ public actor SanttyDaemonServer {
             return await mobileWebSocketServer.endpointsSnapshot()
         }
         let cfg = await mobileAuthStore.currentConfig()
+        let hostPubKey = await mobileAuthStore.hostPubKeyBase64URL()
+        let relayHostID = await mobileAuthStore.relayHostID()
+        let endpoints = await mobileAuthStore.advertisedEndpointHints(port: cfg.port)
         return MobileHostEndpointsResult(
             hostID: cfg.hostID,
             hostName: MobileAuthStore.currentHostDisplayName(),
             port: cfg.port,
-            endpoints: MobileAuthStore.localEndpointHints(port: cfg.port)
+            hostPubKey: hostPubKey,
+            relayHostID: relayHostID,
+            endpoints: endpoints
         )
     }
 
@@ -147,7 +196,11 @@ public actor SanttyDaemonServer {
         let updated = try await mobileAuthStore.updateConfig(
             enabled: params.enabled,
             bindHost: params.bindHost,
-            port: params.port
+            port: params.port,
+            relayEnabled: params.relayEnabled,
+            relayURL: params.relayURL,
+            relayHostToken: params.relayHostToken,
+            relayClientToken: params.relayClientToken
         )
         if let mobileWebSocketServer {
             if updated.enabled {
@@ -157,6 +210,11 @@ public actor SanttyDaemonServer {
                 await disconnectAllWebSocketClients()
             }
         }
+        #if canImport(CryptoKit) && !os(Linux)
+        if let mobileRelayClient {
+            await mobileRelayClient.apply(config: updated.relay, gatewayEnabled: updated.enabled)
+        }
+        #endif
         return await mobileStatus()
     }
 
@@ -170,6 +228,8 @@ public actor SanttyDaemonServer {
             hostName: current.hostName,
             daemonID: current.daemonID,
             hostID: current.hostID,
+            hostPubKey: current.hostPubKey,
+            relayHostID: current.relayHostID,
             hosts: current.addresses,
             port: current.port,
             pairingCode: code,
@@ -228,7 +288,7 @@ public actor SanttyDaemonServer {
         installClientSession(id: clientID, connection: connection, isLocalTrustedPeer: true, deviceID: nil)
     }
 
-    private func registerWebSocketClient(deviceID: String, connection: WebSocketServerConnection) {
+    private func registerWebSocketClient(deviceID: String, connection: any SanttyDaemonBinaryStream) {
         guard isRunning else {
             connection.close()
             return

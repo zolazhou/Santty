@@ -46,10 +46,13 @@ public actor MobileWebSocketServer {
         self.onAuthenticatedConnection = onAuthenticatedConnection
     }
 
-    public func status() async -> MobileServerStatus {
+    public func status(relayStatus: MobileRelayStatus? = nil) async -> MobileServerStatus {
         let cfg = await authStore.currentConfig()
         let daemonID = await daemonIDProvider()
         let effectivePort = isListening ? currentPort : cfg.port
+        let hostPubKey = await authStore.hostPubKeyBase64URL()
+        let relayHostID = await authStore.relayHostID()
+        let endpoints = await authStore.advertisedEndpointHints(port: effectivePort)
         return MobileServerStatus(
             enabled: cfg.enabled,
             listening: isListening,
@@ -58,21 +61,29 @@ public actor MobileWebSocketServer {
             hostName: MobileAuthStore.currentHostDisplayName(),
             daemonID: daemonID,
             hostID: cfg.hostID,
+            hostPubKey: hostPubKey,
+            relayHostID: relayHostID,
             addresses: MobileAuthStore.localHostAddresses(),
-            endpoints: MobileAuthStore.localEndpointHints(port: effectivePort),
+            endpoints: endpoints,
             devices: cfg.devices.map(\.summary),
-            lastError: lastError
+            lastError: lastError,
+            relay: relayStatus
         )
     }
 
     public func endpointsSnapshot() async -> MobileHostEndpointsResult {
         let cfg = await authStore.currentConfig()
         let effectivePort = isListening ? currentPort : cfg.port
+        let hostPubKey = await authStore.hostPubKeyBase64URL()
+        let relayHostID = await authStore.relayHostID()
+        let endpoints = await authStore.advertisedEndpointHints(port: effectivePort)
         return MobileHostEndpointsResult(
             hostID: cfg.hostID,
             hostName: MobileAuthStore.currentHostDisplayName(),
             port: effectivePort,
-            endpoints: MobileAuthStore.localEndpointHints(port: effectivePort)
+            hostPubKey: hostPubKey,
+            relayHostID: relayHostID,
+            endpoints: endpoints
         )
     }
 
@@ -277,15 +288,20 @@ public actor MobileWebSocketServer {
             }
             let daemonID = await daemonIDProvider()
             let hostID = await authStore.persistentHostID()
+            let hostPubKey = await authStore.hostPubKeyBase64URL()
+            let relayHostID = await authStore.relayHostID()
             let effectivePort = isListening ? currentPort : await authStore.currentConfig().port
+            let endpoints = await authStore.advertisedEndpointHints(port: effectivePort)
             let response = MobilePairResponse(
                 token: result.token,
                 deviceID: result.device.id,
                 daemonID: daemonID,
                 hostID: hostID,
+                hostPubKey: hostPubKey,
+                relayHostID: relayHostID,
                 hostName: MobileAuthStore.currentHostDisplayName(),
                 protocolVersion: SanttyDaemonVersion.protocolVersion,
-                endpoints: MobileAuthStore.localEndpointHints(port: effectivePort)
+                endpoints: endpoints
             )
             let payload = try JSONEncoder().encode(response)
             Self.writeHTTPResponse(fd: fd, status: "200 OK", contentType: "application/json", body: payload)
