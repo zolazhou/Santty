@@ -1,5 +1,10 @@
 require 'xcodeproj'
 
+Encoding.default_external = Encoding::UTF_8
+%w[LANG LANGUAGE LC_ALL].each do |var|
+  ENV[var] = 'en_US.UTF-8' unless ENV[var]&.match?(/UTF-?8/i)
+end
+
 default_platform(:ios)
 
 ROOT_DIR = File.expand_path('..', __dir__)
@@ -54,39 +59,21 @@ def generate_workspace
   end
 end
 
-def current_ios_build_number
+def ios_release_version
   project = Xcodeproj::Project.open(XCODEPROJ_PATH)
   target = project.targets.find { |t| t.name == IOS_TARGET }
   UI.user_error!("Target #{IOS_TARGET} not found in #{XCODEPROJ_PATH}") unless target
 
   release_config = target.build_configurations.find { |c| c.name == 'Release' }
-  value = release_config&.build_settings&.[]('CURRENT_PROJECT_VERSION')
-  value.to_i
-end
+  settings = release_config&.build_settings || {}
+  version = settings['MARKETING_VERSION'].to_s.strip
+  build_number = settings['CURRENT_PROJECT_VERSION'].to_s.strip
 
-def set_ios_build_number(build_number)
-  project = Xcodeproj::Project.open(XCODEPROJ_PATH)
-  target = project.targets.find { |t| t.name == IOS_TARGET }
-  UI.user_error!("Target #{IOS_TARGET} not found in #{XCODEPROJ_PATH}") unless target
-
-  target.build_configurations.each do |config|
-    config.build_settings['CURRENT_PROJECT_VERSION'] = build_number.to_s
+  if version.empty? || build_number.empty?
+    UI.user_error!("Missing MARKETING_VERSION or CURRENT_PROJECT_VERSION for #{IOS_TARGET} (Release) in Project.swift.")
   end
-  project.save
-  UI.message("Set #{IOS_TARGET} CURRENT_PROJECT_VERSION to #{build_number}")
-end
 
-def resolve_next_build_number(bundle_id)
-  explicit = ENV['SANTTY_IOS_BUILD_NUMBER']
-  return explicit.to_i unless explicit.nil? || explicit.empty?
-
-  current = current_ios_build_number
-  latest = latest_testflight_build_number(
-    app_identifier: bundle_id,
-    initial_build_number: 0
-  ).to_i
-
-  [latest + 1, current].max
+  [version, build_number]
 end
 
 platform :ios do
@@ -141,6 +128,9 @@ platform :ios do
       sdk: 'iphoneos*',
       profile_name: appstore_profile_name(bundle_id)
     )
+
+    version, build_number = ios_release_version
+    UI.message("Prepared #{IOS_TARGET} #{version} (#{build_number}) from Project.swift")
   end
 
   desc 'Archive and export the iOS application'
@@ -148,6 +138,9 @@ platform :ios do
     bundle_id, = require_release_identity!
     prepare_release
 
+    version, build_number = ios_release_version
+    UI.message("Building #{IOS_TARGET} #{version} (#{build_number}) from Project.swift")
+
     ipa_path = gym(
       scheme: IOS_SCHEME,
       workspace: WORKSPACE_PATH,
@@ -162,32 +155,14 @@ platform :ios do
       }
     )
     sh(File.join(ROOT_DIR, 'Scripts/strip-ipa-symbols.sh'), ipa_path)
+    ipa_path
   end
 
-  desc 'Build and upload a new iOS beta build to TestFlight'
+  desc 'Build and upload an iOS beta build to TestFlight using the version from Project.swift'
   lane :beta do
     bundle_id, = require_release_identity!
-    prepare_release
     setup_app_store_connect_api_key
-
-    next_build = resolve_next_build_number(bundle_id)
-    set_ios_build_number(next_build)
-
-    ipa_path = gym(
-      scheme: IOS_SCHEME,
-      workspace: WORKSPACE_PATH,
-      configuration: 'Release',
-      output_directory: OUTPUT_DIRECTORY,
-      output_name: 'Santty.ipa',
-      export_method: 'app-store',
-      xcargs: "CURRENT_PROJECT_VERSION=#{next_build}",
-      export_options: {
-        provisioningProfiles: {
-          bundle_id => appstore_profile_name(bundle_id)
-        }
-      }
-    )
-    sh(File.join(ROOT_DIR, 'Scripts/strip-ipa-symbols.sh'), ipa_path)
+    ipa_path = build
 
     upload_to_testflight(
       app_identifier: bundle_id,

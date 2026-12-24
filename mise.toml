@@ -129,24 +129,30 @@ gh release create "v$VERSION" build/Santty.zip build/appcast.xml \
 
 [tasks."bundle:install"]
 description = "Install Ruby gems into vendor/bundle"
-run = "bundle install"
+env = { LANG = "en_US.UTF-8", LANGUAGE = "en_US.UTF-8", LC_ALL = "en_US.UTF-8" }
+run = 'PATH="$(dirname "$(mise which ruby)"):$PATH" bundle install'
 
 [tasks."fastlane:certificates"]
 description = "Fetch iOS signing certificates and provisioning profiles"
-run = "bundle exec fastlane ios certificates"
+env = { LANG = "en_US.UTF-8", LANGUAGE = "en_US.UTF-8", LC_ALL = "en_US.UTF-8" }
+run = 'PATH="$(dirname "$(mise which ruby)"):$PATH" bundle exec fastlane ios certificates'
 
 [tasks."fastlane:update-certificates"]
 description = "Create or repair iOS signing certificates and profiles"
-run = "bundle exec fastlane ios update_certificates"
+env = { LANG = "en_US.UTF-8", LANGUAGE = "en_US.UTF-8", LC_ALL = "en_US.UTF-8" }
+run = 'PATH="$(dirname "$(mise which ruby)"):$PATH" bundle exec fastlane ios update_certificates'
 
 [tasks."fastlane:prepare-release"]
 description = "Generate workspace and apply iOS release signing"
-run = "bundle exec fastlane ios prepare_release"
+env = { LANG = "en_US.UTF-8", LANGUAGE = "en_US.UTF-8", LC_ALL = "en_US.UTF-8" }
+run = 'PATH="$(dirname "$(mise which ruby)"):$(dirname "$(mise which tuist)"):$PATH" bundle exec fastlane ios prepare_release'
 
 [tasks."fastlane:build"]
 description = "Archive and export the iOS app with Fastlane"
-run = "bundle exec fastlane ios build"
+env = { LANG = "en_US.UTF-8", LANGUAGE = "en_US.UTF-8", LC_ALL = "en_US.UTF-8" }
+run = 'PATH="$(dirname "$(mise which ruby)"):$(dirname "$(mise which tuist)"):$PATH" bundle exec fastlane ios build'
 
 [tasks."fastlane:beta"]
 description = "Build and upload an iOS beta build to TestFlight"
-run = "bundle exec fastlane ios beta"
+env = { LANG = "en_US.UTF-8", LANGUAGE = "en_US.UTF-8", LC_ALL = "en_US.UTF-8" }
+run = 'PATH="$(dirname "$(mise which ruby)"):$(dirname "$(mise which tuist)"):$PATH" bundle exec fastlane ios beta'
