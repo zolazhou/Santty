@@ -58,13 +58,16 @@ final class NativeTerminalPaneSession {
     static func herdr(paneID: UUID, driver: GhosttyVTDriver, client: HerdrCoreClient,
                       workingDirectory: String?, binding: HerdrTerminalBinding?, remote: HerdrRemote? = nil,
                       runPending: Bool = false, viewerOnly: Bool = false, controlSocketPath: String? = nil,
+                      navigatorSocketPath: String? = nil,
                       beforeRun: @escaping @MainActor () async throws -> Void) throws -> NativeTerminalPaneSession {
         guard !viewerOnly || binding != nil else { throw Failure.invalidViewer }
         let relay = NativePanePresentationRelay()
         let output = NativeTerminalOutput(driver:driver) { relay.owner?.parsedOutput(reset:$0) }
         let session = HerdrTerminalSession(paneID:paneID,cwd:workingDirectory,binding:binding,remote:remote,
             runPending:runPending,viewerOnly:viewerOnly,client:client,outputFactory:{ _,_ in output },
-            controlSocketPath:remote == nil ? controlSocketPath : nil,displayColors:{ driver.displayColors })
+            controlSocketPath:remote == nil ? controlSocketPath : nil,
+            navigatorSocketPath:remote == nil ? navigatorSocketPath : nil,
+            displayColors:{ driver.displayColors })
         output.bindChecked { [weak session] data in session?.writeInput(data) ?? false }
         _ = session.output // exact endpoint is installed before restoration/replies
         let owner = NativeTerminalPaneSession(paneID:paneID,driver:driver,output:output,

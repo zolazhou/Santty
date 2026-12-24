@@ -105,6 +105,7 @@ final class TerminalPaneController: NSObject, ScrollModePane {
             do {
                 let driver = try GhosttyVTDriver()
                 let launch = try NativeLocalPTYLaunch.productionLocal(paneID:id,controlSocket:CLITransport.socketPath,
+                    navigatorSocket:NvimNavigatorServer.shared.socketPath,
                     context:.current(),workingDirectory:workingDirectory,
                     appVersion:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0")
                 owner = .local(launch:launch,driver:driver)

@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
 
         if !restorationTest {
+            KeybindingSettings.migrateLegacyFocusDefaultsIfNeeded()
             AgentNotifier.shared.onReadMessage = { id in
                 if let message = HerdrCoreClient.shared.agents.messageSnapshots.first(where: { $0.id == id }) {
                     HerdrCoreClient.shared.agents.acknowledge(message)
@@ -142,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !restorationTest {
             CLIControlServer.shared.workspace = workspaceViewController
             CLIControlServer.shared.start()
+            NvimNavigatorServer.shared.workspace = workspaceViewController
+            NvimNavigatorServer.shared.start()
         }
         installMainMenu()
         if !restorationTest, let warning = workspaceViewController.workspacePersistenceError {
@@ -182,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(keybindingSettingsObserver)
         }
         CLIControlServer.shared.stop()
+        NvimNavigatorServer.shared.stop()
     }
 
     private func repairRestoredWindowSizeIfNeeded(_ window: NSWindow) {
@@ -242,10 +246,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.workspaceViewController?.handlePaneNameEvent(event)
             guard event.type == .keyDown else { return event }
 
-            if let action = KeybindingSettings.action(matching: event),
-                self.workspaceViewController?.performKeybindingAction(action) == true
-            {
-                return nil
+            for action in KeybindingSettings.actions(matching: event) {
+                if self.workspaceViewController?.shouldPassKeybindingToTerminal(action, event: event) == true {
+                    return event
+                }
+                if self.workspaceViewController?.performKeybindingAction(action) == true {
+                    return nil
+                }
             }
 
             if self.workspaceViewController?.handleScrollModeKeyEvent(event) == true {

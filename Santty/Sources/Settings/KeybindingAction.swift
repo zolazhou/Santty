@@ -253,13 +253,13 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
         case .focusNextPane:
             .init(.rightBracket, modifiers: [.command])
         case .focusLeftPane:
-            .init(.h, modifiers: [.command])
+            .init(.h, modifiers: [.control])
         case .focusRightPane:
-            .init(.l, modifiers: [.command])
+            .init(.l, modifiers: [.control])
         case .focusAbovePane:
-            .init(.k, modifiers: [.command])
+            .init(.k, modifiers: [.control])
         case .focusBelowPane:
-            .init(.j, modifiers: [.command])
+            .init(.j, modifiers: [.control])
         case .movePaneLeft:
             .init(.h, modifiers: [.option, .command])
         case .movePaneRight:
@@ -271,7 +271,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
         case .newAgentSessionPane, .newBrowserPane, .convertPaneToBrowser, .convertPaneToTerminal:
             nil
         case .focusBrowserLocation:
-            .init(.l, modifiers: [.control])
+            .init(.l, modifiers: [.command])
         case .toggleFloatingPane:
             .init(.f, modifiers: [.command, .shift])
         case .detachPane, .attachDetachedPane:
@@ -295,6 +295,13 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
         }
     }
 
+    var isDirectionalFocusPane: Bool {
+        switch self {
+        case .focusLeftPane, .focusRightPane, .focusAbovePane, .focusBelowPane: true
+        default: false
+        }
+    }
+
     @MainActor
     var shortcutName: KeyboardShortcuts.Name {
         let name = KeyboardShortcuts.Name("Santty.\(rawValue)", initial: defaultShortcut)
@@ -306,6 +313,34 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
 @MainActor
 enum KeybindingSettings {
     static let didChangeNotification = Notification.Name("SanttyKeybindingSettingsDidChange")
+    static let defaultsMigrationVersionKey = "Santty.keybindingDefaultsMigrationVersion"
+    private static let currentDefaultsMigrationVersion = 1
+
+    static func migrateLegacyFocusDefaultsIfNeeded(defaults: UserDefaults = .standard) {
+        guard defaults.integer(forKey: defaultsMigrationVersionKey) < currentDefaultsMigrationVersion
+        else {
+            return
+        }
+
+        let legacyDefaults: [(KeybindingAction, KeyboardShortcuts.Shortcut)] = [
+            (.focusLeftPane, .init(.h, modifiers: [.command])),
+            (.focusRightPane, .init(.l, modifiers: [.command])),
+            (.focusAbovePane, .init(.k, modifiers: [.command])),
+            (.focusBelowPane, .init(.j, modifiers: [.command])),
+            (.focusBrowserLocation, .init(.l, modifiers: [.control])),
+        ]
+
+        for (action, legacyShortcut) in legacyDefaults {
+            let defaultsKey = "KeyboardShortcuts_Santty.\(action.rawValue)"
+            guard defaults.object(forKey: defaultsKey) != nil else { continue }
+            if KeyboardShortcuts.getShortcut(for: action.shortcutName) == legacyShortcut {
+                KeyboardShortcuts.setShortcut(action.defaultShortcut, for: action.shortcutName)
+                KeyboardShortcuts.disable(action.shortcutName)
+            }
+        }
+
+        defaults.set(currentDefaultsMigrationVersion, forKey: defaultsMigrationVersionKey)
+    }
 
     static func shortcut(for action: KeybindingAction) -> KeyboardShortcuts.Shortcut? {
         KeyboardShortcuts.getShortcut(for: action.shortcutName)
@@ -336,14 +371,27 @@ enum KeybindingSettings {
         effectiveShortcut(for: action)?.description
     }
 
-    static func action(matching event: NSEvent) -> KeybindingAction? {
+    static func actions(matching event: NSEvent) -> [KeybindingAction] {
         guard let eventShortcut = KeyboardShortcuts.Shortcut(event: event) else {
-            return nil
+            return []
         }
 
-        return KeybindingAction.allCases.first {
+        return KeybindingAction.allCases.filter {
             effectiveShortcut(for: $0) == eventShortcut
         }
+    }
+
+    static func action(matching event: NSEvent) -> KeybindingAction? {
+        actions(matching: event).first
+    }
+
+    static func isNvimNavigatorChord(_ event: NSEvent) -> Bool {
+        guard let shortcut = KeyboardShortcuts.Shortcut(event: event),
+            shortcut.modifiers == [.control]
+        else {
+            return false
+        }
+        return shortcut.key == .h || shortcut.key == .j || shortcut.key == .k || shortcut.key == .l
     }
 
     static func applyShortcut(for action: KeybindingAction, to menuItem: NSMenuItem) {

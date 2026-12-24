@@ -23,12 +23,14 @@ struct NativeLocalPTYLaunch: Sendable {
 
     /// LOCAL panes only. Preserve the user's actual environment/HOME/startup
     /// policy, unlike the lab allowlist. A remote shell must never use this.
-    static func productionLocal(paneID: UUID, controlSocket: String, context: NativeLocalPTYUserContext,
+    static func productionLocal(paneID: UUID, controlSocket: String, navigatorSocket: String? = nil,
+                                context: NativeLocalPTYUserContext,
                                 workingDirectory: String? = nil, appVersion: String) throws -> Self {
         let shell = context.loginShell, home = context.homeDirectory
         let name = (shell as NSString).lastPathComponent
         guard shell.hasPrefix("/"), !name.isEmpty, name != "/", home.hasPrefix("/"),
-              controlSocket.hasPrefix("/"), !controlSocket.utf8.contains(0) else { throw NativeLocalPTYError.invalidArgument }
+              controlSocket.hasPrefix("/"), !controlSocket.utf8.contains(0),
+              navigatorSocket.map({ $0.hasPrefix("/") && !$0.utf8.contains(0) }) ?? true else { throw NativeLocalPTYError.invalidArgument }
         let cwd = workingDirectory ?? home
         var env = context.environment
         env["HOME"] = home; env["SHELL"] = shell; env["PWD"] = cwd
@@ -42,6 +44,11 @@ struct NativeLocalPTYLaunch: Sendable {
         env["TERM"] = "xterm-256color"; env["COLORTERM"] = "truecolor"
         env["TERM_PROGRAM"] = "Santty"; env["TERM_PROGRAM_VERSION"] = appVersion
         env["SANTTY_PANE_ID"] = paneID.uuidString; env["SANTTY_CONTROL_SOCKET"] = controlSocket
+        if let navigatorSocket {
+            env["SANTTY_NAV_SOCK"] = navigatorSocket
+        } else {
+            env.removeValue(forKey: "SANTTY_NAV_SOCK")
+        }
         // These describe a parent terminal, not the new PTY. The actual cells
         // and pixels arrive in winsize before exec, with normal resize later.
         env.removeValue(forKey: "COLUMNS"); env.removeValue(forKey: "LINES")

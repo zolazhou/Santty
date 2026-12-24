@@ -586,6 +586,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         case #selector(focusLeftPane(_:)), #selector(focusRightPane(_:)),
             #selector(focusAbovePane(_:)), #selector(focusBelowPane(_:)):
             focusedPaneIsTiled && visibleTiledPaneCount > 1
+                && !(NSApp.currentEvent.map {
+                    $0.type == .keyDown && shouldPassFocusNavigationEventToTerminal($0)
+                } ?? false)
         case #selector(newTab(_:)):
             true
         case #selector(renameTab(_:)):
@@ -1310,6 +1313,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 let owner = try NativeTerminalPaneSession.herdr(paneID:id,driver:GhosttyVTDriver(),client:herdrCoreClient,
                     workingDirectory:workingDirectory,binding:binding,remote:kind == nil ? workspaceRemote : remote,
                     runPending:runPending,viewerOnly:viewerOnly,controlSocketPath:CLITransport.socketPath,
+                    navigatorSocketPath:NvimNavigatorServer.shared.socketPath,
                     beforeRun:{ [weak self] in try await self?.flushWorkspaceState() })
                 paneController = TerminalPaneController(id:id,workingDirectory:workingDirectory,session:owner,zoomScale:zoomScale)
             } catch { paneController = TerminalPaneController(id:id,workingDirectory:workingDirectory,initializationError:error,zoomScale:zoomScale) }
@@ -3852,6 +3856,47 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         applyFocusedPaneResponder(forceReactivate: true)
     }
 
+    func shouldPassKeybindingToTerminal(_ action: KeybindingAction, event: NSEvent) -> Bool {
+        guard action.isDirectionalFocusPane else { return false }
+        return shouldPassFocusNavigationEventToTerminal(event)
+    }
+
+    func shouldPassFocusNavigationEventToTerminal(_ event: NSEvent) -> Bool {
+        guard KeybindingSettings.isNvimNavigatorChord(event),
+            let pane = focusedTerminalPaneController,
+            pane.isLive,
+            !pane.isScrollModeActive,
+            !pane.closeHandle.hasBegun,
+            pane.herdrSession == nil || pane.session?.acceptsInput == true,
+            NvimNavigatorServer.shared.isVimActive(for: pane.id)
+        else {
+            return false
+        }
+        if let window = view.window, window.firstResponder !== pane.terminalView?.renderer {
+            return false
+        }
+        return true
+    }
+
+    func handleNvimNavigatorFocus(paneID: PaneID, direction: PaneFocusDirection) {
+        guard view.window?.attachedSheet == nil else { return }
+        let visibleOwners: [WorkspaceTabState] =
+            [selectedTabState].compactMap { $0 } + (sidebar.isVisible ? [sidebar.tab] : [])
+        guard let owner = visibleOwners.first(where: { $0.containsPane(withID: paneID) }),
+            owner.isPaneTiled(paneID),
+            let targetPaneID = directionalTiledPaneTarget(
+                from: paneID,
+                direction: direction,
+                in: owner,
+                acrossWindow: sidebar.isVisible,
+                wrapping: true
+            )
+        else {
+            return
+        }
+        focusPane(withID: targetPaneID)
+    }
+
     @discardableResult
     func performKeybindingAction(_ action: KeybindingAction) -> Bool {
         guard action != .focusBrowserLocation || focusedBrowserPaneController != nil else {
@@ -3864,6 +3909,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
 
         guard command.isEnabled else {
+            if action.isDirectionalFocusPane, focusedTerminalPaneController != nil {
+                return false
+            }
             NSSound.beep()
             return true
         }

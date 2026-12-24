@@ -36,6 +36,7 @@ final class HerdrTerminalSession {
     ) -> any TerminalStreamEndpoint
     private let outputFactory: OutputFactory
     private let controlSocketPath: String?
+    private let navigatorSocketPath: String?
     private let displayColors: @MainActor () -> [String: String]
     private(set) lazy var output: any TerminalStreamEndpoint = outputFactory({ [inputSink] data in
         inputSink.write(data)
@@ -46,10 +47,12 @@ final class HerdrTerminalSession {
     init(paneID: UUID, cwd: String?, binding: HerdrTerminalBinding?, remote: HerdrRemote? = nil,
          runPending: Bool = false, viewerOnly: Bool = false, client: HerdrCoreClient = .shared,
          outputFactory: @escaping OutputFactory, controlSocketPath: String? = nil,
+         navigatorSocketPath: String? = nil,
          displayColors: @escaping @MainActor () -> [String: String] = { [:] }) {
         self.paneID = paneID; self.cwd = cwd; self.binding = binding; self.client = client
         self.remote = remote; self.createResultUnknown = runPending; self.viewerOnly = viewerOnly
         self.outputFactory = outputFactory; self.controlSocketPath = controlSocketPath
+        self.navigatorSocketPath = navigatorSocketPath
         self.displayColors = displayColors
     }
 
@@ -127,6 +130,9 @@ final class HerdrTerminalSession {
                         var environment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Santty",
                                            "SANTTY_PANE_ID": paneID.uuidString]
                         if remote == nil, let controlSocketPath { environment["SANTTY_CONTROL_SOCKET"] = controlSocketPath }
+                        if remote == nil, let navigatorSocketPath {
+                            environment["SANTTY_NAV_SOCK"] = navigatorSocketPath
+                        }
                         var params: [String: Any] = ["keep": true, "no_parent": true,
                             "labels": ["santty-pane": paneID.uuidString], "env": environment]
                         if let remote {
