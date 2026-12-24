@@ -101,9 +101,14 @@ private final class AgentDiffCodeTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         onFocusClick?()
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
         super.mouseDown(with: event)
         if selectedRange().length == 0 {
             onReturnFocusToComposer?()
+        } else if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
         }
     }
 

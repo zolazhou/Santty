@@ -2178,6 +2178,175 @@ final class NativeAgentsHistoryTests: XCTestCase {
     }
 
     @MainActor
+    func testDoubleClickSelectionInTimelineDisplayAndDiffTextViewsRetainsFirstResponderForCopy() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 520, height: 320),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.orderOut(nil) }
+
+        let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 60))
+        composer.isEditable = true
+        composer.isSelectable = true
+        composer.string = "composer draft"
+
+        let displayText = SelectableDisplayTextView()
+        displayText.frame = NSRect(x: 0, y: 80, width: 520, height: 80)
+        displayText.setAttributedContent(NSAttributedString(
+            string: "hello world double click\nsecond line",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        ))
+        var focusStealsToComposer = false
+        displayText.onFocusClick = {
+            if focusStealsToComposer {
+                window.makeFirstResponder(composer)
+            }
+        }
+        displayText.onReturnFocusToComposer = {
+            window.makeFirstResponder(composer)
+        }
+
+        let diffViewer = AgentDiffViewerView(presentationStyle: .timelineCard)
+        diffViewer.frame = NSRect(x: 0, y: 170, width: 520, height: 140)
+        let diffDoc = AgentDiffEngine.buildDocument(from: [
+            AgentFileDiff(path: "Demo.swift", oldText: "let alpha = 1\n", newText: "let bravo = 2\n")
+        ])
+        diffViewer.configure(document: diffDoc, typography: .default)
+        diffViewer.onReturnFocusToComposer = {
+            window.makeFirstResponder(composer)
+        }
+
+        window.contentView?.addSubview(composer)
+        window.contentView?.addSubview(displayText)
+        window.contentView?.addSubview(diffViewer)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(composer)
+
+        var eventNumber = 1
+        func sendMouseClick(
+            at windowPoint: NSPoint,
+            clickCount: Int,
+            timestamp: TimeInterval,
+            dragTo: NSPoint? = nil
+        ) throws {
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: windowPoint,
+                modifierFlags: [],
+                timestamp: timestamp,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: eventNumber,
+                clickCount: clickCount,
+                pressure: 1
+            ))
+            eventNumber += 1
+            if let dragTo {
+                let drag = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: .leftMouseDragged,
+                    location: dragTo,
+                    modifierFlags: [],
+                    timestamp: timestamp + 0.01,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: eventNumber,
+                    clickCount: clickCount,
+                    pressure: 1
+                ))
+                eventNumber += 1
+                NSApp.postEvent(drag, atStart: false)
+            }
+            let up = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: dragTo ?? windowPoint,
+                modifierFlags: [],
+                timestamp: timestamp + 0.02,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: eventNumber,
+                clickCount: clickCount,
+                pressure: 0
+            ))
+            eventNumber += 1
+            NSApp.postEvent(up, atStart: false)
+            window.sendEvent(down)
+        }
+
+        func centerPointInWindow(forCharRange range: NSRange, in textView: NSTextView) -> NSPoint {
+            let lm = textView.layoutManager!
+            let tc = textView.textContainer!
+            lm.ensureLayout(for: tc)
+            let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+            let origin = textView.textContainerOrigin
+            let local = NSPoint(x: origin.x + rect.midX, y: origin.y + rect.midY)
+            return textView.convert(local, to: nil)
+        }
+
+        let helloPoint = centerPointInWindow(forCharRange: NSRange(location: 0, length: 5), in: displayText)
+        let worldPoint = centerPointInWindow(forCharRange: NSRange(location: 6, length: 5), in: displayText)
+        let t0 = ProcessInfo.processInfo.systemUptime
+
+        // 1. Single click without selection returns focus to composer.
+        try sendMouseClick(at: helloPoint, clickCount: 1, timestamp: t0)
+        XCTAssertEqual(displayText.selectedRange().length, 0)
+        XCTAssertTrue(window.firstResponder === composer)
+
+        // 2. Double click selects "hello", reclaims firstResponder, and allows responder-chain Cmd+C copy.
+        try sendMouseClick(at: helloPoint, clickCount: 1, timestamp: t0 + 1.0)
+        try sendMouseClick(at: helloPoint, clickCount: 2, timestamp: t0 + 1.05)
+        XCTAssertGreaterThan(displayText.selectedRange().length, 0)
+        XCTAssertEqual((displayText.string as NSString).substring(with: displayText.selectedRange()), "hello")
+        XCTAssertTrue(
+            window.firstResponder === displayText,
+            "Double-click selection must keep SelectableDisplayTextView as first responder so Cmd+C copies it"
+        )
+
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let responderTextView = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertTrue(responderTextView.validateUserInterfaceItem(copyItem))
+        responderTextView.copy(copyItem)
+        XCTAssertEqual(pasteboard.string(forType: .string), "hello")
+        XCTAssertEqual(displayText.selectedRange().length, 0)
+        XCTAssertTrue(window.firstResponder === composer)
+
+        // 3. Triple click selects the full line and retains firstResponder.
+        try sendMouseClick(at: helloPoint, clickCount: 1, timestamp: t0 + 2.0)
+        try sendMouseClick(at: helloPoint, clickCount: 2, timestamp: t0 + 2.05)
+        try sendMouseClick(at: helloPoint, clickCount: 3, timestamp: t0 + 2.10)
+        XCTAssertTrue((displayText.string as NSString).substring(with: displayText.selectedRange()).hasPrefix("hello world double click"))
+        XCTAssertTrue(window.firstResponder === displayText)
+
+        // 4. Drag-selecting when onFocusClick routes focus to composer (unfocused pane) retains firstResponder.
+        window.makeFirstResponder(composer)
+        focusStealsToComposer = true
+        try sendMouseClick(at: helloPoint, clickCount: 1, timestamp: t0 + 3.0, dragTo: worldPoint)
+        XCTAssertGreaterThan(displayText.selectedRange().length, 0)
+        XCTAssertTrue(window.firstResponder === displayText)
+
+        // 5. Double-clicking inside AgentDiffViewerView's code text view also retains firstResponder for Copy.
+        window.makeFirstResponder(composer)
+        let diffCodeView = try XCTUnwrap(Self.findDescendant(ofType: NSTextView.self, in: diffViewer))
+        let bravoRange = (diffCodeView.string as NSString).range(of: "bravo")
+        XCTAssertNotEqual(bravoRange.location, NSNotFound)
+        let bravoPoint = centerPointInWindow(forCharRange: bravoRange, in: diffCodeView)
+        try sendMouseClick(at: bravoPoint, clickCount: 1, timestamp: t0 + 4.0)
+        try sendMouseClick(at: bravoPoint, clickCount: 2, timestamp: t0 + 4.05)
+        XCTAssertEqual((diffCodeView.string as NSString).substring(with: diffCodeView.selectedRange()), "bravo")
+        XCTAssertTrue(window.firstResponder === diffCodeView)
+        pasteboard.clearContents()
+        XCTAssertTrue(diffCodeView.validateUserInterfaceItem(copyItem))
+        diffCodeView.copy(copyItem)
+        XCTAssertEqual(pasteboard.string(forType: .string), "bravo")
+        XCTAssertTrue(window.firstResponder === composer)
+    }
+
+    @MainActor
     private static func findDescendant<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
         if let match = root as? T { return match }
         for subview in root.subviews {

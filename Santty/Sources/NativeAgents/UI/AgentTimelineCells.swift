@@ -464,6 +464,13 @@ final class SelectableDisplayTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         onFocusClick?()
+        // Reclaim first responder before tracking: click 1 of a double/triple-click
+        // returned focus to the composer on mouseUp (and AppKit only assigns first
+        // responder on clickCount == 1), and focusing an unfocused pane routes focus
+        // to the composer before super.mouseDown tracks a drag.
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
         let downPoint = convert(event.locationInWindow, from: nil)
         let clickedFileLink = fileLink(at: downPoint)?.0
         super.mouseDown(with: event)
@@ -476,6 +483,8 @@ final class SelectableDisplayTextView: NSTextView {
                 }
             }
             onReturnFocusToComposer?()
+        } else if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
         }
     }
 

@@ -1106,7 +1106,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         if let textField = window.firstResponder as? NSTextField, textField.isEditable {
             return false
         }
-        if let displayText = window.firstResponder as? SelectableDisplayTextView {
+        if let displayText = window.firstResponder as? NSTextView, !displayText.isEditable, displayText.isSelectable {
             displayText.setSelectedRange(NSRange(location: 0, length: 0))
         }
         agentPane.focusComposerInput(forceReactivate: true)
@@ -3915,7 +3915,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 return
             }
             if textView.isEditable { return }
-            if textView is SelectableDisplayTextView, textView.selectedRange().length > 0 {
+            if textView.isSelectable, textView.selectedRange().length > 0 {
                 return
             }
         }
