@@ -610,7 +610,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     func testBorderBeamTracksComposerBoundsWithoutInterceptingInput() throws {
         let composer = AgentComposerView(frame: NSRect(x: 0, y: 0, width: 480, height: 120))
         composer.layoutSubtreeIfNeeded()
-        let card = composer.outerCardAnchorView
+        let card = composer.composerCardAnchorView
         XCTAssertFalse(card.subviews.contains { $0 is BorderBeamView })
         card.setBorderBeam(true)
         let beam = try XCTUnwrap(card.subviews.last as? BorderBeamView)
@@ -899,7 +899,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         // dropping clears highlight and attaches files.
         XCTAssertEqual(composer.completionAnchorView.draggingEntered(dragInfo), .copy)
         XCTAssertTrue(composer.isDropHighlighted)
-        XCTAssertEqual(composer.outerCardAnchorView.layer?.borderWidth, 1)
+        XCTAssertEqual(composer.overlayCardAnchorView.layer?.borderWidth, 1)
         XCTAssertEqual(composer.completionAnchorView.layer?.borderWidth, 1.5)
         XCTAssertTrue(composer.completionAnchorView.performDragOperation(dragInfo))
         XCTAssertFalse(composer.isDropHighlighted)
@@ -1012,7 +1012,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         let fileDrag = MockPaneDraggingInfo(pasteboard: filePasteboard)
         XCTAssertEqual(host.draggingEntered(fileDrag), .copy)
         XCTAssertTrue(host.composerView.isDropHighlighted)
-        XCTAssertEqual(host.composerView.outerCardAnchorView.layer?.borderWidth, 1)
+        XCTAssertEqual(host.composerView.overlayCardAnchorView.layer?.borderWidth, 1)
         XCTAssertEqual(host.composerView.completionAnchorView.layer?.borderWidth, 1.5)
 
         host.draggingExited(fileDrag)
@@ -1604,5 +1604,91 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         let threadStart = codexTransport.recordedSent().first { ($0["method"] as? String) == "thread/start" }
         XCTAssertEqual((threadStart?["params"] as? [String: Any])?["model"] as? String, "gpt-5.2-codex")
         await codexAdapter.stop()
+    }
+
+    @MainActor
+    func testComposerAndPaletteAreSeparateCardsWithMatchingSurfaceAndAnimations() async throws {
+        let host = AgentSessionHostView(frame: NSRect(x: 0, y: 0, width: 920, height: 640))
+        let window = NSWindow(
+            contentRect: host.frame,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        let state = AgentThreadState(providerID: .codex, workingDirectory: "/tmp")
+        host.composerView.update(state: state)
+        host.layoutSubtreeIfNeeded()
+
+        let composer = host.composerView
+        let composerCard = composer.composerCardAnchorView
+        let overlayCard = composer.overlayCardAnchorView
+        let restingHeight = composer.frame.height
+        let restingComposerRectInHost = host.convert(composerCard.bounds, from: composerCard)
+
+        // Resting state: only the Composer card is visible; overlay card is hidden and separated.
+        XCTAssertFalse(composer.hasOverlayContent)
+        XCTAssertFalse(composer.isOverlayCardVisible)
+        XCTAssertFalse(composerCard.isDescendant(of: overlayCard))
+        XCTAssertFalse(overlayCard.isDescendant(of: composerCard))
+        XCTAssertEqual(composerCard.layer?.cornerRadius, AgentComposerView.cardCornerRadius)
+        XCTAssertEqual(overlayCard.layer?.cornerRadius, AgentComposerView.cardCornerRadius)
+        XCTAssertEqual(composerCard.layer?.borderColor, overlayCard.layer?.borderColor)
+
+        // Showing Composer Palette reveals the separate overlay card 8pt above Composer without moving Composer.
+        composer.showCommandPalette(page: AgentSessionsPalettePage.emptyPlaceholder())
+        XCTAssertTrue(composer.hasOverlayContent)
+        XCTAssertTrue(composer.isOverlayCardVisible)
+        XCTAssertFalse(composer.embeddedCommandPaletteView.isHidden)
+        XCTAssertGreaterThan(composer.frame.height, restingHeight + 120)
+
+        let expandedComposerRectInHost = host.convert(composerCard.bounds, from: composerCard)
+        let overlayRectInHost = host.convert(overlayCard.bounds, from: overlayCard)
+        XCTAssertEqual(expandedComposerRectInHost.minX, restingComposerRectInHost.minX, accuracy: 0.5)
+        XCTAssertEqual(expandedComposerRectInHost.minY, restingComposerRectInHost.minY, accuracy: 0.5)
+        XCTAssertEqual(expandedComposerRectInHost.width, restingComposerRectInHost.width, accuracy: 0.5)
+        XCTAssertEqual(expandedComposerRectInHost.height, restingComposerRectInHost.height, accuracy: 0.5)
+        XCTAssertEqual(
+            expandedComposerRectInHost.minY - overlayRectInHost.maxY,
+            AgentComposerView.overlaySpacing,
+            accuracy: 0.5,
+            "Palette card should float cleanly above Composer with a dedicated gap"
+        )
+
+        // Transparent gap between Palette and Composer passes hit-testing through to timeline.
+        let gapPointInHost = NSPoint(
+            x: overlayRectInHost.midX,
+            y: overlayRectInHost.maxY + AgentComposerView.overlaySpacing / 2
+        )
+        XCTAssertNil(composer.hitTest(gapPointInHost))
+
+        // Rapid close and reopen should settle cleanly without lingering snapshot layers or broken opacity.
+        composer.hideCommandPalette()
+        XCTAssertFalse(composer.hasOverlayContent)
+        XCTAssertFalse(composer.isOverlayCardVisible)
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isHidden)
+        XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
+
+        composer.showCommandPalette(page: AgentSessionsPalettePage.emptyPlaceholder())
+        XCTAssertTrue(composer.hasOverlayContent)
+        XCTAssertTrue(composer.isOverlayCardVisible)
+
+        try await Task.sleep(for: .milliseconds(280))
+        XCTAssertEqual(composer.embeddedCommandPaletteView.alphaValue, 1, accuracy: 0.01)
+
+        composer.hideCommandPalette()
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertFalse(composer.hasOverlayContent)
+        XCTAssertFalse(composer.isOverlayCardVisible)
+        let finalComposerRectInHost = host.convert(composerCard.bounds, from: composerCard)
+        XCTAssertEqual(finalComposerRectInHost.minY, restingComposerRectInHost.minY, accuracy: 0.5)
+        XCTAssertEqual(finalComposerRectInHost.height, restingComposerRectInHost.height, accuracy: 0.5)
     }
 }

@@ -46,6 +46,7 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
     var onResolution: ((String, AgentQuestionResolution) -> Void)?
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
+    var onWillCollapse: (() -> Void)?
     var onContentChange: (() -> Void)?
 
     var hasPendingQuestion: Bool {
@@ -190,6 +191,9 @@ final class AgentQuestionPanelView: NSView, NSTextFieldDelegate {
             guard next == nil, let view = window?.firstResponder as? NSView else { return false }
             return view.isDescendant(of: self)
         }()
+        if (next == nil || next?.questions.isEmpty == true), currentRequest != nil {
+            onWillCollapse?()
+        }
         isHidden = (next == nil)
 
         guard let next, !next.questions.isEmpty else {

@@ -108,6 +108,7 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
     private(set) var typography: AgentPaneTypography = .default
 
     var onSelect: ((AgentCompletionItem) -> Void)?
+    var onWillCollapse: (() -> Void)?
     var onLayoutNeeded: (() -> Void)?
 
     override var isFlipped: Bool { true }
@@ -206,6 +207,9 @@ final class AgentComposerCompletionPanelView: NSView, NSTableViewDataSource, NST
 
     func close() {
         let wasShown = isShown
+        if wasShown {
+            onWillCollapse?()
+        }
         items = []
         selectedIndex = 0
         isHidden = true

@@ -840,8 +840,8 @@ final class AgentActivityTimelineTests: XCTestCase {
             "Timeline scroll inset should reserve composer height plus bottom breathing padding"
         )
 
-        // Composer outer card uses within-window frosted glass strictly inside its rounded border
-        let glassView = host.composerView.outerCardAnchorView.subviews.first { $0 is NSVisualEffectView } as? NSVisualEffectView
+        // Composer card uses within-window frosted material strictly inside its rounded border (no NSGlassEffectView)
+        let glassView = host.composerView.composerCardAnchorView.subviews.first { $0 is NSVisualEffectView } as? NSVisualEffectView
         XCTAssertNotNil(glassView)
         XCTAssertEqual(glassView?.blendingMode, .withinWindow)
         XCTAssertEqual(glassView?.state, .active)
@@ -886,10 +886,12 @@ final class AgentActivityTimelineTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(host.timelineView.frame, expectedContent)
-        XCTAssertTrue(host.approvalPanelView.superview === host.composerView.outerCardAnchorView)
+        XCTAssertTrue(host.approvalPanelView.superview === host.composerView.overlayCardAnchorView)
         XCTAssertFalse(host.approvalPanelView.isHidden)
         XCTAssertGreaterThan(host.approvalPanelView.frame.height, 0)
-        XCTAssertLessThanOrEqual(host.approvalPanelView.frame.maxY, host.composerView.completionAnchorView.frame.minY)
+        let approvalInHost = host.convert(host.approvalPanelView.bounds, from: host.approvalPanelView)
+        let composerCardInHost = host.convert(host.composerView.composerCardAnchorView.bounds, from: host.composerView.composerCardAnchorView)
+        XCTAssertLessThanOrEqual(approvalInHost.maxY, composerCardInHost.minY)
         XCTAssertGreaterThan(host.composerView.frame.height, composerHeightBeforeApproval)
         XCTAssertEqual(
             host.timelineView.bottomDockInset,
@@ -1109,7 +1111,7 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertLessThan(frameWithApproval.minY, frameBeforeApproval.minY)
         XCTAssertEqual(
             frameWithApproval.height - frameBeforeApproval.height,
-            ceil(host.approvalPanelView.frame.height),
+            ceil(host.approvalPanelView.frame.height) + AgentComposerView.overlaySpacing,
             accuracy: 1.5
         )
         XCTAssertEqual(host.timelineView.bottomBlurOverlayOpacity, 1.0, accuracy: 0.001)

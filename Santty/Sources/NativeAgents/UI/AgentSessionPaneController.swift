@@ -53,6 +53,9 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         composerView.textView.onPerformFontKeyEquivalent = { [weak self] event in
             self?.performFontKeyEquivalent(event) ?? false
         }
+        composerView.onOverlayTransition = { [weak self] request in
+            self?.performComposerOverlayTransition(request)
+        }
         registerForDraggedTypes(AgentComposerFileDrop.draggedTypes)
         updateAppearance()
     }
@@ -211,13 +214,13 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         )
         let composerH: CGFloat
         if composerView.isCommandPaletteVisible {
-            let maxPaletteH = max(0, maxAvailableForComposer - restingComposerH)
+            let maxPaletteH = max(0, maxAvailableForComposer - restingComposerH - AgentComposerView.overlaySpacing)
             composerH = min(
                 composerView.preferredHeight(forWidth: contentBounds.width, maxPaletteHeight: maxPaletteH),
                 maxAvailableForComposer
             )
         } else if composerView.isShowingEmbeddedCompletion {
-            let maxCompletionH = max(0, maxAvailableForComposer - restingComposerH)
+            let maxCompletionH = max(0, maxAvailableForComposer - restingComposerH - AgentComposerView.overlaySpacing)
             composerH = min(
                 composerView.preferredHeight(forWidth: contentBounds.width, maxCompletionHeight: maxCompletionH),
                 maxAvailableForComposer
@@ -226,6 +229,58 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
             composerH = dockedComposerH
         }
         return ChromeHeights(header: headerH, dockedComposer: dockedComposerH, composer: composerH)
+    }
+
+    private func performComposerOverlayTransition(_ request: AgentComposerView.OverlayTransitionRequest) {
+        let contentBounds = bounds.insetBy(dx: SanttyMetrics.nativeContentInset, dy: SanttyMetrics.nativeContentInset)
+        guard contentBounds.width > 0, contentBounds.height > 0 else {
+            request.complete()
+            composerView.updateAppearance()
+            needsLayout = true
+            return
+        }
+
+        let chrome = computedChromeHeights(in: contentBounds)
+        lastChromeHeights = chrome
+        let targetComposerFrame = NSRect(
+            x: contentBounds.minX,
+            y: contentBounds.maxY - chrome.composer,
+            width: contentBounds.width,
+            height: chrome.composer
+        )
+
+        let shouldAnimate = request.animated
+            && window != nil
+            && window?.isVisible == true
+            && !isHiddenOrHasHiddenAncestor
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            composerView.frame = targetComposerFrame
+            CATransaction.commit()
+        }
+
+        let complete = request.complete
+        if shouldAnimate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = request.duration
+                context.timingFunction = request.timingFunction
+                request.applyTransition(targetComposerFrame, true)
+            } completionHandler: {
+                MainActor.assumeIsolated {
+                    complete()
+                }
+            }
+        } else {
+            request.applyTransition(targetComposerFrame, false)
+            complete()
+        }
+
+        timelineView.setContentInsets(top: chrome.header, bottom: chrome.dockedComposer, deferScrollToLayout: true)
     }
 
     func setNeedsLayoutIfChromeChanged() {

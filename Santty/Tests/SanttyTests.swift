@@ -758,8 +758,7 @@ final class SanttyTests: XCTestCase {
         let actions = review.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
         XCTAssertEqual(actions.count, 4)
         let backgrounds: [NSView] = [
-            toolbar, toolbar.agentStatusButton, tab, detached,
-            composer.outerCardAnchorView, picker,
+            toolbar, toolbar.agentStatusButton, tab, detached, picker,
         ]
         for style in [AppAppearanceSettings.UIStyle.liquidGlass, .traditional] {
             AppAppearanceSettings.uiStyle = style
@@ -775,15 +774,9 @@ final class SanttyTests: XCTestCase {
                 let effects = view.subviews.compactMap { $0 as? NSGlassEffectView }
                 XCTAssertEqual(effects.count, glass ? 1 : 0, "\(view)")
                 if let effect = effects.first {
-                    XCTAssertEqual(effect.style, view === composer.outerCardAnchorView ? .clear : .regular)
+                    XCTAssertEqual(effect.style, .regular)
                     XCTAssertEqual(effect.frame, view === toolbar ? toolbar.workspaceSwitcher.frame : view.bounds)
                     XCTAssertNil(effect.hitTest(.zero))
-                    if view === composer.outerCardAnchorView {
-                        composer.showCommandPalette(page: AgentSessionsPalettePage.emptyPlaceholder())
-                        XCTAssertEqual(effect.style, .regular)
-                        composer.hideCommandPalette()
-                        XCTAssertEqual(effect.style, .clear)
-                    }
                 }
             }
             for button in actions + viewer.reviewButtons + [git, close] {
@@ -795,16 +788,31 @@ final class SanttyTests: XCTestCase {
                     XCTAssertEqual(button.layer?.cornerRadius, button.bounds.height / 2)
                 }
             }
-            let vibrancy = try XCTUnwrap(composer.outerCardAnchorView.subviews.first { $0 is NSVisualEffectView })
-            XCTAssertEqual(vibrancy.isHidden, glass)
-            let inner = composer.completionAnchorView
-            XCTAssertFalse(inner.subviews.contains { $0 is NSGlassEffectView })
+
+            // Composer and Palette use the same non-glass frosted surface in both styles.
+            let composerCard = composer.composerCardAnchorView
+            let overlayCard = composer.overlayCardAnchorView
+            XCTAssertFalse(composerCard.subviews.contains { $0 is NSGlassEffectView })
+            XCTAssertFalse(overlayCard.subviews.contains { $0 is NSGlassEffectView })
+            let composerVibrancy = try XCTUnwrap(composerCard.subviews.first { $0 is NSVisualEffectView } as? NSVisualEffectView)
+            let overlayVibrancy = try XCTUnwrap(overlayCard.subviews.first { $0 is NSVisualEffectView } as? NSVisualEffectView)
+            XCTAssertFalse(composerVibrancy.isHidden)
+            XCTAssertFalse(overlayVibrancy.isHidden)
+            XCTAssertEqual(composerVibrancy.material, overlayVibrancy.material)
+            XCTAssertEqual(composerVibrancy.blendingMode, overlayVibrancy.blendingMode)
+            XCTAssertEqual(composerCard.layer?.cornerRadius, AgentComposerView.cardCornerRadius)
+            XCTAssertEqual(overlayCard.layer?.cornerRadius, AgentComposerView.cardCornerRadius)
+            XCTAssertEqual(composerCard.layer?.borderWidth, 1)
+            XCTAssertEqual(overlayCard.layer?.borderWidth, 1)
+            XCTAssertEqual(composerCard.layer?.borderColor, AgentComposerView.surfaceBorderColor.cgColor)
+            XCTAssertEqual(overlayCard.layer?.borderColor, AgentComposerView.surfaceBorderColor.cgColor)
+
             composer.setPaneFileDragActive(true)
-            XCTAssertEqual(inner.layer?.borderWidth, 1.5)
+            XCTAssertEqual(composerCard.layer?.borderWidth, 1.5)
+            XCTAssertEqual(overlayCard.layer?.borderWidth, 1)
             composer.setPaneFileDragActive(false)
-            XCTAssertEqual(inner.layer?.backgroundColor, glass ? nil : NSColor.white.withAlphaComponent(0.085).cgColor)
-            XCTAssertEqual(inner.layer?.borderColor, NSColor.white.withAlphaComponent(glass ? 0.18 : 0.13).cgColor)
-            XCTAssertEqual(inner.layer?.borderWidth, 1)
+            XCTAssertEqual(composerCard.layer?.borderColor, AgentComposerView.surfaceBorderColor.cgColor)
+            XCTAssertEqual(composerCard.layer?.borderWidth, 1)
         }
     }
 

@@ -1614,37 +1614,101 @@ private final class AgentComposerAttachmentItemView: NSView {
     }
 }
 
-/// Two-tier elevated AppKit Composer:
-/// - Darker outer frosted-glass shell (`outerCardView`): tightly frames the inner input card at rest,
-///   and expands upward to host embedded permission approvals (`AgentApprovalPanelView`), inline `@`
-///   file completions (`AgentComposerCompletionPanelView`), or the embedded `CommandPaletteView`
-///   (`/` Commands, `$` Skills, `/sessions`).
-/// - Rounded input card: optional top dropped-files strip + multiline IME-safe text view
-///   + footer bar with searchable Model/Reasoning pill, Permission mode selector, and Send/Stop button.
+/// Floating AppKit Composer with separate Composer and Overlay (Palette / Completion / Approval / Question) cards:
+/// - Both cards share the same iOS-matched frosted dark surface (`NSVisualEffectView` + dark neutral tint + hairline border + soft shadow),
+///   without Liquid Glass (`NSGlassEffectView`) or a heavy outer wrapper frame.
+/// - The Composer card stays fixed and single-layer at the bottom; when Palette, inline `@` Completion,
+///   Approval, or Question is active, a separate floating card animates cleanly `8pt` above the Composer.
 @MainActor
 final class AgentComposerView: NSView {
+    enum OverlayContentKind: Equatable {
+        case none
+        case commandPalette
+        case completion
+        case approval
+        case question
+    }
+
+    struct OverlayTransitionRequest {
+        let animated: Bool
+        let duration: TimeInterval
+        let timingFunction: CAMediaTimingFunction
+        let applyTransition: @MainActor (_ targetComposerFrame: NSRect, _ animated: Bool) -> Void
+        let complete: @MainActor @Sendable () -> Void
+    }
+
+    private struct ClosingOverlaySnapshot {
+        let shadowLayer: CALayer
+        let frameInComposer: NSRect
+        let fromKind: OverlayContentKind
+    }
+
+    private struct ClosingPanelSnapshot {
+        let layer: CALayer
+        let fromKind: OverlayContentKind
+    }
+
+    private struct LayoutMetrics {
+        let cardX: CGFloat
+        let cardW: CGFloat
+        let overlayH: CGFloat
+        let composerY: CGFloat
+        let composerH: CGFloat
+    }
+
     static let maxCardWidth: CGFloat = 780
     static let preferredEmbeddedPaletteHeight: CGFloat = 336
-    private static let innerInset: CGFloat = 4
+    static let cardCornerRadius: CGFloat = 16
+    static let overlaySpacing: CGFloat = 8
+    static let surfaceTintColor = NSColor(
+        srgbRed: 28.0 / 255.0,
+        green: 28.0 / 255.0,
+        blue: 30.0 / 255.0,
+        alpha: 0.58
+    )
+    static let surfaceBorderColor = NSColor.white.withAlphaComponent(0.14)
+    private static let openAnimationDuration: TimeInterval = 0.20
+    private static let closeAnimationDuration: TimeInterval = 0.16
+    private static let switchAnimationDuration: TimeInterval = 0.18
+    private static let overlaySlideOffset: CGFloat = 10
 
-    // Outer container (darker glass layer) & embedded approval / file completion / command palette
-    private let outerCardView = FlippedContainerView()
-    private let outerGlassView = NSVisualEffectView()
-    private let outerTintView = NSView()
+    // Separate floating overlay card (Palette / Completion / Approval / Question) above Composer
+    private let overlayShadowView = FlippedContainerView()
+    private let overlayCardView = FlippedContainerView()
+    private let overlayBackdropView = NSVisualEffectView()
+    private let overlayTintView = NSView()
     private var isFloatingPane = false
     let approvalPanelView = AgentApprovalPanelView(presentationMode: .embedded)
     let questionPanelView = AgentQuestionPanelView(presentationMode: .embedded)
     let completionPanelView = AgentComposerCompletionPanelView(presentationMode: .embedded)
     let embeddedCommandPaletteView = CommandPaletteView(presentationMode: .embedded)
-    private(set) var isCommandPaletteVisible = false {
-        didSet { updateAppearance() }
+    private(set) var isCommandPaletteVisible = false
+    private var displayedOverlayContent: OverlayContentKind = .none
+    private var pendingClosingOverlaySnapshot: ClosingOverlaySnapshot?
+    private var pendingClosingPanelSnapshot: ClosingPanelSnapshot?
+    private var activeClosingOverlayLayer: CALayer?
+    private var activeClosingPanelLayer: CALayer?
+    private var overlayTransitionToken: UInt = 0
+
+    var activeOverlayContent: OverlayContentKind {
+        if isCommandPaletteVisible { return .commandPalette }
+        if !completionPanelView.items.isEmpty { return .completion }
+        if approvalPanelView.hasPendingApproval { return .approval }
+        if questionPanelView.hasPendingQuestion { return .question }
+        return .none
     }
+    var hasOverlayContent: Bool { activeOverlayContent != .none }
+    var isOverlayCardVisible: Bool { !overlayShadowView.isHidden && hasOverlayContent }
+
     var isShowingEmbeddedCompletion: Bool { !isCommandPaletteVisible && !completionPanelView.items.isEmpty }
     var isShowingEmbeddedApproval: Bool { !isCommandPaletteVisible && completionPanelView.items.isEmpty && approvalPanelView.hasPendingApproval }
     var isShowingEmbeddedQuestion: Bool { !isCommandPaletteVisible && completionPanelView.items.isEmpty && !approvalPanelView.hasPendingApproval && questionPanelView.hasPendingQuestion }
 
-    // Inner elevated input card
-    private let innerCardView = AgentComposerDropCardView()
+    // Standalone floating Composer input card
+    private let composerShadowView = FlippedContainerView()
+    private let composerCardView = AgentComposerDropCardView()
+    private let composerBackdropView = NSVisualEffectView()
+    private let composerTintView = NSView()
     private let attachmentScrollView = NSScrollView()
     private let attachmentContentView = FlippedContainerView()
     private let attachmentDividerView = NSView()
@@ -1652,7 +1716,7 @@ final class AgentComposerView: NSView {
     private let scrollView = NSScrollView()
     let textView: AgentComposerTextView
 
-    // Footer controls inside inner card
+    // Footer controls inside Composer card
     private let modelPill = AgentComposerPillControl()
     private let contextUsageView = AgentComposerContextUsageView()
     private let subscriptionPill = AgentComposerPillControl()
@@ -1669,7 +1733,7 @@ final class AgentComposerView: NSView {
     private var hasContextUsage = false
     private var isBusy = false
     private var paneDragActive = false
-    private var innerCardDragActive = false
+    private var composerCardDragActive = false
     private var textViewDragActive = false
     private(set) var isDropHighlighted = false
     private(set) var attachments: [AgentPromptAttachment] = []
@@ -1679,8 +1743,9 @@ final class AgentComposerView: NSView {
     var modelPickerAnchorView: NSView { modelPill }
     var contextUsageAnchorView: NSView { contextUsageView }
     var permissionPickerAnchorView: NSView { permissionPill }
-    var completionAnchorView: NSView { innerCardView }
-    var outerCardAnchorView: NSView { outerCardView }
+    var completionAnchorView: NSView { composerCardView }
+    var composerCardAnchorView: NSView { composerCardView }
+    var overlayCardAnchorView: NSView { overlayCardView }
 
     var isContextUsageVisible: Bool { !contextUsageView.isHidden && contextUsageView.frame.width > 0 }
     var contextUsageToolTip: String? { contextUsageView.toolTip }
@@ -1698,6 +1763,7 @@ final class AgentComposerView: NSView {
     var onOpenPermissionPicker: (() -> Void)?
     var onCyclePermissionMode: (() -> Void)?
     var onHeightChange: (() -> Void)?
+    var onOverlayTransition: ((OverlayTransitionRequest) -> Void)?
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
     var onCommandPaletteDismiss: ((_ restoreFocus: Bool) -> Void)?
@@ -1717,6 +1783,7 @@ final class AgentComposerView: NSView {
 
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = false
         configureSubviews()
         updateAppearance()
     }
@@ -1724,37 +1791,68 @@ final class AgentComposerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    private static func configureSurfaceCard(
+        shadowView: NSView,
+        cardView: NSView,
+        backdropView: NSVisualEffectView,
+        tintView: NSView
+    ) {
+        shadowView.wantsLayer = true
+        shadowView.layer?.masksToBounds = false
+
+        cardView.wantsLayer = true
+        cardView.layer?.cornerRadius = Self.cardCornerRadius
+        cardView.layer?.cornerCurve = .continuous
+        cardView.layer?.masksToBounds = true
+        shadowView.addSubview(cardView)
+
+        backdropView.blendingMode = .withinWindow
+        backdropView.material = .hudWindow
+        backdropView.state = .active
+        backdropView.autoresizingMask = [.width, .height]
+        cardView.addSubview(backdropView)
+
+        tintView.wantsLayer = true
+        tintView.autoresizingMask = [.width, .height]
+        cardView.addSubview(tintView)
+    }
+
     private func configureSubviews() {
-        outerCardView.wantsLayer = true
-        outerCardView.layer?.cornerRadius = 16
-        outerCardView.layer?.masksToBounds = true
-        addSubview(outerCardView)
-
-        outerGlassView.blendingMode = .withinWindow
-        outerGlassView.material = .hudWindow
-        outerGlassView.state = .active
-        outerCardView.addSubview(outerGlassView)
-
-        outerTintView.wantsLayer = true
-        outerCardView.addSubview(outerTintView)
+        Self.configureSurfaceCard(
+            shadowView: overlayShadowView,
+            cardView: overlayCardView,
+            backdropView: overlayBackdropView,
+            tintView: overlayTintView
+        )
+        overlayShadowView.isHidden = true
+        addSubview(overlayShadowView)
 
         approvalPanelView.isHidden = true
+        approvalPanelView.onWillCollapse = { [weak self] in
+            self?.prepareClosingSnapshotsIfActive(.approval)
+        }
         approvalPanelView.onContentChange = { [weak self] in
             self?.handleApprovalContentChange()
         }
-        outerCardView.addSubview(approvalPanelView)
+        overlayCardView.addSubview(approvalPanelView)
 
         questionPanelView.isHidden = true
+        questionPanelView.onWillCollapse = { [weak self] in
+            self?.prepareClosingSnapshotsIfActive(.question)
+        }
         questionPanelView.onContentChange = { [weak self] in
             self?.handleQuestionContentChange()
         }
-        outerCardView.addSubview(questionPanelView)
+        overlayCardView.addSubview(questionPanelView)
 
         completionPanelView.isHidden = true
+        completionPanelView.onWillCollapse = { [weak self] in
+            self?.prepareClosingSnapshotsIfActive(.completion)
+        }
         completionPanelView.onLayoutNeeded = { [weak self] in
             self?.handleCompletionContentChange()
         }
-        outerCardView.addSubview(completionPanelView)
+        overlayCardView.addSubview(completionPanelView)
 
         embeddedCommandPaletteView.isHidden = true
         // AppKit still solves the hidden palette's internal constraints when the pane changes parents.
@@ -1768,18 +1866,21 @@ final class AgentComposerView: NSView {
         embeddedCommandPaletteView.onPerformCommand = { [weak self] command in
             self?.onCommandPalettePerformCommand?(command)
         }
-        outerCardView.addSubview(embeddedCommandPaletteView)
+        overlayCardView.addSubview(embeddedCommandPaletteView)
 
-        innerCardView.wantsLayer = true
-        innerCardView.layer?.cornerRadius = 13
-        innerCardView.layer?.masksToBounds = true
-        innerCardView.onFileDragActiveChange = { [weak self] active in
-            self?.setInnerCardDragActive(active)
+        Self.configureSurfaceCard(
+            shadowView: composerShadowView,
+            cardView: composerCardView,
+            backdropView: composerBackdropView,
+            tintView: composerTintView
+        )
+        composerCardView.onFileDragActiveChange = { [weak self] active in
+            self?.setComposerCardDragActive(active)
         }
-        innerCardView.onFileDrop = { [weak self] urls in
+        composerCardView.onFileDrop = { [weak self] urls in
             self?.handleDroppedFileURLs(urls) ?? false
         }
-        outerCardView.addSubview(innerCardView)
+        addSubview(composerShadowView)
 
         attachmentScrollView.drawsBackground = false
         attachmentScrollView.contentView.drawsBackground = false
@@ -1790,11 +1891,11 @@ final class AgentComposerView: NSView {
         attachmentScrollView.scrollerStyle = .overlay
         attachmentScrollView.documentView = attachmentContentView
         attachmentScrollView.isHidden = true
-        innerCardView.addSubview(attachmentScrollView)
+        composerCardView.addSubview(attachmentScrollView)
 
         attachmentDividerView.wantsLayer = true
         attachmentDividerView.isHidden = true
-        innerCardView.addSubview(attachmentDividerView)
+        composerCardView.addSubview(attachmentDividerView)
 
         textView.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         textView.textColor = SanttyColors.textPrimary
@@ -1849,21 +1950,21 @@ final class AgentComposerView: NSView {
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.documentView = textView
-        innerCardView.addSubview(scrollView)
+        composerCardView.addSubview(scrollView)
 
         modelPill.toolTip = "Select Agent, Model & Thinking Level (⌘/)"
         modelPill.onPress = { [weak self] in
             self?.onFocusRequest?()
             self?.onOpenModelPicker?()
         }
-        innerCardView.addSubview(modelPill)
+        composerCardView.addSubview(modelPill)
 
         contextUsageView.isHidden = true
         contextUsageView.onPress = { [weak self] in
             self?.onFocusRequest?()
             self?.onOpenContextUsage?()
         }
-        innerCardView.addSubview(contextUsageView)
+        composerCardView.addSubview(contextUsageView)
 
         subscriptionPill.isHidden = true
         subscriptionPill.setAccessibilityElement(true)
@@ -1872,14 +1973,14 @@ final class AgentComposerView: NSView {
             self?.onFocusRequest?()
             self?.onOpenSubscriptionUsage?()
         }
-        innerCardView.addSubview(subscriptionPill)
+        composerCardView.addSubview(subscriptionPill)
 
         permissionPill.toolTip = "Permissions (⇧Tab to cycle, ⌘⇧L for menu)"
         permissionPill.onPress = { [weak self] in
             self?.onFocusRequest?()
             self?.onOpenPermissionPicker?()
         }
-        innerCardView.addSubview(permissionPill)
+        composerCardView.addSubview(permissionPill)
 
         sendButton.isBordered = false
         sendButton.refusesFirstResponder = true
@@ -1889,7 +1990,7 @@ final class AgentComposerView: NSView {
         sendButton.imageScaling = .scaleProportionallyDown
         sendButton.target = self
         sendButton.action = #selector(sendOrStopTapped)
-        innerCardView.addSubview(sendButton)
+        composerCardView.addSubview(sendButton)
     }
 
     @discardableResult
@@ -2044,9 +2145,9 @@ final class AgentComposerView: NSView {
         handleDroppedFileURLs(urls)
     }
 
-    private func setInnerCardDragActive(_ active: Bool) {
-        guard innerCardDragActive != active else { return }
-        innerCardDragActive = active
+    private func setComposerCardDragActive(_ active: Bool) {
+        guard composerCardDragActive != active else { return }
+        composerCardDragActive = active
         refreshDropHighlight()
     }
 
@@ -2057,7 +2158,7 @@ final class AgentComposerView: NSView {
     }
 
     private func refreshDropHighlight() {
-        let next = paneDragActive || innerCardDragActive || textViewDragActive
+        let next = paneDragActive || composerCardDragActive || textViewDragActive
         guard isDropHighlighted != next else { return }
         isDropHighlighted = next
         updateAppearance()
@@ -2065,7 +2166,7 @@ final class AgentComposerView: NSView {
 
     private func handleDroppedFileURLs(_ urls: [URL]) -> Bool {
         paneDragActive = false
-        innerCardDragActive = false
+        composerCardDragActive = false
         textViewDragActive = false
         refreshDropHighlight()
         let accepted = addAttachments(urls: urls)
@@ -2094,51 +2195,394 @@ final class AgentComposerView: NSView {
         contextUsageView.onPress?()
     }
 
-    /// Presents a `CommandPalettePage` directly inside the Composer's darker outer layer above the input card.
+    /// Presents a `CommandPalettePage` inside the separate floating overlay card above the Composer.
     func showCommandPalette(page: CommandPalettePage, initialQuery: String = "") {
         embeddedCommandPaletteView.resetToRoot()
         isCommandPaletteVisible = true
-        syncOuterLayerExpansionVisibility()
         embeddedCommandPaletteView.activateEmbeddedSession()
-        needsLayout = true
-        onHeightChange?()
-        superview?.layoutSubtreeIfNeeded()
+        transitionOverlayContent(animated: true)
         embeddedCommandPaletteView.pushPage(page, standalone: true, initialQuery: initialQuery)
     }
 
-    /// Collapses and deactivates the embedded Command Palette inside the Composer's outer layer.
+    /// Dismisses and deactivates the floating Command Palette card above the Composer.
     func hideCommandPalette() {
         guard isCommandPaletteVisible else { return }
+        prepareClosingSnapshotsIfActive(.commandPalette)
         isCommandPaletteVisible = false
         embeddedCommandPaletteView.deactivateEmbeddedSession()
-        syncOuterLayerExpansionVisibility()
-        needsLayout = true
-        onHeightChange?()
+        transitionOverlayContent(animated: true)
     }
 
     private func handleApprovalContentChange() {
-        syncOuterLayerExpansionVisibility()
-        needsLayout = true
-        onHeightChange?()
+        transitionOverlayContent(animated: true)
     }
 
     private func handleQuestionContentChange() {
-        syncOuterLayerExpansionVisibility()
-        needsLayout = true
-        onHeightChange?()
+        transitionOverlayContent(animated: true)
     }
 
     private func handleCompletionContentChange() {
-        syncOuterLayerExpansionVisibility()
-        needsLayout = true
-        onHeightChange?()
+        transitionOverlayContent(animated: true)
     }
 
-    private func syncOuterLayerExpansionVisibility() {
+    private func panelView(for kind: OverlayContentKind) -> NSView? {
+        switch kind {
+        case .none: nil
+        case .commandPalette: embeddedCommandPaletteView
+        case .completion: completionPanelView
+        case .approval: approvalPanelView
+        case .question: questionPanelView
+        }
+    }
+
+    private var canAnimateTransitions: Bool {
+        window != nil
+            && window?.isVisible == true
+            && !isHiddenOrHasHiddenAncestor
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func prepareClosingSnapshotsIfActive(_ kind: OverlayContentKind) {
+        guard displayedOverlayContent == kind else { return }
+        if let overlaySnapshot = captureOverlayCardSnapshot(for: kind) {
+            pendingClosingOverlaySnapshot = overlaySnapshot
+        }
+        if let panelSnapshot = capturePanelSnapshot(for: kind) {
+            pendingClosingPanelSnapshot = panelSnapshot
+        }
+    }
+
+    private func captureOverlayCardSnapshot(for kind: OverlayContentKind) -> ClosingOverlaySnapshot? {
+        guard !overlayShadowView.isHidden,
+              overlayCardView.bounds.width > 1,
+              overlayCardView.bounds.height > 1,
+              canAnimateTransitions else {
+            return nil
+        }
+        guard let rep = overlayCardView.bitmapImageRepForCachingDisplay(in: overlayCardView.bounds) else { return nil }
+        overlayCardView.cacheDisplay(in: overlayCardView.bounds, to: rep)
+        guard let cgImage = rep.cgImage else { return nil }
+
+        let scale = window?.backingScaleFactor ?? 2
+        let shadowLayer = CALayer()
+        shadowLayer.isGeometryFlipped = true
+        shadowLayer.masksToBounds = false
+        shadowLayer.frame = overlayShadowView.frame
+        shadowLayer.shadowColor = NSColor.black.cgColor
+        shadowLayer.shadowOpacity = 0.38
+        shadowLayer.shadowRadius = 14
+        shadowLayer.shadowOffset = CGSize(width: 0, height: -4)
+        shadowLayer.shadowPath = CGPath(
+            roundedRect: CGRect(origin: .zero, size: overlayShadowView.frame.size),
+            cornerWidth: Self.cardCornerRadius,
+            cornerHeight: Self.cardCornerRadius,
+            transform: nil
+        )
+
+        let cardLayer = CALayer()
+        cardLayer.frame = CGRect(origin: .zero, size: overlayShadowView.frame.size)
+        cardLayer.cornerRadius = Self.cardCornerRadius
+        cardLayer.cornerCurve = .continuous
+        cardLayer.masksToBounds = true
+        cardLayer.backgroundColor = NSColor(
+            srgbRed: 28.0 / 255.0,
+            green: 28.0 / 255.0,
+            blue: 30.0 / 255.0,
+            alpha: 0.84
+        ).cgColor
+        cardLayer.borderWidth = 1
+        cardLayer.borderColor = Self.surfaceBorderColor.cgColor
+
+        let imageLayer = CALayer()
+        imageLayer.frame = cardLayer.bounds
+        imageLayer.contents = cgImage
+        imageLayer.contentsScale = scale
+        imageLayer.contentsGravity = .resize
+        cardLayer.addSublayer(imageLayer)
+        shadowLayer.addSublayer(cardLayer)
+
+        return ClosingOverlaySnapshot(
+            shadowLayer: shadowLayer,
+            frameInComposer: overlayShadowView.frame,
+            fromKind: kind
+        )
+    }
+
+    private func capturePanelSnapshot(for kind: OverlayContentKind) -> ClosingPanelSnapshot? {
+        guard let panel = panelView(for: kind),
+              !panel.isHidden,
+              panel.bounds.width > 1,
+              panel.bounds.height > 1,
+              canAnimateTransitions else {
+            return nil
+        }
+        guard let rep = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) else { return nil }
+        panel.cacheDisplay(in: panel.bounds, to: rep)
+        guard let cgImage = rep.cgImage else { return nil }
+
+        let scale = window?.backingScaleFactor ?? 2
+        let imageLayer = CALayer()
+        imageLayer.contents = cgImage
+        imageLayer.contentsScale = scale
+        imageLayer.contentsGravity = .resize
+        imageLayer.frame = panel.frame
+        return ClosingPanelSnapshot(layer: imageLayer, fromKind: kind)
+    }
+
+    private func clearClosingSnapshots() {
+        activeClosingOverlayLayer?.removeAllAnimations()
+        activeClosingOverlayLayer?.removeFromSuperlayer()
+        activeClosingOverlayLayer = nil
+        activeClosingPanelLayer?.removeAllAnimations()
+        activeClosingPanelLayer?.removeFromSuperlayer()
+        activeClosingPanelLayer = nil
+    }
+
+    private func transitionOverlayContent(animated: Bool) {
+        let previous = displayedOverlayContent
+        let next = activeOverlayContent
+        displayedOverlayContent = next
+
+        let outgoingOverlay: ClosingOverlaySnapshot?
+        let outgoingPanel: ClosingPanelSnapshot?
+        if previous != next, previous != .none {
+            if let pending = pendingClosingOverlaySnapshot, pending.fromKind == previous {
+                outgoingOverlay = pending
+            } else {
+                outgoingOverlay = captureOverlayCardSnapshot(for: previous)
+            }
+            if let pending = pendingClosingPanelSnapshot, pending.fromKind == previous {
+                outgoingPanel = pending
+            } else {
+                outgoingPanel = capturePanelSnapshot(for: previous)
+            }
+        } else {
+            outgoingOverlay = nil
+            outgoingPanel = nil
+        }
+        pendingClosingOverlaySnapshot = nil
+        pendingClosingPanelSnapshot = nil
+
+        let previousOverlayHeight = overlayShadowView.isHidden ? 0 : overlayShadowView.frame.height
+        syncOverlayVisibility()
+
+        guard let onOverlayTransition else {
+            clearClosingSnapshots()
+            overlayShadowView.alphaValue = 1
+            overlayShadowView.layer?.transform = CATransform3DIdentity
+            for panel in [embeddedCommandPaletteView, completionPanelView, approvalPanelView, questionPanelView] {
+                panel.alphaValue = 1
+            }
+            updateAppearance()
+            needsLayout = true
+            onHeightChange?()
+            superview?.layoutSubtreeIfNeeded()
+            return
+        }
+
+        if previous == next, next == .none {
+            updateAppearance()
+            needsLayout = true
+            onHeightChange?()
+            return
+        }
+
+        overlayTransitionToken &+= 1
+        let token = overlayTransitionToken
+        let isOpening = previous == .none && next != .none
+        let isClosing = previous != .none && next == .none
+        let isSwitching = previous != next && previous != .none && next != .none
+        let duration: TimeInterval = if isOpening {
+            Self.openAnimationDuration
+        } else if isClosing {
+            Self.closeAnimationDuration
+        } else if isSwitching {
+            Self.switchAnimationDuration
+        } else {
+            0.16
+        }
+        let timingFunction: CAMediaTimingFunction = if isOpening {
+            CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        } else if isClosing {
+            CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+        } else {
+            CAMediaTimingFunction(controlPoints: 0.25, 0.9, 0.25, 1.0)
+        }
+        let incomingPanel = panelView(for: next)
+
+        let request = OverlayTransitionRequest(
+            animated: animated,
+            duration: duration,
+            timingFunction: timingFunction,
+            applyTransition: { [weak self] targetComposerFrame, shouldAnimate in
+                guard let self, self.overlayTransitionToken == token else { return }
+
+                // Always settle Composer and overlay model frames immediately without animations first.
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0
+                    ctx.allowsImplicitAnimation = false
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.clearClosingSnapshots()
+                    self.overlayShadowView.layer?.removeAllAnimations()
+                    self.overlayShadowView.layer?.transform = CATransform3DIdentity
+                    self.overlayShadowView.alphaValue = 1
+                    self.updateAppearance()
+                    self.applyLayout(for: targetComposerFrame.size)
+                    if let incomingPanel {
+                        incomingPanel.layoutSubtreeIfNeeded()
+                        incomingPanel.alphaValue = 1
+                    }
+                    CATransaction.commit()
+                }
+
+                guard shouldAnimate else { return }
+
+                if isOpening {
+                    let fromY = Self.overlaySlideOffset
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0
+                        ctx.allowsImplicitAnimation = false
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.overlayShadowView.alphaValue = 0
+                        self.overlayShadowView.layer?.transform = CATransform3DMakeTranslation(0, fromY, 0)
+                        CATransaction.commit()
+                    }
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = duration
+                        ctx.timingFunction = timingFunction
+                        self.overlayShadowView.animator().alphaValue = 1
+                    }
+                    if let overlayLayer = self.overlayShadowView.layer {
+                        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+                        slide.fromValue = fromY
+                        slide.toValue = 0
+                        slide.duration = duration
+                        slide.timingFunction = timingFunction
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        overlayLayer.transform = CATransform3DIdentity
+                        CATransaction.commit()
+                        overlayLayer.add(slide, forKey: "overlaySlideIn")
+                    }
+                } else if isClosing {
+                    guard let outgoingOverlay, let rootLayer = self.layer else { return }
+                    let snapshotLayer = outgoingOverlay.shadowLayer
+                    let metrics = self.computeLayoutMetrics(for: targetComposerFrame.size)
+                    let startY = metrics.composerY - Self.overlaySpacing - outgoingOverlay.frameInComposer.height
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    snapshotLayer.frame = NSRect(
+                        x: metrics.cardX,
+                        y: startY,
+                        width: outgoingOverlay.frameInComposer.width,
+                        height: outgoingOverlay.frameInComposer.height
+                    )
+                    if let composerLayer = self.composerShadowView.layer {
+                        rootLayer.insertSublayer(snapshotLayer, below: composerLayer)
+                    } else {
+                        rootLayer.addSublayer(snapshotLayer)
+                    }
+                    self.activeClosingOverlayLayer = snapshotLayer
+
+                    snapshotLayer.opacity = 0
+                    snapshotLayer.transform = CATransform3DMakeTranslation(0, Self.overlaySlideOffset, 0)
+                    CATransaction.commit()
+
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = 1.0
+                    fade.toValue = 0.0
+                    fade.duration = duration
+                    fade.timingFunction = timingFunction
+                    snapshotLayer.add(fade, forKey: "overlayFadeOut")
+
+                    let slide = CABasicAnimation(keyPath: "transform.translation.y")
+                    slide.fromValue = 0
+                    slide.toValue = Self.overlaySlideOffset
+                    slide.duration = duration
+                    slide.timingFunction = timingFunction
+                    snapshotLayer.add(slide, forKey: "overlaySlideOut")
+                } else {
+                    // Switching between overlay panels or resizing an open overlay card.
+                    let targetOverlayFrame = self.overlayShadowView.frame
+                    if previousOverlayHeight > 1, abs(previousOverlayHeight - targetOverlayFrame.height) > 0.5 {
+                        let startFrame = NSRect(
+                            x: targetOverlayFrame.minX,
+                            y: targetOverlayFrame.maxY - previousOverlayHeight,
+                            width: targetOverlayFrame.width,
+                            height: previousOverlayHeight
+                        )
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = 0
+                            ctx.allowsImplicitAnimation = false
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            self.overlayShadowView.frame = startFrame
+                            self.overlayCardView.frame = self.overlayShadowView.bounds
+                            self.updateShadowPath(for: self.overlayShadowView)
+                            CATransaction.commit()
+                        }
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = duration
+                            ctx.timingFunction = timingFunction
+                            ctx.allowsImplicitAnimation = true
+                            self.overlayShadowView.frame = targetOverlayFrame
+                            self.overlayCardView.frame = self.overlayShadowView.bounds
+                            self.updateShadowPath(for: self.overlayShadowView)
+                        }
+                    }
+
+                    if isSwitching, let incomingPanel {
+                        if let outgoingPanel, let cardLayer = self.overlayCardView.layer {
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            cardLayer.addSublayer(outgoingPanel.layer)
+                            self.activeClosingPanelLayer = outgoingPanel.layer
+                            outgoingPanel.layer.opacity = 0
+                            CATransaction.commit()
+
+                            let fadeOut = CABasicAnimation(keyPath: "opacity")
+                            fadeOut.fromValue = 1.0
+                            fadeOut.toValue = 0.0
+                            fadeOut.duration = min(duration, 0.14)
+                            fadeOut.timingFunction = timingFunction
+                            outgoingPanel.layer.add(fadeOut, forKey: "panelCrossfadeOut")
+                        }
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = 0
+                            ctx.allowsImplicitAnimation = false
+                            incomingPanel.alphaValue = 0
+                        }
+                        NSAnimationContext.runAnimationGroup { ctx in
+                            ctx.duration = duration
+                            ctx.timingFunction = timingFunction
+                            incomingPanel.animator().alphaValue = 1
+                        }
+                    }
+                }
+            },
+            complete: { [weak self] in
+                guard let self, self.overlayTransitionToken == token else { return }
+                self.clearClosingSnapshots()
+                self.overlayShadowView.alphaValue = 1
+                self.overlayShadowView.layer?.transform = CATransform3DIdentity
+                for panel in [self.embeddedCommandPaletteView, self.completionPanelView, self.approvalPanelView, self.questionPanelView] {
+                    panel.alphaValue = 1
+                }
+            }
+        )
+
+        onOverlayTransition(request)
+    }
+
+    private func syncOverlayVisibility() {
         let hasCompletion = !completionPanelView.items.isEmpty
         let hasApproval = approvalPanelView.hasPendingApproval
         let hasQuestion = questionPanelView.hasPendingQuestion
-        if isCommandPaletteVisible || hasCompletion || hasApproval || hasQuestion { textView.suggestions.dismiss() }
+        let hasAny = isCommandPaletteVisible || hasCompletion || hasApproval || hasQuestion
+        if hasAny { textView.suggestions.dismiss() }
+        overlayShadowView.isHidden = !hasAny
         embeddedCommandPaletteView.isHidden = !isCommandPaletteVisible
         completionPanelView.isHidden = isCommandPaletteVisible || !hasCompletion
         approvalPanelView.isHidden = isCommandPaletteVisible || hasCompletion || !hasApproval
@@ -2298,9 +2742,9 @@ final class AgentComposerView: NSView {
         attachments.isEmpty ? 0 : ceil(60 * typography.chromeScale)
     }
 
-    private func measuredInnerCardHeight(forWidth width: CGFloat) -> CGFloat {
+    private func measuredComposerCardHeight(forWidth width: CGFloat) -> CGFloat {
         let col = AgentColumnMetrics.columnFrame(in: width, typography: typography)
-        let textWidth = max(80, col.width - Self.innerInset * 2 - 12)
+        let textWidth = max(80, col.width - 20)
         let textH = max(38, measuredTextHeight(forWidth: textWidth))
         let minTextH = max(34, ceil(typography.composerInputFontSize + 24.5))
         let maxTextH = ceil(148 * max(1, typography.scale))
@@ -2311,7 +2755,7 @@ final class AgentComposerView: NSView {
     }
 
     func restingPreferredHeight(forWidth width: CGFloat) -> CGFloat {
-        measuredInnerCardHeight(forWidth: width) + Self.innerInset * 2 + 16
+        measuredComposerCardHeight(forWidth: width) + 16
     }
 
     func dockedPreferredHeight(forWidth width: CGFloat, maxApprovalHeight: CGFloat = 420) -> CGFloat {
@@ -2320,12 +2764,12 @@ final class AgentComposerView: NSView {
         if approvalPanelView.hasPendingApproval {
             let rawApprovalH = approvalPanelView.preferredHeight(forWidth: col.width)
             let approvalH = min(rawApprovalH, max(0, floor(maxApprovalHeight)))
-            return resting + approvalH
+            return resting + Self.overlaySpacing + approvalH
         }
         if questionPanelView.hasPendingQuestion {
             let rawQuestionH = questionPanelView.preferredHeight(forWidth: col.width)
             let questionH = min(rawQuestionH, max(0, floor(maxApprovalHeight)))
-            return resting + questionH
+            return resting + Self.overlaySpacing + questionH
         }
         return resting
     }
@@ -2339,44 +2783,70 @@ final class AgentComposerView: NSView {
         if isCommandPaletteVisible {
             let resting = restingPreferredHeight(forWidth: width)
             let paletteH = min(Self.preferredEmbeddedPaletteHeight, max(0, floor(maxPaletteHeight)))
-            return resting + paletteH
+            return resting + Self.overlaySpacing + paletteH
         }
         if !completionPanelView.items.isEmpty {
             let resting = restingPreferredHeight(forWidth: width)
             let completionH = min(completionPanelView.preferredHeight, max(0, floor(maxCompletionHeight)))
-            return resting + completionH
+            return resting + Self.overlaySpacing + completionH
         }
         return dockedPreferredHeight(forWidth: width, maxApprovalHeight: maxApprovalHeight)
+    }
+
+    private func applySurfaceAppearance(
+        shadowView: NSView,
+        cardView: NSView,
+        backdropView: NSVisualEffectView,
+        tintView: NSView,
+        dropHighlighted: Bool
+    ) {
+        backdropView.isHidden = false
+        backdropView.blendingMode = .withinWindow
+        backdropView.material = .hudWindow
+        backdropView.state = .active
+        tintView.isHidden = false
+
+        shadowView.layer?.shadowColor = NSColor.black.cgColor
+        shadowView.layer?.shadowOpacity = 0.38
+        shadowView.layer?.shadowRadius = 14
+        shadowView.layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        cardView.layer?.cornerRadius = Self.cardCornerRadius
+        cardView.layer?.cornerCurve = .continuous
+        cardView.layer?.backgroundColor = NSColor.clear.cgColor
+
+        if dropHighlighted {
+            let accent = AppAppearanceSettings.accentColor
+            tintView.layer?.backgroundColor = accent.withAlphaComponent(0.10).cgColor
+            cardView.layer?.borderWidth = 1.5
+            cardView.layer?.borderColor = accent.withAlphaComponent(0.85).cgColor
+        } else {
+            tintView.layer?.backgroundColor = Self.surfaceTintColor.cgColor
+            cardView.layer?.borderWidth = 1
+            cardView.layer?.borderColor = Self.surfaceBorderColor.cgColor
+        }
     }
 
     func updateAppearance(isFloating: Bool? = nil) {
         if let isFloating {
             isFloatingPane = isFloating
         }
-        let background = outerCardView.updateGlassBackground(cornerRadius: 16)
-        if #available(macOS 26.0, *), let effect = background as? NSGlassEffectView {
-            effect.style = isCommandPaletteVisible ? .regular : .clear
-        }
-        let glass = background != nil
-        outerGlassView.isHidden = glass
-        outerTintView.isHidden = glass
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            outerCardView.layer?.backgroundColor = NSColor.clear.cgColor
-            outerCardView.layer?.borderWidth = glass ? 0 : 1
-            outerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            outerTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-
-            if isDropHighlighted {
-                let accent = AppAppearanceSettings.accentColor
-                innerCardView.layer?.backgroundColor = accent.withAlphaComponent(0.10).cgColor
-                innerCardView.layer?.borderWidth = 1.5
-                innerCardView.layer?.borderColor = accent.withAlphaComponent(0.85).cgColor
-            } else {
-                innerCardView.layer?.backgroundColor = glass ? nil : NSColor.white.withAlphaComponent(0.085).cgColor
-                innerCardView.layer?.borderWidth = 1
-                innerCardView.layer?.borderColor = NSColor.white.withAlphaComponent(glass ? 0.18 : 0.13).cgColor
-            }
+            applySurfaceAppearance(
+                shadowView: overlayShadowView,
+                cardView: overlayCardView,
+                backdropView: overlayBackdropView,
+                tintView: overlayTintView,
+                dropHighlighted: false
+            )
+            applySurfaceAppearance(
+                shadowView: composerShadowView,
+                cardView: composerCardView,
+                backdropView: composerBackdropView,
+                tintView: composerTintView,
+                dropHighlighted: isDropHighlighted
+            )
             attachmentDividerView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         }
         for itemView in attachmentItemViews {
@@ -2391,7 +2861,9 @@ final class AgentComposerView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let localPoint = convert(point, from: superview)
-        guard outerCardView.frame.contains(localPoint) else { return nil }
+        let hitsComposer = composerShadowView.frame.contains(localPoint)
+        let hitsOverlay = !overlayShadowView.isHidden && overlayShadowView.frame.contains(localPoint)
+        guard hitsComposer || hitsOverlay else { return nil }
         return super.hitTest(point)
     }
 
@@ -2400,88 +2872,143 @@ final class AgentComposerView: NSView {
         updateAppearance()
     }
 
-    override func layout() {
-        super.layout()
-        let col = AgentColumnMetrics.columnFrame(in: bounds.width, typography: typography)
+    private func setFrameIfChanged(_ view: NSView, _ target: NSRect) {
+        if view.frame != target {
+            view.frame = target
+        }
+    }
+
+    private func updateShadowPath(for shadowView: NSView) {
+        guard !shadowView.bounds.isEmpty else {
+            shadowView.layer?.shadowPath = nil
+            return
+        }
+        shadowView.layer?.shadowPath = CGPath(
+            roundedRect: shadowView.bounds,
+            cornerWidth: Self.cardCornerRadius,
+            cornerHeight: Self.cardCornerRadius,
+            transform: nil
+        )
+    }
+
+    private func computeLayoutMetrics(for size: NSSize) -> LayoutMetrics {
+        let col = AgentColumnMetrics.columnFrame(in: size.width, typography: typography)
         let cardW = col.width
         let cardX = col.x
+        let availableH = max(56, size.height - 16)
+        let desiredComposerH = measuredComposerCardHeight(forWidth: size.width)
 
-        let outerH = max(64, bounds.height - 16)
-        outerCardView.frame = NSRect(x: cardX, y: 4, width: cardW, height: outerH)
-        outerGlassView.frame = outerCardView.bounds
-        outerTintView.frame = outerCardView.bounds
-
-        // Embedded command palette, file completion, or permission approval inside darker outer card above inner input card
-        let innerInset = Self.innerInset
-        let innerW = max(120, cardW - innerInset * 2)
-        let innerY: CGFloat
-        let innerH: CGFloat
-        if isCommandPaletteVisible {
-            approvalPanelView.frame = .zero
-            questionPanelView.frame = .zero
-            completionPanelView.frame = .zero
-            let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
-            let minPaletteH = min(120, max(0, outerH - innerInset * 2 - 56))
-            innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minPaletteH))
-            let paletteH = max(0, outerH - innerH - innerInset * 2)
-            embeddedCommandPaletteView.frame = NSRect(x: 0, y: 0, width: cardW, height: paletteH)
-            innerY = paletteH + innerInset
-        } else if !completionPanelView.items.isEmpty {
-            approvalPanelView.frame = .zero
-            questionPanelView.frame = .zero
-            let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
-            let minCompletionH = min(44, max(0, outerH - innerInset * 2 - 56))
-            innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minCompletionH))
-            let completionH = max(0, outerH - innerH - innerInset * 2)
-            completionPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: completionH)
-            innerY = completionH + innerInset
-        } else if approvalPanelView.hasPendingApproval {
-            questionPanelView.frame = .zero
-            completionPanelView.frame = .zero
-            let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
-            let minApprovalH = min(80, max(0, outerH - innerInset * 2 - 56))
-            innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minApprovalH))
-            let approvalH = max(0, outerH - innerH - innerInset * 2)
-            approvalPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: approvalH)
-            innerY = approvalH + innerInset
-        } else if questionPanelView.hasPendingQuestion {
-            approvalPanelView.frame = .zero
-            completionPanelView.frame = .zero
-            let desiredInnerH = measuredInnerCardHeight(forWidth: bounds.width)
-            let minQuestionH = min(96, max(0, outerH - innerInset * 2 - 56))
-            innerH = min(desiredInnerH, max(56, outerH - innerInset * 2 - minQuestionH))
-            let questionH = max(0, outerH - innerH - innerInset * 2)
-            questionPanelView.frame = NSRect(x: 0, y: 0, width: cardW, height: questionH)
-            innerY = questionH + innerInset
-        } else {
-            completionPanelView.frame = .zero
-            approvalPanelView.frame = .zero
-            questionPanelView.frame = .zero
-            innerY = innerInset
-            innerH = max(56, outerH - innerInset * 2)
+        let overlayH: CGFloat
+        let composerH: CGFloat
+        let composerY: CGFloat
+        switch activeOverlayContent {
+        case .commandPalette:
+            let minOverlayH = min(120, max(0, availableH - Self.overlaySpacing - 56))
+            composerH = min(desiredComposerH, max(56, availableH - Self.overlaySpacing - minOverlayH))
+            overlayH = max(0, availableH - composerH - Self.overlaySpacing)
+            composerY = 4 + overlayH + Self.overlaySpacing
+        case .completion:
+            let minOverlayH = min(44, max(0, availableH - Self.overlaySpacing - 56))
+            composerH = min(desiredComposerH, max(56, availableH - Self.overlaySpacing - minOverlayH))
+            overlayH = max(0, availableH - composerH - Self.overlaySpacing)
+            composerY = 4 + overlayH + Self.overlaySpacing
+        case .approval:
+            let minOverlayH = min(80, max(0, availableH - Self.overlaySpacing - 56))
+            composerH = min(desiredComposerH, max(56, availableH - Self.overlaySpacing - minOverlayH))
+            overlayH = max(0, availableH - composerH - Self.overlaySpacing)
+            composerY = 4 + overlayH + Self.overlaySpacing
+        case .question:
+            let minOverlayH = min(96, max(0, availableH - Self.overlaySpacing - 56))
+            composerH = min(desiredComposerH, max(56, availableH - Self.overlaySpacing - minOverlayH))
+            overlayH = max(0, availableH - composerH - Self.overlaySpacing)
+            composerY = 4 + overlayH + Self.overlaySpacing
+        case .none:
+            overlayH = 0
+            composerH = max(56, availableH)
+            composerY = 4
         }
-        innerCardView.frame = NSRect(x: innerInset, y: innerY, width: innerW, height: innerH)
 
+        return LayoutMetrics(
+            cardX: cardX,
+            cardW: cardW,
+            overlayH: overlayH,
+            composerY: composerY,
+            composerH: composerH
+        )
+    }
+
+    private func applyLayout(for size: NSSize) {
+        let metrics = computeLayoutMetrics(for: size)
+        let cardW = metrics.cardW
+
+        if hasOverlayContent, metrics.overlayH > 0 {
+            let overlayFrame = NSRect(x: metrics.cardX, y: 4, width: cardW, height: metrics.overlayH)
+            setFrameIfChanged(overlayShadowView, overlayFrame)
+            setFrameIfChanged(overlayCardView, overlayShadowView.bounds)
+            setFrameIfChanged(overlayBackdropView, overlayCardView.bounds)
+            setFrameIfChanged(overlayTintView, overlayCardView.bounds)
+            updateShadowPath(for: overlayShadowView)
+        } else {
+            overlayShadowView.frame = .zero
+            overlayCardView.frame = .zero
+            overlayShadowView.layer?.shadowPath = nil
+        }
+
+        switch activeOverlayContent {
+        case .commandPalette:
+            approvalPanelView.frame = .zero
+            questionPanelView.frame = .zero
+            completionPanelView.frame = .zero
+            setFrameIfChanged(embeddedCommandPaletteView, NSRect(x: 0, y: 0, width: cardW, height: metrics.overlayH))
+        case .completion:
+            approvalPanelView.frame = .zero
+            questionPanelView.frame = .zero
+            setFrameIfChanged(completionPanelView, NSRect(x: 0, y: 0, width: cardW, height: metrics.overlayH))
+        case .approval:
+            questionPanelView.frame = .zero
+            completionPanelView.frame = .zero
+            setFrameIfChanged(approvalPanelView, NSRect(x: 0, y: 0, width: cardW, height: metrics.overlayH))
+        case .question:
+            approvalPanelView.frame = .zero
+            completionPanelView.frame = .zero
+            setFrameIfChanged(questionPanelView, NSRect(x: 0, y: 0, width: cardW, height: metrics.overlayH))
+        case .none:
+            completionPanelView.frame = .zero
+            approvalPanelView.frame = .zero
+            questionPanelView.frame = .zero
+        }
+
+        let composerFrame = NSRect(x: metrics.cardX, y: metrics.composerY, width: cardW, height: metrics.composerH)
+        setFrameIfChanged(composerShadowView, composerFrame)
+        setFrameIfChanged(composerCardView, composerShadowView.bounds)
+        setFrameIfChanged(composerBackdropView, composerCardView.bounds)
+        setFrameIfChanged(composerTintView, composerCardView.bounds)
+        updateShadowPath(for: composerShadowView)
+
+        let cardH = metrics.composerH
         let footerH = ceil(38 * typography.chromeScale)
         let stripTopH = attachmentStripHeight
         let textTopY: CGFloat
         if !attachments.isEmpty {
-            attachmentScrollView.frame = NSRect(x: 0, y: 0, width: innerW, height: stripTopH)
-            var itemX: CGFloat = 12
+            setFrameIfChanged(attachmentScrollView, NSRect(x: 0, y: 0, width: cardW, height: stripTopH))
+            var itemX: CGFloat = 14
             let spacing: CGFloat = 8
             for itemView in attachmentItemViews {
                 let itemSize = itemView.preferredSize()
-                itemView.frame = NSRect(
-                    x: itemX,
-                    y: floor((stripTopH - itemSize.height) / 2),
-                    width: itemSize.width,
-                    height: itemSize.height
+                setFrameIfChanged(
+                    itemView,
+                    NSRect(
+                        x: itemX,
+                        y: floor((stripTopH - itemSize.height) / 2),
+                        width: itemSize.width,
+                        height: itemSize.height
+                    )
                 )
                 itemX += itemSize.width + spacing
             }
-            let contentW = max(innerW, itemX + 4)
-            attachmentContentView.frame = NSRect(x: 0, y: 0, width: contentW, height: stripTopH)
-            attachmentDividerView.frame = NSRect(x: 0, y: stripTopH, width: innerW, height: 1)
+            let contentW = max(cardW, itemX + 6)
+            setFrameIfChanged(attachmentContentView, NSRect(x: 0, y: 0, width: contentW, height: stripTopH))
+            setFrameIfChanged(attachmentDividerView, NSRect(x: 0, y: stripTopH, width: cardW, height: 1))
             textTopY = stripTopH + 2
         } else {
             attachmentScrollView.frame = .zero
@@ -2489,23 +3016,30 @@ final class AgentComposerView: NSView {
             textTopY = 2
         }
 
-        let scrollH = max(28, innerH - footerH - textTopY)
-        let scrollFrame = NSRect(x: 6, y: textTopY, width: max(60, innerW - 12), height: scrollH)
-        scrollView.frame = scrollFrame
+        let scrollH = max(28, cardH - footerH - textTopY)
+        let scrollInsetX: CGFloat = 10
+        let scrollFrame = NSRect(x: scrollInsetX, y: textTopY, width: max(60, cardW - scrollInsetX * 2), height: scrollH)
+        setFrameIfChanged(scrollView, scrollFrame)
         let viewport = scrollView.contentSize
         let documentHeight = max(viewport.height, measuredTextHeight(forWidth: viewport.width))
-        textView.setFrameSize(NSSize(width: viewport.width, height: documentHeight))
+        let targetDocSize = NSSize(width: viewport.width, height: documentHeight)
+        if textView.frame.size != targetDocSize {
+            textView.setFrameSize(targetDocSize)
+        }
 
-        // Footer bar inside inner card
-        let footerY = innerH - footerH
+        // Footer bar inside Composer card
+        let footerY = cardH - footerH
         let pillH = ceil(26 * typography.chromeScale)
         let buttonCenterY = footerY + floor((footerH - pillH) / 2)
 
         let sendSize = ceil(28 * typography.chromeScale)
         sendButton.layer?.cornerRadius = sendSize / 2
-        sendButton.frame = NSRect(x: innerW - 10 - sendSize, y: footerY + floor((footerH - sendSize) / 2), width: sendSize, height: sendSize)
+        setFrameIfChanged(
+            sendButton,
+            NSRect(x: cardW - 14 - sendSize, y: footerY + floor((footerH - sendSize) / 2), width: sendSize, height: sendSize)
+        )
 
-        let modelX: CGFloat = 8
+        let modelX: CGFloat = 12
         let rightLimit = max(modelX, sendButton.frame.minX - 8)
         let leftZoneRightLimit: CGFloat
         if permissionPill.isHidden {
@@ -2517,7 +3051,7 @@ final class AgentComposerView: NSView {
             let minModelW = min(84, floor(availableForBoth * 0.45))
             let permMaxW = max(44, availableForBoth - minModelW)
             let permW = min(desiredPermW, max(0, min(permMaxW, rightLimit - modelX)))
-            permissionPill.frame = NSRect(x: rightLimit - permW, y: buttonCenterY, width: permW, height: pillH)
+            setFrameIfChanged(permissionPill, NSRect(x: rightLimit - permW, y: buttonCenterY, width: permW, height: pillH))
             leftZoneRightLimit = permissionPill.frame.minX - 8
         }
 
@@ -2537,17 +3071,28 @@ final class AgentComposerView: NSView {
         let subscriptionW = compact ? pillH : fullWidth
         let modelMaxW = afterContext - (showSubscription ? contextGap + subscriptionW : 0)
         let modelW = modelPill.fittingWidth(maxWidth: modelMaxW)
-        modelPill.frame = NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH)
+        setFrameIfChanged(modelPill, NSRect(x: modelX, y: buttonCenterY, width: modelW, height: pillH))
         contextUsageView.isHidden = !showContext
-        contextUsageView.frame = showContext
-            ? NSRect(x: modelPill.frame.maxX + contextGap, y: buttonCenterY, width: desiredContextW, height: pillH)
-            : .zero
+        setFrameIfChanged(
+            contextUsageView,
+            showContext
+                ? NSRect(x: modelPill.frame.maxX + contextGap, y: buttonCenterY, width: desiredContextW, height: pillH)
+                : .zero
+        )
         let afterModel = showContext ? contextUsageView.frame.maxX : modelPill.frame.maxX
         subscriptionPill.isHidden = !showSubscription
         subscriptionPill.iconOnly = compact
-        subscriptionPill.frame = showSubscription
-            ? NSRect(x: afterModel + contextGap, y: buttonCenterY, width: subscriptionW, height: pillH)
-            : .zero
+        setFrameIfChanged(
+            subscriptionPill,
+            showSubscription
+                ? NSRect(x: afterModel + contextGap, y: buttonCenterY, width: subscriptionW, height: pillH)
+                : .zero
+        )
+    }
+
+    override func layout() {
+        super.layout()
+        applyLayout(for: bounds.size)
     }
 
     private func updateSendButtonAppearance() {

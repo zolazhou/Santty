@@ -85,6 +85,7 @@ final class AgentApprovalPanelView: NSView {
     var onDecision: ((String, AgentApprovalDecision) -> Void)?
     var onFocusRequest: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
+    var onWillCollapse: (() -> Void)?
     var onContentChange: (() -> Void)?
 
     override var isFlipped: Bool { true }
@@ -246,6 +247,9 @@ final class AgentApprovalPanelView: NSView {
             guard next == nil, let view = window?.firstResponder as? NSView else { return false }
             return view.isDescendant(of: self)
         }()
+        if next == nil, currentRequest != nil {
+            onWillCollapse?()
+        }
         isHidden = (next == nil)
 
         guard let next else {

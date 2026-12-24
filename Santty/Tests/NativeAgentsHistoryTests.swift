@@ -2467,9 +2467,9 @@ final class NativeAgentsHistoryTests: XCTestCase {
         let restingBottomInset = hostView.timelineView.bottomDockInset
         XCTAssertFalse(composer.isCommandPaletteVisible)
         XCTAssertTrue(composer.embeddedCommandPaletteView.isHidden)
-        XCTAssertTrue(composer.embeddedCommandPaletteView.isDescendant(of: composer.outerCardAnchorView))
+        XCTAssertTrue(composer.embeddedCommandPaletteView.isDescendant(of: composer.overlayCardAnchorView))
 
-        // Typing `/` opens the embedded Command Palette directly inside the Composer's darker outer layer.
+        // Typing `/` opens the Command Palette in its separate floating card above the Composer.
         composer.textView.string = "/"
         composer.textView.setSelectedRange(NSRange(location: 1, length: 0))
         composer.textView.didChangeText()
@@ -2479,8 +2479,11 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertFalse(composer.embeddedCommandPaletteView.isHidden)
         XCTAssertEqual(composer.textView.string, "/")
         XCTAssertGreaterThan(composer.frame.height, restingHeight + 120)
-        XCTAssertEqual(composer.embeddedCommandPaletteView.superview, composer.outerCardAnchorView)
-        XCTAssertLessThanOrEqual(composer.embeddedCommandPaletteView.frame.maxY, composer.completionAnchorView.frame.minY)
+        XCTAssertEqual(composer.embeddedCommandPaletteView.superview, composer.overlayCardAnchorView)
+        XCTAssertLessThanOrEqual(
+            composer.convert(composer.embeddedCommandPaletteView.bounds, from: composer.embeddedCommandPaletteView).maxY,
+            composer.convert(composer.composerCardAnchorView.bounds, from: composer.composerCardAnchorView).minY
+        )
         XCTAssertEqual(
             hostView.timelineView.bottomDockInset,
             restingBottomInset,
@@ -2581,9 +2584,12 @@ final class NativeAgentsHistoryTests: XCTestCase {
         hostView.approvalPanelView.update(pendingApprovals: [approval])
         hostView.layoutSubtreeIfNeeded()
         XCTAssertTrue(composer.isShowingEmbeddedApproval)
-        XCTAssertTrue(hostView.approvalPanelView.superview === composer.outerCardAnchorView)
+        XCTAssertTrue(hostView.approvalPanelView.superview === composer.overlayCardAnchorView)
         XCTAssertFalse(hostView.approvalPanelView.isHidden)
-        XCTAssertLessThanOrEqual(hostView.approvalPanelView.frame.maxY, composer.completionAnchorView.frame.minY)
+        XCTAssertLessThanOrEqual(
+            composer.convert(hostView.approvalPanelView.bounds, from: hostView.approvalPanelView).maxY,
+            composer.convert(composer.composerCardAnchorView.bounds, from: composer.composerCardAnchorView).minY
+        )
 
         controller.openComposerCommandsPalette()
         hostView.layoutSubtreeIfNeeded()
@@ -2608,10 +2614,13 @@ final class NativeAgentsHistoryTests: XCTestCase {
         ])
         hostView.layoutSubtreeIfNeeded()
         XCTAssertTrue(composer.isShowingEmbeddedCompletion)
-        XCTAssertTrue(hostView.completionPanelView.superview === composer.outerCardAnchorView)
+        XCTAssertTrue(hostView.completionPanelView.superview === composer.overlayCardAnchorView)
         XCTAssertFalse(hostView.completionPanelView.isHidden)
         XCTAssertGreaterThan(hostView.completionPanelView.frame.height, 0)
-        XCTAssertLessThanOrEqual(hostView.completionPanelView.frame.maxY, composer.completionAnchorView.frame.minY)
+        XCTAssertLessThanOrEqual(
+            composer.convert(hostView.completionPanelView.bounds, from: hostView.completionPanelView).maxY,
+            composer.convert(composer.composerCardAnchorView.bounds, from: composer.composerCardAnchorView).minY
+        )
         XCTAssertEqual(hostView.timelineView.bottomDockInset, restingBottomInset)
 
         hostView.completionPanelView.close()
