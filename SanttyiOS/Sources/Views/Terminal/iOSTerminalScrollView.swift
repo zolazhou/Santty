@@ -63,6 +63,13 @@ final class iOSTerminalInputRenderView: TerminalRenderView {
         return ok
     }
 
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil, isFirstResponder {
+            _ = resignFirstResponder()
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
     func updateCursorRect(_ rect: CGRect) {
         currentCursorRect = rect
         if markedTextOverlay != nil {

@@ -12,6 +12,10 @@ struct HostsAndSettingsView: View {
         MobileLayoutMode.resolve(horizontalSizeClass: horizontalSizeClass) == .regular
     }
 
+    private var hidesBottomTabBar: Bool {
+        isRegularLayout && store.selectedTab == .hosts && columnVisibility == .detailOnly
+    }
+
     private var effectiveRegularHostID: UUID? {
         if let selectedDetailHostID, store.hosts.contains(where: { $0.id == selectedDetailHostID }) {
             return selectedDetailHostID
@@ -43,10 +47,14 @@ struct HostsAndSettingsView: View {
                                 systemImage: "server.rack",
                                 description: Text("Pair a Mac or Linux host to inspect routes, certificates, and connection details.")
                             )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .mobileUnifiedCanvasBackground()
                         }
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
+                .mobileUnifiedCanvasBackground()
+                .hidesBottomTabBar(hidesBottomTabBar)
             } else {
                 NavigationStack {
                     settingsList
@@ -88,6 +96,7 @@ struct HostsAndSettingsView: View {
                 } label: {
                     Label("Add Host (QR / LAN / Tailscale)", systemImage: "plus.circle.fill")
                 }
+                .listRowBackground(MobileSurfaceStyle.cardBackground)
             }
 
             Section("Terminal Display") {
@@ -124,13 +133,17 @@ struct HostsAndSettingsView: View {
                     }
                 }
             }
+            .listRowBackground(MobileSurfaceStyle.cardBackground)
 
             Section("About") {
                 LabeledContent("Protocol", value: "santtyd v\(SanttyDaemonVersion.protocolVersion)")
                 LabeledContent("Terminal Core", value: "Ghostty VT 1.0.0 + SwiftTerm")
             }
+            .listRowBackground(MobileSurfaceStyle.cardBackground)
         }
+        .mobileUnifiedListSurface()
         .navigationTitle("Hosts & Settings")
+        .navigationBarTitleDisplayMode(isRegularLayout ? .inline : .large)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -228,8 +241,8 @@ struct HostsAndSettingsView: View {
         }
         .listRowBackground(
             isRegularLayout && effectiveRegularHostID == host.id
-                ? Color.accentColor.opacity(0.18)
-                : nil
+                ? MobileSurfaceStyle.selectedCardBackground
+                : MobileSurfaceStyle.cardBackground
         )
         .contextMenu {
             Button {

@@ -37,7 +37,58 @@ struct WorkspacesRootView: View {
     }
 
     private var hidesBottomTabBar: Bool {
-        !isRegularLayout && store.selectedTab == .workspaces && (path.last?.hidesBottomTabBar == true)
+        guard store.selectedTab == .workspaces else { return false }
+        if isRegularLayout {
+            return columnVisibility == .detailOnly
+        }
+        return path.last?.hidesBottomTabBar == true
+    }
+
+    private var activeSelectedPaneID: UUID? {
+        guard isRegularLayout else { return nil }
+        return Self.resolvedSelectedPaneID(
+            for: selectedDetailRoute,
+            controllers: store.controllers
+        )
+    }
+
+    static func resolvedSelectedPaneID(
+        for route: WorkspaceRoute?,
+        controllers: [UUID: HostConnectionController]
+    ) -> UUID? {
+        guard let route else { return nil }
+        switch route {
+        case let .workspacePane(_, _, _, paneID):
+            return paneID
+
+        case let .directTerminal(hostID, binding, _, _):
+            guard let controller = controllers[hostID] else { return nil }
+            for ws in controller.workspaceSnapshot.workspaces {
+                for tab in ws.tabs {
+                    if let pane = tab.panes.first(where: {
+                        $0.herdr?.coreID == binding.coreID && $0.herdr?.routedAddress == binding.routedAddress
+                    }) {
+                        return pane.id
+                    }
+                }
+            }
+            return nil
+
+        case let .directAgent(_, threadID, _, _, _, _):
+            for controller in controllers.values {
+                for ws in controller.workspaceSnapshot.workspaces {
+                    for tab in ws.tabs {
+                        if let pane = tab.panes.first(where: { $0.agentSession?.threadID == threadID }) {
+                            return pane.id
+                        }
+                    }
+                }
+            }
+            return nil
+
+        case .workspaceTabs, .hostAllPanes:
+            return nil
+        }
     }
 
     var body: some View {
@@ -50,6 +101,7 @@ struct WorkspacesRootView: View {
                                 destinationView(for: route)
                             }
                     }
+                    .environment(\.selectedWorkspacePaneID, activeSelectedPaneID)
                     .navigationSplitViewColumnWidth(
                         min: MobileLayoutMode.sidebarMinWidth,
                         ideal: MobileLayoutMode.sidebarIdealWidth,
@@ -65,6 +117,8 @@ struct WorkspacesRootView: View {
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
+                .mobileUnifiedCanvasBackground()
+                .hidesBottomTabBar(hidesBottomTabBar)
             } else {
                 NavigationStack(path: $path) {
                     workspacesRootContent
@@ -187,18 +241,23 @@ struct WorkspacesRootView: View {
             }
         }
         .navigationTitle("Workspaces")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(isRegularLayout ? .inline : .large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showAddHost = true
                 } label: {
-                    HStack(spacing: 4) {
+                    if isRegularLayout {
                         Image(systemName: "plus")
-                        Text("Add Host")
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                            Text("Add Host")
+                        }
+                        .font(.subheadline.weight(.semibold))
                     }
-                    .font(.subheadline.weight(.semibold))
                 }
+                .accessibilityLabel("Add Host")
             }
         }
     }
@@ -209,6 +268,8 @@ struct WorkspacesRootView: View {
             systemImage: "rectangle.split.2x1",
             description: Text("Choose a terminal or Native Agent pane from your workspaces to open it side by side.")
         )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .mobileUnifiedCanvasBackground()
     }
 
     private func pushSidebarRoute(_ route: WorkspaceRoute) {
@@ -241,6 +302,8 @@ struct WorkspacesRootView: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .mobileUnifiedCanvasBackground()
     }
 
     private var hostsWorkspacesList: some View {
@@ -251,7 +314,7 @@ struct WorkspacesRootView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .mobileUnifiedListSurface()
         .refreshable {
             store.reconnectAllOnForeground()
         }
@@ -361,6 +424,7 @@ struct WorkspacesRootView: View {
                     .lineLimit(2)
             }
         }
+        .listRowBackground(MobileSurfaceStyle.cardBackground)
     }
 
     private func statusShortText(for state: HostConnectionController.ConnectionState) -> String {
@@ -788,6 +852,7 @@ private struct HostAllPanesView: View {
                     Label("New Terminal", systemImage: "plus.circle")
                 }
             }
+            .listRowBackground(MobileSurfaceStyle.cardBackground)
 
             Section("Active NativeAgent Sessions") {
                 if hostController.runtimeSessions.isEmpty {
@@ -831,8 +896,9 @@ private struct HostAllPanesView: View {
                     Label("Browse or Start Agent Thread", systemImage: "plus.bubble")
                 }
             }
+            .listRowBackground(MobileSurfaceStyle.cardBackground)
         }
-        .listStyle(.insetGrouped)
+        .mobileUnifiedListSurface()
         .navigationTitle(hostController.host.name)
         .navigationBarTitleDisplayMode(.inline)
     }

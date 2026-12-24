@@ -35,7 +35,11 @@ struct MobileInboxView: View {
     }
 
     private var hidesBottomTabBar: Bool {
-        !embeddedInNavigationStack && !isRegularLayout && store.selectedTab == .inbox && !compactPath.isEmpty
+        guard !embeddedInNavigationStack, store.selectedTab == .inbox else { return false }
+        if isRegularLayout {
+            return columnVisibility == .detailOnly
+        }
+        return !compactPath.isEmpty
     }
 
     var body: some View {
@@ -47,6 +51,7 @@ struct MobileInboxView: View {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     inboxContent
                         .navigationTitle("Inbox")
+                        .navigationBarTitleDisplayMode(.inline)
                         .navigationSplitViewColumnWidth(
                             min: MobileLayoutMode.sidebarMinWidth,
                             ideal: MobileLayoutMode.sidebarIdealWidth,
@@ -62,6 +67,8 @@ struct MobileInboxView: View {
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
+                .mobileUnifiedCanvasBackground()
+                .hidesBottomTabBar(hidesBottomTabBar)
             } else {
                 NavigationStack(path: $compactPath) {
                     inboxContent
@@ -95,6 +102,8 @@ struct MobileInboxView: View {
             systemImage: "tray",
             description: Text("Choose a Native Agent or terminal from Inbox to inspect and interact side by side.")
         )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .mobileUnifiedCanvasBackground()
     }
 
     private var inboxContent: some View {
@@ -106,6 +115,8 @@ struct MobileInboxView: View {
                     systemImage: "tray",
                     description: Text("Active NativeAgents, pending approvals, and OSC 7501 terminal agents across your connected hosts appear here.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .mobileUnifiedCanvasBackground()
             } else {
                 List {
                     let attention = items.filter { $0.priority == .needsAttention }
@@ -128,6 +139,7 @@ struct MobileInboxView: View {
                         }
                     }
                 }
+                .mobileUnifiedListSurface()
             }
         }
         .refreshable {
@@ -171,7 +183,7 @@ struct MobileInboxView: View {
             }
             .padding(.vertical, 2)
         }
-        .listRowBackground(isSelected ? Color.accentColor.opacity(0.18) : nil)
+        .listRowBackground(isSelected ? MobileSurfaceStyle.selectedCardBackground : MobileSurfaceStyle.cardBackground)
     }
 
     private func openInboxItem(_ item: MobileInboxItem) {

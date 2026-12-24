@@ -6,6 +6,7 @@ import SwiftUI
 struct TabLayoutThumbnailView: View {
     let tab: MobileWorkspaceTab
     let hostController: HostConnectionController
+    var selectedPaneID: UUID? = nil
     let onSelectPane: (MobileWorkspacePane) -> Void
 
     private let spacing: CGFloat = 8
@@ -49,14 +50,14 @@ struct TabLayoutThumbnailView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: spacing) {
                 ForEach(panes) { pane in
-                    let isFocused = tab.focusedPaneID == pane.id
+                    let isSelected = selectedPaneID == pane.id
                     Button {
                         onSelectPane(pane)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: MobileSystemPresentation.paneSymbol(for: pane))
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(MobileSystemPresentation.paneIconColor(for: pane, isFocused: isFocused))
+                                .foregroundStyle(MobileSystemPresentation.paneIconColor(for: pane, isFocused: isSelected))
                             Text(pane.displayTitle)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
@@ -70,7 +71,7 @@ struct TabLayoutThumbnailView: View {
                         .background {
                             ZStack {
                                 Color(.secondarySystemGroupedBackground)
-                                if isFocused {
+                                if isSelected {
                                     Color.accentColor.opacity(0.14)
                                 }
                             }
@@ -79,8 +80,8 @@ struct TabLayoutThumbnailView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(
-                                    isFocused ? Color.accentColor : Color(.separator).opacity(0.45),
-                                    lineWidth: isFocused ? 2 : 0.75
+                                    isSelected ? Color.accentColor : Color(.separator).opacity(0.45),
+                                    lineWidth: isSelected ? 2 : 0.75
                                 )
                         )
                     }
@@ -254,7 +255,7 @@ struct TabLayoutThumbnailView: View {
                 return AnyView(
                     PaneThumbnailTile(
                         pane: pane,
-                        isFocused: tab.focusedPaneID == pane.id,
+                        isSelected: selectedPaneID == pane.id,
                         liveStatusBadge: liveStatusBadge(for: pane),
                         availableSize: size,
                         action: { onSelectPane(pane) }
@@ -344,7 +345,7 @@ struct TabLayoutThumbnailView: View {
 
 private struct PaneThumbnailTile: View {
     let pane: MobileWorkspacePane
-    let isFocused: Bool
+    let isSelected: Bool
     let liveStatusBadge: (label: String, color: Color)?
     let availableSize: CGSize
     let action: () -> Void
@@ -362,7 +363,7 @@ private struct PaneThumbnailTile: View {
                 HStack(spacing: isCompact ? 4 : 6) {
                     Image(systemName: MobileSystemPresentation.paneSymbol(for: pane))
                         .font((isCompact ? Font.caption2 : Font.caption).weight(.semibold))
-                        .foregroundStyle(MobileSystemPresentation.paneIconColor(for: pane, isFocused: isFocused))
+                        .foregroundStyle(MobileSystemPresentation.paneIconColor(for: pane, isFocused: isSelected))
                     Text(pane.displayTitle)
                         .font((isCompact ? Font.caption : Font.subheadline).weight(.semibold))
                         .foregroundStyle(.primary)
@@ -379,7 +380,7 @@ private struct PaneThumbnailTile: View {
                 if showPreviewBars {
                     PanePreviewBars(
                         pane: pane,
-                        isFocused: isFocused,
+                        isSelected: isSelected,
                         lineCount: lineCount
                     )
                 }
@@ -390,7 +391,7 @@ private struct PaneThumbnailTile: View {
             .background(
                 ZStack {
                     Color(.secondarySystemGroupedBackground)
-                    if isFocused {
+                    if isSelected {
                         Color.accentColor.opacity(0.14)
                     }
                 }
@@ -399,13 +400,13 @@ private struct PaneThumbnailTile: View {
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
-                        isFocused ? Color.accentColor : Color(.separator).opacity(0.45),
-                        lineWidth: isFocused ? 2 : 0.75
+                        isSelected ? Color.accentColor : Color(.separator).opacity(0.45),
+                        lineWidth: isSelected ? 2 : 0.75
                     )
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(pane.displayTitle), \(pane.kind.rawValue)\(isFocused ? ", focused" : "")")
+        .accessibilityLabel("\(pane.displayTitle), \(pane.kind.rawValue)\(isSelected ? ", selected" : "")")
     }
 }
 
@@ -414,7 +415,7 @@ private struct PaneThumbnailTile: View {
 /// without inventing fake text.
 private struct PanePreviewBars: View {
     let pane: MobileWorkspacePane
-    let isFocused: Bool
+    let isSelected: Bool
     let lineCount: Int
 
     var body: some View {
@@ -447,7 +448,7 @@ private struct PanePreviewBars: View {
                 }
                 if mainW >= 4 {
                     Capsule()
-                        .fill(Color(.tertiaryLabel).opacity(isFocused ? 0.55 : 0.42))
+                        .fill(Color(.tertiaryLabel).opacity(isSelected ? 0.55 : 0.42))
                         .frame(width: mainW, height: 3.5)
                 }
                 Spacer(minLength: 0)

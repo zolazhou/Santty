@@ -26,6 +26,7 @@ struct MobileAgentPaneView: View {
     let displayTitle: String?
     let breadcrumb: String
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var controller: MobileAgentPaneController
     @State private var composerText = ""
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -40,6 +41,7 @@ struct MobileAgentPaneView: View {
     @State private var lightboxImage: UIImage?
     @State private var autoScroll = TimelineAutoScrollController()
     @State private var jumpToBottomNonce = 0
+    @FocusState private var isComposerFocused: Bool
 
     init(
         hostController: HostConnectionController,
@@ -122,28 +124,23 @@ struct MobileAgentPaneView: View {
         return NativeAgentReasoningOption.displayLabel(for: effort)
     }
 
+    private var isRegularLayout: Bool {
+        MobileLayoutMode.resolve(horizontalSizeClass: horizontalSizeClass) == .regular
+    }
+
     var body: some View {
         timelineScrollView
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemBackground))
+            .mobileUnifiedCanvasBackground()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 floatingBottomOverlay
             }
-        .navigationBarTitleDisplayMode(.inline)
+        .mobilePaneNavigationHeader(
+            title: navTitle,
+            subtitle: breadcrumb,
+            isRegularLayout: isRegularLayout
+        )
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(navTitle)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if !breadcrumb.isEmpty {
-                        Text(breadcrumb)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
@@ -202,6 +199,7 @@ struct MobileAgentPaneView: View {
             controller.attachIfNeeded()
         }
         .onDisappear {
+            isComposerFocused = false
             controller.detach()
         }
         .sheet(isPresented: $showThreadsSheet) {
@@ -349,6 +347,7 @@ struct MobileAgentPaneView: View {
                     .padding(.bottom, 12)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .mobileSoftScrollEdge([.top, .bottom])
                 .modifier(TimelineScrollTrackerModifier(autoScroll: autoScroll))
                 .onChange(of: controller.state.revision) {
                     guard autoScroll.shouldAutoScrollOnContentUpdate else { return }
@@ -984,6 +983,7 @@ struct MobileAgentPaneView: View {
                 TextField("Ask \(providerDisplayName) anything…", text: $composerText, axis: .vertical)
                     .lineLimit(1...5)
                     .font(.body)
+                    .focused($isComposerFocused)
 
                 HStack(spacing: 6) {
                     PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {

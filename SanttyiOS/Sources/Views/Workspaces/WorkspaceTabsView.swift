@@ -1,22 +1,43 @@
 import SanttyAgentClient
 import SwiftUI
 
+private struct SelectedWorkspacePaneIDKey: EnvironmentKey {
+    static let defaultValue: UUID? = nil
+}
+
+extension EnvironmentValues {
+    var selectedWorkspacePaneID: UUID? {
+        get { self[SelectedWorkspacePaneIDKey.self] }
+        set { self[SelectedWorkspacePaneIDKey.self] = newValue }
+    }
+}
+
 /// Screen 02: Shows all tabs of a selected Workspace vertically, each rendered
-/// as a real split-pane layout thumbnail with a blue focus border.
+/// as a real split-pane layout thumbnail highlighting only the locally open pane.
 struct WorkspaceTabsView: View {
+    @Environment(\.selectedWorkspacePaneID) private var environmentSelectedPaneID
+
     let hostController: HostConnectionController
     let workspaceID: UUID
+    var selectedPaneID: UUID? = nil
     let onSelectPane: (MobileWorkspaceItem, MobileWorkspaceTab, MobileWorkspacePane) -> Void
     let onOpenNewTerminal: () -> Void
     let onOpenNewAgent: () -> Void
     let onBrowseAllPanes: () -> Void
+
+    private var effectiveSelectedPaneID: UUID? {
+        selectedPaneID ?? environmentSelectedPaneID
+    }
 
     private var workspace: MobileWorkspaceItem? {
         hostController.workspaceSnapshot.workspaces.first { $0.id == workspaceID }
     }
 
     var body: some View {
-        Group {
+        ZStack {
+            MobileSurfaceStyle.canvasBackground
+                .ignoresSafeArea()
+
             if let workspace {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
@@ -43,7 +64,8 @@ struct WorkspaceTabsView: View {
 
                                     TabLayoutThumbnailView(
                                         tab: tab,
-                                        hostController: hostController
+                                        hostController: hostController,
+                                        selectedPaneID: effectiveSelectedPaneID
                                     ) { pane in
                                         onSelectPane(workspace, tab, pane)
                                     }
@@ -55,7 +77,7 @@ struct WorkspaceTabsView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 24)
                 }
-                .background(Color(.systemGroupedBackground))
+                .mobileSoftScrollEdge(.top)
             } else {
                 ContentUnavailableView(
                     "Workspace Unavailable",

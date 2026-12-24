@@ -123,6 +123,89 @@ final class SanttyiOSBootstrapTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkspaceSelectedPaneHighlightFollowsLocalRouteAndIgnoresDesktopFocusedPaneID() {
+        let hostID = UUID()
+        let wsID = UUID()
+        let coreTabID = UUID()
+        let designTabID = UUID()
+        let agentThreadID = UUID()
+
+        let pNvim = MobileWorkspacePane(
+            id: UUID(),
+            kind: .herdrTerminal,
+            name: "nvim",
+            title: "nvim",
+            herdr: MobileWorkspaceHerdrBinding(coreID: "mac1", address: "t1", remote: false)
+        )
+        let pAgent = MobileWorkspacePane(
+            id: UUID(),
+            kind: .agentSession,
+            name: "Antigravity",
+            title: "Antigravity · Pixcall",
+            agentSession: MobileWorkspaceAgentSession(providerID: "codex", threadID: agentThreadID)
+        )
+        let pDesignShell = MobileWorkspacePane(
+            id: UUID(),
+            kind: .herdrTerminal,
+            name: "Shell",
+            title: "Shell",
+            herdr: MobileWorkspaceHerdrBinding(coreID: "mac1", address: "t2", remote: false)
+        )
+
+        // Mac desktop reports `pNvim` focused in `core` and `pDesignShell` focused in `design`.
+        let coreTab = MobileWorkspaceTab(
+            id: coreTabID,
+            title: "core",
+            focusedPaneID: pNvim.id,
+            panes: [pNvim, pAgent]
+        )
+        let designTab = MobileWorkspaceTab(
+            id: designTabID,
+            title: "design",
+            focusedPaneID: pDesignShell.id,
+            panes: [pDesignShell]
+        )
+        let ws = MobileWorkspaceItem(id: wsID, name: "pixlabs", kind: .herdr, tabs: [coreTab, designTab])
+        let host = SavedMobileHost(id: hostID, name: "MacBook Pro", daemonID: "d1", deviceID: "dev1", host: "127.0.0.1")
+        let ctrl = HostConnectionController(host: host)
+        ctrl.applyPreviewStateForTesting(
+            state: .connected,
+            workspaceSnapshot: MobileWorkspaceSnapshot(available: true, revision: 1, workspaces: [ws])
+        )
+        let controllers = [hostID: ctrl]
+
+        // Opening `.workspacePane` for `pAgent` selects ONLY `pAgent` (ignoring `pNvim` / `pDesignShell`).
+        XCTAssertEqual(
+            WorkspacesRootView.resolvedSelectedPaneID(
+                for: .workspacePane(hostID: hostID, workspaceID: wsID, tabID: coreTabID, paneID: pAgent.id),
+                controllers: controllers
+            ),
+            pAgent.id
+        )
+
+        // Direct agent and direct terminal routes resolve back to their workspace pane UUID.
+        XCTAssertEqual(
+            WorkspacesRootView.resolvedSelectedPaneID(
+                for: .directAgent(hostID: hostID, threadID: agentThreadID, providerID: "codex", workingDirectory: "~", title: nil, subtitle: ""),
+                controllers: controllers
+            ),
+            pAgent.id
+        )
+        XCTAssertEqual(
+            WorkspacesRootView.resolvedSelectedPaneID(
+                for: .directTerminal(hostID: hostID, binding: pDesignShell.herdr!, title: "Shell", subtitle: ""),
+                controllers: controllers
+            ),
+            pDesignShell.id
+        )
+
+        // Non-detail routes and nil never fall back to Mac's `tab.focusedPaneID`.
+        XCTAssertNil(WorkspacesRootView.resolvedSelectedPaneID(for: nil, controllers: controllers))
+        XCTAssertNil(WorkspacesRootView.resolvedSelectedPaneID(for: .workspaceTabs(hostID: hostID, workspaceID: wsID), controllers: controllers))
+        XCTAssertNil(WorkspacesRootView.resolvedSelectedPaneID(for: .hostAllPanes(hostID: hostID), controllers: controllers))
+    }
+
+    @MainActor
     func testRenderAllFiveScreensInSimulatorWindow() async throws {
         let saveShotsPath = ProcessInfo.processInfo.environment["SANTTY_SAVE_SHOTS_DIR"]
         let outDir: URL
@@ -852,7 +935,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
     @MainActor
     func testSwiftUITabViewBridgeFindsTabBarControllerAndRespectsPlacement() async throws {
         struct ProbeView: View {
-            @Binding var hide: Bool
+            let hide: Bool
             var body: some View {
                 TabView {
                     NavigationStack {
@@ -881,9 +964,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         let originalRoot = window.rootViewController
         defer { window.rootViewController = originalRoot }
 
-        var hideFlag = false
-        let binding = Binding(get: { hideFlag }, set: { hideFlag = $0 })
-        let hosting = UIHostingController(rootView: ProbeView(hide: binding))
+        let hosting = UIHostingController(rootView: ProbeView(hide: false))
         window.rootViewController = hosting
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
@@ -892,9 +973,8 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         let tabController = try XCTUnwrap(findTabBarController(from: hosting), "SwiftUI TabView should host a UITabBarController")
         let isHorizontal = BottomTabBarVisibility.isHorizontalTabBar(in: tabController)
 
-        // Request hiding horizontal tab bar (entering concrete pane).
-        hideFlag = true
-        hosting.rootView = ProbeView(hide: binding)
+        // Request hiding horizontal tab bar (entering concrete pane or collapsing iPad sidebar).
+        hosting.rootView = ProbeView(hide: true)
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
 
@@ -904,11 +984,96 @@ final class SanttyiOSBootstrapTests: XCTestCase {
             XCTAssertEqual(tabController.tabBar.isHidden, isHorizontal)
         }
 
-        // Request restoring tab bar (popping back out of pane).
-        hideFlag = false
-        hosting.rootView = ProbeView(hide: binding)
+        // Request restoring tab bar (popping back out of pane or expanding sidebar).
+        hosting.rootView = ProbeView(hide: false)
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
+
+        if #available(iOS 18.0, *) {
+            XCTAssertFalse(tabController.isTabBarHidden)
+        } else {
+            XCTAssertFalse(tabController.tabBar.isHidden)
+        }
+    }
+
+    @MainActor
+    func testSplitViewSidebarCollapseHidesHorizontalTabBarAndExpandRestoresIt() async throws {
+        final class SplitState: ObservableObject {
+            @Published var visibility: NavigationSplitViewVisibility = .all
+        }
+
+        struct SplitProbeView: View {
+            @ObservedObject var state: SplitState
+            var body: some View {
+                TabView {
+                    NavigationSplitView(columnVisibility: $state.visibility) {
+                        Color.black
+                            .navigationTitle("Workspaces")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } detail: {
+                        NavigationStack {
+                            Color.black
+                                .navigationTitle("Antigravity")
+                                .navigationBarTitleDisplayMode(.inline)
+                        }
+                    }
+                    .navigationSplitViewStyle(.balanced)
+                    .hidesBottomTabBar(state.visibility == .detailOnly)
+                    .tabItem { Label("Workspaces", systemImage: "square.grid.2x2") }
+
+                    Color.black
+                        .tabItem { Label("Inbox", systemImage: "tray") }
+                }
+            }
+        }
+
+        func findTabBarController(from root: UIViewController?) -> UITabBarController? {
+            guard let root else { return nil }
+            if let tab = root as? UITabBarController { return tab }
+            for child in root.children {
+                if let found = findTabBarController(from: child) { return found }
+            }
+            return nil
+        }
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = try XCTUnwrap(scene?.windows.first)
+        let originalRoot = window.rootViewController
+        defer { window.rootViewController = originalRoot }
+
+        let state = SplitState()
+        let hosting = UIHostingController(rootView: SplitProbeView(state: state))
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(350))
+
+        let tabController = try XCTUnwrap(findTabBarController(from: hosting))
+        let isHorizontal = BottomTabBarVisibility.isHorizontalTabBar(in: tabController)
+
+        // Expanded sidebar (.all): top/horizontal tab bar must remain visible.
+        if #available(iOS 18.0, *) {
+            XCTAssertFalse(tabController.isTabBarHidden)
+        } else {
+            XCTAssertFalse(tabController.tabBar.isHidden)
+        }
+
+        // Collapsing sidebar (.detailOnly): horizontal tab bar hides (vertical Duo rail stays visible).
+        state.visibility = .detailOnly
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(350))
+
+        if #available(iOS 18.0, *) {
+            XCTAssertEqual(tabController.isTabBarHidden, isHorizontal)
+        } else {
+            XCTAssertEqual(tabController.tabBar.isHidden, isHorizontal)
+        }
+
+        // Expanding sidebar back (.all): tab bar reappears.
+        state.visibility = .all
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(350))
 
         if #available(iOS 18.0, *) {
             XCTAssertFalse(tabController.isTabBarHidden)
@@ -1862,5 +2027,190 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         XCTAssertEqual(view.text(in: emojiRange), "🚀")
         view.replace(emojiRange, withText: "🎉")
         XCTAssertEqual(captured.take(), Data([0x7F]) + Data("🎉".utf8))
+    }
+
+    @MainActor
+    func testSwitchingFromInboxInputModeToWorkspacesResetsComposerAndSidebarLayout() async throws {
+        let agentThreadID = UUID()
+        let pShell = MobileWorkspacePane(
+            id: UUID(),
+            kind: .herdrTerminal,
+            name: "Shell",
+            title: "zsh",
+            cwd: "~/dev/Santty",
+            herdr: MobileWorkspaceHerdrBinding(coreID: "mac1", address: "t1", remote: false)
+        )
+        let pAgent = MobileWorkspacePane(
+            id: UUID(),
+            kind: .agentSession,
+            name: "Antigravity",
+            title: "Antigravity · Pixcall",
+            cwd: "~/dev/Santty",
+            agentSession: MobileWorkspaceAgentSession(providerID: "codex", threadID: agentThreadID)
+        )
+        let tab1 = MobileWorkspaceTab(
+            id: UUID(),
+            title: "core",
+            focusedPaneID: pAgent.id,
+            panes: [pShell, pAgent],
+            layout: .split(axis: .horizontal, children: [.panel(pShell.id), .panel(pAgent.id)], fractions: [0.5, 0.5])
+        )
+        let tab2 = MobileWorkspaceTab(
+            id: UUID(),
+            title: "design",
+            focusedPaneID: pShell.id,
+            panes: [pShell],
+            layout: .panel(pShell.id)
+        )
+        let ws = MobileWorkspaceItem(id: UUID(), name: "pixlabs", kind: .herdr, tabs: [tab1, tab2])
+
+        let mac = SavedMobileHost(name: "Zola's MacBook", daemonID: "d1", deviceID: "dev1", host: "192.168.1.10")
+        let ctrl = HostConnectionController(host: mac)
+        let runtimeSession = AgentRuntimeSessionSummary(
+            threadID: agentThreadID,
+            providerID: .codex,
+            providerDisplayName: "Codex",
+            title: "Antigravity · Pixcall",
+            workingDirectory: "~/dev/Santty",
+            connectionState: .ready(sessionID: "s1"),
+            isBusy: false,
+            hasPendingApproval: false,
+            hasPendingQuestion: false,
+            statusMessage: nil,
+            lastAssistantSummary: nil,
+            lastNotableEvent: nil,
+            subscriberCount: 1,
+            epoch: 1,
+            latestSeq: 1,
+            updatedAt: Date()
+        )
+        ctrl.applyPreviewStateForTesting(
+            state: .connected,
+            workspaceSnapshot: MobileWorkspaceSnapshot(available: true, revision: 1, workspaces: [ws]),
+            runtimeSessions: [runtimeSession]
+        )
+
+        let store = SanttyMobileAppStore.makeForTesting(hosts: [(mac, ctrl)])
+        store.openTarget(.agentThread(hostID: mac.id, threadID: agentThreadID, providerID: "codex", workingDirectory: "~/dev/Santty"))
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let targetWindow = try XCTUnwrap(scene?.windows.first)
+        let originalRoot = targetWindow.rootViewController
+        defer { targetWindow.rootViewController = originalRoot }
+
+        struct TestRootShell: View {
+            @Bindable var store: SanttyMobileAppStore
+            @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+            let hostController: HostConnectionController
+            let binding: MobileWorkspaceHerdrBinding
+
+            private var inboxDetail: some View {
+                NavigationStack {
+                    MobileTerminalPaneView(
+                        hostController: hostController,
+                        binding: binding,
+                        title: "Inbox Terminal",
+                        breadcrumb: "pixlabs · core",
+                        observeByDefault: false
+                    )
+                }
+            }
+
+            var body: some View {
+                TabView(selection: $store.selectedTab) {
+                    WorkspacesRootView()
+                        .tabItem { Label("Workspaces", systemImage: "square.grid.2x2") }
+                        .tag(SanttyMobileAppStore.AppTab.workspaces)
+                    Group {
+                        if horizontalSizeClass == .regular {
+                            NavigationSplitView {
+                                Text("Inbox List")
+                            } detail: {
+                                inboxDetail
+                            }
+                            .navigationSplitViewStyle(.balanced)
+                        } else {
+                            inboxDetail
+                        }
+                    }
+                    .tabItem { Label("Inbox", systemImage: "tray") }
+                    .tag(SanttyMobileAppStore.AppTab.inbox)
+                    HostsAndSettingsView()
+                        .tabItem { Label("Hosts", systemImage: "server.rack") }
+                        .tag(SanttyMobileAppStore.AppTab.hosts)
+                }
+                .environment(store)
+                .preferredColorScheme(.dark)
+                .onChange(of: store.selectedTab) { _, _ in
+                    MobileKeyboard.dismiss()
+                }
+            }
+        }
+
+        let hosting = UIHostingController(rootView: TestRootShell(store: store, hostController: ctrl, binding: pShell.herdr!))
+        targetWindow.overrideUserInterfaceStyle = .dark
+        targetWindow.rootViewController = hosting
+        targetWindow.makeKeyAndVisible()
+        targetWindow.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(600))
+
+        func allSubviews(of view: UIView) -> [UIView] {
+            var out: [UIView] = [view]
+            for sub in view.subviews {
+                out.append(contentsOf: allSubviews(of: sub))
+            }
+            return out
+        }
+
+        func findEditableTextViews(in window: UIWindow) -> [UITextView] {
+            allSubviews(of: window).compactMap { $0 as? UITextView }.filter { $0.isEditable && $0.window != nil }
+        }
+
+        func findFirstResponder(in view: UIView) -> UIView? {
+            if view.isFirstResponder { return view }
+            for sub in view.subviews {
+                if let found = findFirstResponder(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let wsTextView = try XCTUnwrap(findEditableTextViews(in: targetWindow).first)
+        let wsComposerBeforeY = wsTextView.convert(wsTextView.bounds, to: targetWindow).maxY
+
+        func findTabBarController(from root: UIViewController?) -> UITabBarController? {
+            guard let root else { return nil }
+            if let tab = root as? UITabBarController { return tab }
+            for child in root.children {
+                if let found = findTabBarController(from: child) { return found }
+            }
+            return nil
+        }
+
+        let tabController = try XCTUnwrap(findTabBarController(from: hosting))
+
+        // 1. Switch to Inbox and enter terminal input mode (focusing iOSTerminalInputRenderView).
+        store.selectedTab = .inbox
+        try await Task.sleep(for: .milliseconds(600))
+
+        let termView = try XCTUnwrap(allSubviews(of: targetWindow).compactMap { $0 as? iOSTerminalInputRenderView }.first)
+        XCTAssertTrue(termView.becomeFirstResponder())
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(termView.isFirstResponder)
+
+        // 2. Switch back to Workspaces while Inbox terminal is still first responder (simulate tapping Workspaces tab).
+        tabController.selectedIndex = 0
+        tabController.delegate?.tabBarController?(tabController, didSelect: tabController.viewControllers![0])
+        try await Task.sleep(for: .milliseconds(800))
+
+        let wsComposerAfterY = wsTextView.convert(wsTextView.bounds, to: targetWindow).maxY
+        let frAfter = findFirstResponder(in: targetWindow)
+        XCTAssertFalse(termView.isFirstResponder, "Switching tabs from Inbox must resign terminal first responder")
+        XCTAssertNil(frAfter, "No hidden tab view should remain first responder after switching to Workspaces")
+        XCTAssertEqual(
+            wsComposerAfterY,
+            wsComposerBeforeY,
+            accuracy: 2.0,
+            "Workspaces composer must return to bottom instead of floating at stale keyboard height"
+        )
     }
 }

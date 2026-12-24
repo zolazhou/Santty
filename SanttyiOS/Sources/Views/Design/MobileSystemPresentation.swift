@@ -71,3 +71,72 @@ enum MobileSystemPresentation {
         count == 1 ? "1 pane" : "\(count) panes"
     }
 }
+
+/// Shared dark-canvas surface tokens and chrome modifiers so iPad/Duo `NavigationSplitView`
+/// sidebars and detail panes share one seamless pure-black canvas with soft top scroll edges
+/// instead of a gray-sidebar / black-detail split.
+enum MobileSurfaceStyle {
+    static let canvasBackground = Color(.systemBackground)
+    static let cardBackground = Color(.secondarySystemGroupedBackground)
+    static let selectedCardBackground = Color.accentColor.opacity(0.22)
+}
+
+extension View {
+    func mobileUnifiedCanvasBackground() -> some View {
+        background {
+            MobileSurfaceStyle.canvasBackground
+                .ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder
+    func mobileSoftScrollEdge(_ edges: Edge.Set = .top) -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: edges)
+        } else {
+            toolbarBackground(.hidden, for: .navigationBar)
+        }
+    }
+
+    func mobileUnifiedListSurface() -> some View {
+        listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .mobileUnifiedCanvasBackground()
+            .mobileSoftScrollEdge(.top)
+    }
+
+    /// Native left-aligned title + subtitle on iOS 26+ regular-width split views (matching iPadOS
+    /// Liquid Glass navigation headers without wrapping the title in a leading toolbar glass pill),
+    /// with a centered `.principal` header on compact width and older OS versions.
+    @ViewBuilder
+    func mobilePaneNavigationHeader(
+        title: String,
+        subtitle: String,
+        isRegularLayout: Bool
+    ) -> some View {
+        if #available(iOS 26.0, *), isRegularLayout {
+            self
+                .navigationTitle(title)
+                .navigationSubtitle(subtitle)
+                .navigationBarTitleDisplayMode(.inline)
+        } else {
+            self
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 1) {
+                            Text(title)
+                                .font(.headline)
+                                .lineLimit(1)
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+        }
+    }
+}

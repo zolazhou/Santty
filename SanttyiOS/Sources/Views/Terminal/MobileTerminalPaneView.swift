@@ -11,6 +11,7 @@ struct MobileTerminalPaneView: View {
     let breadcrumb: String
 
     @Environment(SanttyMobileAppStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var session: MobileTerminalSessionController
     @State private var fontSizeOverride: CGFloat?
     @State private var isAtBottom = true
@@ -73,6 +74,10 @@ struct MobileTerminalPaneView: View {
         let bg = store.terminalSettings.currentTheme.background
         let luminance = (0.299 * Double(bg.red) + 0.587 * Double(bg.green) + 0.114 * Double(bg.blue)) / 255.0
         return luminance > 0.6
+    }
+
+    private var isRegularLayout: Bool {
+        MobileLayoutMode.resolve(horizontalSizeClass: horizontalSizeClass) == .regular
     }
 
     var body: some View {
@@ -143,21 +148,12 @@ struct MobileTerminalPaneView: View {
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(isLightTheme ? .light : .dark, for: .navigationBar)
-        .navigationBarTitleDisplayMode(.inline)
+        .mobilePaneNavigationHeader(
+            title: resolvedTitle,
+            subtitle: breadcrumb,
+            isRegularLayout: isRegularLayout
+        )
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(resolvedTitle)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if !breadcrumb.isEmpty {
-                        Text(breadcrumb)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     openCommandPalette(goToPane: false)
@@ -239,6 +235,7 @@ struct MobileTerminalPaneView: View {
         }
         .onDisappear {
             showCommandPalette = false
+            containerRef.view?.dismissKeyboard()
             session.detach()
         }
         .confirmationDialog(
@@ -377,5 +374,9 @@ private struct iOSTerminalContainerRepresentable: UIViewRepresentable {
         uiView.onOpenCommandPalette = onOpenCommandPalette
         uiView.applyAppearance(settings: settings, engine: engine)
         box.view = uiView
+    }
+
+    static func dismantleUIView(_ uiView: iOSTerminalContainerView, coordinator: ()) {
+        uiView.dismissKeyboard()
     }
 }

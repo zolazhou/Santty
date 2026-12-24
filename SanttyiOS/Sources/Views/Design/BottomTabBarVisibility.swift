@@ -67,54 +67,63 @@ final class BottomTabBarVisibility {
 extension View {
     /// Hides the enclosing `UITabBarController`'s tab bar when `isHidden` is `true` and the tab
     /// bar is laid out horizontally (bottom or top). Vertical side rails (e.g. iPhone Duo's
-    /// leading safe-area rail) remain visible.
+    /// leading/trailing rail) remain visible.
     func hidesBottomTabBar(_ isHidden: Bool) -> some View {
-        background(BottomTabBarVisibilityBridge(isHidden: isHidden))
+        overlay(alignment: .topLeading) {
+            BottomTabBarVisibilityBridge(isHidden: isHidden)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
-private struct BottomTabBarVisibilityBridge: UIViewControllerRepresentable {
+private struct BottomTabBarVisibilityBridge: UIViewRepresentable {
     let isHidden: Bool
 
-    func makeUIViewController(context: Context) -> BottomTabBarVisibilityController {
-        let controller = BottomTabBarVisibilityController()
-        controller.applyRequestedHidden(isHidden, animated: false)
-        return controller
+    func makeUIView(context: Context) -> BottomTabBarVisibilityProbeView {
+        let view = BottomTabBarVisibilityProbeView()
+        view.applyRequestedHidden(isHidden, animated: false)
+        return view
     }
 
-    func updateUIViewController(_ uiViewController: BottomTabBarVisibilityController, context: Context) {
-        uiViewController.applyRequestedHidden(isHidden, animated: uiViewController.view.window != nil)
+    func updateUIView(_ uiView: BottomTabBarVisibilityProbeView, context: Context) {
+        uiView.applyRequestedHidden(isHidden, animated: uiView.window != nil)
     }
 
-    static func dismantleUIViewController(_ uiViewController: BottomTabBarVisibilityController, coordinator: ()) {
-        uiViewController.restoreIfOwned(animated: false)
+    static func dismantleUIView(_ uiView: BottomTabBarVisibilityProbeView, coordinator: ()) {
+        uiView.restoreIfOwned(animated: false)
     }
 }
 
-private final class BottomTabBarVisibilityController: UIViewController {
+private final class BottomTabBarVisibilityProbeView: UIView {
     private let visibility = BottomTabBarVisibility()
     private var requestedHidden = false
     private var traitRegistration: (any UITraitChangeRegistration)?
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.isHidden = true
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
 
         traitRegistration = registerForTraitChanges(
             [UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]
-        ) { (self: BottomTabBarVisibilityController, _) in
-            if self.view.window != nil {
+        ) { (self: BottomTabBarVisibilityProbeView, _) in
+            if self.window != nil {
                 self.visibility.update(in: self.resolvedTabBarController(), animated: false)
             }
         }
     }
 
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     func applyRequestedHidden(_ hidden: Bool, animated: Bool) {
         let changed = requestedHidden != hidden
         requestedHidden = hidden
-        guard viewIfLoaded?.window != nil else { return }
+        guard window != nil else { return }
         visibility.setHidden(hidden, in: resolvedTabBarController(), animated: animated && changed)
     }
 
@@ -122,54 +131,26 @@ private final class BottomTabBarVisibilityController: UIViewController {
         visibility.restoreIfOwned(animated: animated)
     }
 
-    override func didMove(toParent parent: UIViewController?) {
-        super.didMove(toParent: parent)
-        if parent == nil {
-            visibility.restoreIfOwned(animated: false)
-        } else if viewIfLoaded?.window != nil {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            if !requestedHidden {
+                visibility.restoreIfOwned(animated: false)
+            }
+        } else {
             visibility.setHidden(requestedHidden, in: resolvedTabBarController(), animated: false)
         }
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        visibility.setHidden(requestedHidden, in: resolvedTabBarController(), animated: animated)
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        visibility.setHidden(requestedHidden, in: resolvedTabBarController(), animated: false)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        if view.window != nil {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if window != nil {
             visibility.update(in: resolvedTabBarController(), animated: false)
         }
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        if !requestedHidden {
-            visibility.restoreIfOwned(animated: animated)
-        }
-    }
-
     private func resolvedTabBarController() -> UITabBarController? {
-        if let tabBarController {
-            return tabBarController
-        }
-        var currentParent = parent
-        while let vc = currentParent {
-            if let tab = vc as? UITabBarController {
-                return tab
-            }
-            if let tab = vc.tabBarController {
-                return tab
-            }
-            currentParent = vc.parent
-        }
-        var responder: UIResponder? = view.superview
+        var responder: UIResponder? = next
         while let current = responder {
             if let tab = current as? UITabBarController {
                 return tab
@@ -178,6 +159,21 @@ private final class BottomTabBarVisibilityController: UIViewController {
                 return tab
             }
             responder = current.next
+        }
+        if let root = window?.rootViewController {
+            return findEnclosingTabBarController(from: root)
+        }
+        return nil
+    }
+
+    private func findEnclosingTabBarController(from root: UIViewController) -> UITabBarController? {
+        if let tab = root as? UITabBarController, isDescendant(of: tab.view) {
+            return tab
+        }
+        for child in root.children {
+            if let found = findEnclosingTabBarController(from: child) {
+                return found
+            }
         }
         return nil
     }

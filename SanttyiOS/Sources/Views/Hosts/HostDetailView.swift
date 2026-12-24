@@ -37,6 +37,8 @@ struct HostDetailView: View {
                     "Host Removed",
                     systemImage: "desktopcomputer.trianglebadge.exclamationmark"
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .mobileUnifiedCanvasBackground()
             }
         }
         .navigationTitle(host?.name ?? "Host")
@@ -54,6 +56,7 @@ struct HostDetailView: View {
         let enabledEndpoints = host.endpoints.filter(\.isEnabled)
 
         List {
+            Group {
             // MARK: - Device Overview
             Section("Device") {
                 LabeledContent("Name") {
@@ -242,7 +245,10 @@ struct HostDetailView: View {
                     }
                 }
             }
+            }
+            .listRowBackground(MobileSurfaceStyle.cardBackground)
         }
+        .mobileUnifiedListSurface()
         .sheet(isPresented: $showAddEndpoint) {
             EndpointEditorSheet(host: host, controller: controller, existingEndpoint: nil) { saved in
                 store.upsertEndpoint(saved, inHostID: host.id)
