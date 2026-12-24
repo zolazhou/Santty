@@ -1392,21 +1392,89 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         !isClosingWindow && focusedPaneController != nil && focusedPaneIsTiled
     }
 
-    private func resolvedWorkingDirectoryForNewAgentPane(for remote: HerdrRemote?) -> String {
-        if let agent = focusedPaneController as? AgentSessionPaneController,
-           agent.remote?.id == remote?.id, !agent.workingDirectory.isEmpty {
-            return agent.workingDirectory
+    private func normalizedWorkingDirectoryForNewTerminal(
+        _ raw: String?,
+        remote: HerdrRemote?
+    ) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else { return nil }
+        if remote == nil {
+            if trimmed == "~" { return nil }
+            let resolved = trimmed.hasPrefix("~/")
+                ? (trimmed as NSString).expandingTildeInPath
+                : trimmed
+            return resolved.hasPrefix("/") ? resolved : nil
         }
-        if let terminal = focusedTerminalPaneController,
-           terminal.herdrSession?.remote?.id == remote?.id,
-           let cwd = terminal.workingDirectoryForNewPane,
-           !cwd.isEmpty {
+        return trimmed == "~" ? nil : trimmed
+    }
+
+    private func inheritedWorkingDirectoryForNewTerminalPane(
+        from pane: (any PaneControlling)?,
+        targetRemote: HerdrRemote?
+    ) -> String? {
+        if let terminal = pane as? TerminalPaneController {
+            guard terminal.herdrSession?.remote?.id == targetRemote?.id else { return nil }
+            return normalizedWorkingDirectoryForNewTerminal(
+                terminal.workingDirectoryForNewPane,
+                remote: targetRemote
+            )
+        }
+        if let agent = pane as? AgentSessionPaneController {
+            guard agent.remote?.id == targetRemote?.id else { return nil }
+            return normalizedWorkingDirectoryForNewTerminal(
+                agent.workingDirectory,
+                remote: targetRemote
+            )
+        }
+        return nil
+    }
+
+    private func workingDirectoryForNewAgentPane(
+        from pane: (any PaneControlling)?,
+        targetRemote remote: HerdrRemote?
+    ) -> String? {
+        let raw: String?
+        if let agent = pane as? AgentSessionPaneController {
+            guard agent.remote?.id == remote?.id else { return nil }
+            raw = agent.workingDirectory
+        } else if let terminal = pane as? TerminalPaneController {
+            guard terminal.herdrSession?.remote?.id == remote?.id else { return nil }
+            raw = terminal.workingDirectoryForNewPane
+        } else {
+            return nil
+        }
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else { return nil }
+        if remote == nil {
+            if trimmed == "~" {
+                return FileManager.default.homeDirectoryForCurrentUser.path
+            }
+            if trimmed.hasPrefix("~/") {
+                return (trimmed as NSString).expandingTildeInPath
+            }
+        }
+        return trimmed
+    }
+
+    private func resolvedWorkingDirectoryForNewAgentPane(for remote: HerdrRemote?) -> String {
+        if let cwd = workingDirectoryForNewAgentPane(from: focusedPaneController, targetRemote: remote) {
             return cwd
         }
-        if !sidebarIsFocused, workspaceRemote?.id == remote?.id, let tab = selectedTabState {
-            for case let terminal as TerminalPaneController in tab.paneControllers.values
-            where terminal.herdrSession?.remote?.id == remote?.id {
-                if let cwd = terminal.workingDirectoryForNewPane, !cwd.isEmpty {
+        if let tab = activePaneTab,
+           (sidebarIsFocused ? remote == nil : workspaceRemote?.id == remote?.id) {
+            let orderedPaneIDs = tab.paneControllers.keys.sorted { lhs, rhs in
+                let lhsRank = tab.focusRecency(for: lhs) ?? Int.max
+                let rhsRank = tab.focusRecency(for: rhs) ?? Int.max
+                if lhsRank != rhsRank { return lhsRank < rhsRank }
+                return lhs.uuidString < rhs.uuidString
+            }
+            for paneID in orderedPaneIDs {
+                if let cwd = workingDirectoryForNewAgentPane(
+                    from: tab.paneControllers[paneID],
+                    targetRemote: remote
+                ) {
                     return cwd
                 }
             }
@@ -1577,17 +1645,18 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 NSSound.beep()
                 return
             }
+        }
 
-            splitFocusedPane(along: axis) {
-                self.makeTerminalPaneController(
-                    workingDirectory: focusedTerminalPaneController.workingDirectoryForNewPane,
-                    kind: self.sidebarIsFocused ? .herdr : nil
-                )
-            }
-        } else {
-            splitFocusedPane(along: axis) {
-                self.makeTerminalPaneController(kind: self.sidebarIsFocused ? .herdr : nil)
-            }
+        let targetRemote = activeTargetRemoteForNewAgentPane
+        let workingDirectory = inheritedWorkingDirectoryForNewTerminalPane(
+            from: focusedPaneController,
+            targetRemote: targetRemote
+        )
+        splitFocusedPane(along: axis) {
+            self.makeTerminalPaneController(
+                workingDirectory: workingDirectory,
+                kind: self.sidebarIsFocused ? .herdr : nil
+            )
         }
     }
 
@@ -5909,7 +5978,11 @@ extension WorkspaceViewController {
         case "pane.split":
             let layout = try cliLayout(in: tab, paneID: id)
             guard (layout.path(to: id)?.count ?? 64) < 62 else { throw CLIError("Layout depth limit reached.", code: "limit_reached") }
-            let newPane = cliMakePane(type: request.paneType, owner: owner, cwd: (pane as? TerminalPaneController)?.workingDirectoryForNewPane)
+            let newPane = cliMakePane(
+                type: request.paneType,
+                owner: owner,
+                cwd: inheritedWorkingDirectoryForNewTerminalPane(from: pane, targetRemote: owner?.remote)
+            )
             let horizontal = request.direction == "left" || request.direction == "right"
             tab.activeAutoZoomState = nil
             guard insertPane(newPane, relativeTo: id, in: tab, layout: layout,

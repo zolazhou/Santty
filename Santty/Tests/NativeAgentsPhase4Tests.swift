@@ -474,6 +474,97 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         let agent = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
         XCTAssertEqual(agent.remote, remote)
         XCTAssertEqual(agent.workingDirectory, "/srv/remote-project")
+
+        // Splitting a new terminal from the focused remote Native Agent inherits its remote PWD.
+        workspace.newTerminalPane(nil)
+        let splitTerminalID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let splitSaved = workspace.savedWorkspace().tabs[0].panes.first { $0.id == splitTerminalID }
+        XCTAssertEqual(splitSaved?.cwd, "/srv/remote-project")
+
+        // Refocus the remote Native Agent: adding a local sidebar agent must never inherit remote PWD.
+        workspace.debugFocusPane(withID: agent.id)
+        workspace.addSidebarAgentSession(nil)
+        let sidebarAgent = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertNil(sidebarAgent.remote)
+        XCTAssertEqual(sidebarAgent.workingDirectory, FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
+    @MainActor
+    func testNewTerminalAndAgentPanesInheritFocusedNativeAgentWorkingDirectory() throws {
+        let controller = WorkspaceViewController()
+        controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        controller.debugLoadForTesting()
+
+        let initialTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
+        controller.debugSetPaneWorkingDirectory("/tmp/agent-workspace", for: initialTerminalID)
+        controller.newAgentSessionPane(nil)
+        let agentPane = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(agentPane.workingDirectory, "/tmp/agent-workspace")
+
+        // Change the original terminal's directory so we verify inheritance comes from the focused agent pane.
+        controller.debugSetPaneWorkingDirectory("/tmp/other-terminal", for: initialTerminalID)
+
+        // 1. Split horizontally from focused Native Agent -> new terminal inherits agent PWD.
+        controller.splitPaneHorizontally(nil)
+        let hTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
+        XCTAssertEqual(controller.debugLaunchForTesting(for: hTerminalID)?.workingDirectory, "/tmp/agent-workspace")
+
+        // 2. Refocus Native Agent and split vertically -> new terminal inherits agent PWD.
+        controller.debugFocusPane(withID: agentPane.id)
+        controller.splitPaneVertically(nil)
+        let vTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
+        XCTAssertEqual(controller.debugLaunchForTesting(for: vTerminalID)?.workingDirectory, "/tmp/agent-workspace")
+
+        // 3. Refocus Native Agent and run New Terminal Pane -> new terminal inherits agent PWD.
+        controller.debugFocusPane(withID: agentPane.id)
+        controller.newTerminalPane(nil)
+        let autoTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
+        XCTAssertEqual(controller.debugLaunchForTesting(for: autoTerminalID)?.workingDirectory, "/tmp/agent-workspace")
+
+        // 4. Refocus Native Agent and run New Agent Pane -> new agent inherits agent PWD.
+        controller.debugFocusPane(withID: agentPane.id)
+        controller.newAgentSessionPane(nil)
+        let siblingAgent = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+        XCTAssertNotEqual(siblingAgent.id, agentPane.id)
+        XCTAssertEqual(siblingAgent.workingDirectory, "/tmp/agent-workspace")
+
+        // 5. Focus a non-directory pane (Browser) after focusing the agent -> fallback prefers recently focused agent.
+        controller.debugFocusPane(withID: agentPane.id)
+        controller.newBrowserPane(nil)
+        XCTAssertTrue(controller.debugFocusedPaneIsBrowser)
+        controller.newAgentSessionPane(nil)
+        let fallbackAgent = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(fallbackAgent.workingDirectory, "/tmp/agent-workspace")
+    }
+
+    @MainActor
+    func testSidebarNativeAgentWorkingDirectoryInheritedByNewTerminalAndAgentPanes() throws {
+        let controller = WorkspaceViewController()
+        controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        controller.debugLoadForTesting()
+
+        let mainTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
+        controller.debugSetPaneWorkingDirectory("/tmp/sidebar-project", for: mainTerminalID)
+        controller.addSidebarAgentSession(nil)
+
+        let sidebarAgent = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+        XCTAssertTrue(controller.debugSidebarFocused)
+        XCTAssertEqual(sidebarAgent.workingDirectory, "/tmp/sidebar-project")
+
+        controller.debugSetPaneWorkingDirectory("/tmp/main-changed", for: mainTerminalID)
+
+        // New terminal split in sidebar inherits focused sidebar Native Agent's PWD.
+        controller.newTerminalPane(nil)
+        let sidebarTerminalID = try XCTUnwrap(controller.debugSidebarFocusedPaneID)
+        let sidebarTerminal = try XCTUnwrap(controller.debugSidebarPane(sidebarTerminalID) as? TerminalPaneController)
+        XCTAssertEqual(sidebarTerminal.workingDirectoryForNewPane, "/tmp/sidebar-project")
+
+        // Refocus sidebar Native Agent -> new sidebar Native Agent inherits its PWD.
+        controller.debugFocusSidebarPane(sidebarAgent.id)
+        controller.newAgentSessionPane(nil)
+        let secondSidebarAgent = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+        XCTAssertNotEqual(secondSidebarAgent.id, sidebarAgent.id)
+        XCTAssertEqual(secondSidebarAgent.workingDirectory, "/tmp/sidebar-project")
     }
 
     @MainActor

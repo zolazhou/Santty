@@ -694,4 +694,29 @@ final class CLIPaneTests: XCTestCase {
         try await agentPane.closeHandle.finish(.terminate)
         try await failingAgentPane.closeHandle.finish(.terminate)
     }
+
+    func testCLISplitFromNativeAgentPaneInheritsWorkingDirectory() async throws {
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.debugLoadForTesting()
+
+        let initialTerminalID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.debugSetPaneWorkingDirectory("/tmp/cli-agent-cwd", for: initialTerminalID)
+        workspace.newAgentSessionPane(nil)
+        let agentPane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        XCTAssertEqual(agentPane.workingDirectory, "/tmp/cli-agent-cwd")
+
+        workspace.debugSetPaneWorkingDirectory("/tmp/cli-other-cwd", for: initialTerminalID)
+
+        try await withPermissions(control: true, input: false) { router in
+            var split = request("split", router: router, pane: agentPane.id)
+            split.direction = "right"
+            let response = await router.handle(split, workspace: workspace)
+            XCTAssertEqual(response.status, "created")
+            let createdID = try XCTUnwrap(response.paneID)
+            XCTAssertEqual(workspace.debugLaunchForTesting(for: createdID)?.workingDirectory, "/tmp/cli-agent-cwd")
+        }
+
+        try await agentPane.closeHandle.finish(.terminate)
+    }
 }
