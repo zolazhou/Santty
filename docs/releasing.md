@@ -94,8 +94,15 @@ Put the printed public key into `TUIST_SANTTY_SPARKLE_PUBLIC_KEY` in
 
 ### Release Steps
 
-1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in `Project.swift`
-   (Sparkle compares `CFBundleVersion`), then regenerate:
+Desktop (macOS) and iOS versions are maintained independently in their own
+xcconfig files so releasing one never modifies the other:
+
+- Desktop (macOS): `Santty/Version.xcconfig` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`)
+- iOS: `SanttyiOS/Version.xcconfig` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`)
+
+1. Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in
+   `Santty/Version.xcconfig` (Sparkle compares `CURRENT_PROJECT_VERSION` /
+   `CFBundleVersion`), then regenerate if needed:
 
    ```sh
    mise run tuist:generate
@@ -115,7 +122,16 @@ Put the printed public key into `TUIST_SANTTY_SPARKLE_PUBLIC_KEY` in
 
    This builds both Linux binaries in `build/santtyd-linux/`, runs
    `release:package`, and publishes all four assets with generated notes.
-   The tag `v<CFBundleShortVersionString>` targets the commit being built.
+   The tag `v<MARKETING_VERSION>` targets the commit being built.
 
 Older builds pick up the update on their next scheduled check, or immediately
 via **Santty → Check for Updates…**.
+
+## iOS TestFlight Releases
+
+Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in
+`SanttyiOS/Version.xcconfig`, then run:
+
+```sh
+mise run fastlane:beta
+```

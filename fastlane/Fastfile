@@ -1,5 +1,3 @@
-require 'xcodeproj'
-
 Encoding.default_external = Encoding::UTF_8
 %w[LANG LANGUAGE LC_ALL].each do |var|
   ENV[var] = 'en_US.UTF-8' unless ENV[var]&.match?(/UTF-?8/i)
@@ -10,6 +8,7 @@ default_platform(:ios)
 ROOT_DIR = File.expand_path('..', __dir__)
 XCODEPROJ_PATH = File.join(ROOT_DIR, 'Santty.xcodeproj')
 WORKSPACE_PATH = File.join(ROOT_DIR, 'Santty.xcworkspace')
+IOS_VERSION_XCCONFIG_PATH = File.join(ROOT_DIR, 'SanttyiOS/Version.xcconfig')
 OUTPUT_DIRECTORY = File.join(ROOT_DIR, 'build/ios')
 
 IOS_SCHEME = 'SanttyiOS'
@@ -60,17 +59,24 @@ def generate_workspace
 end
 
 def ios_release_version
-  project = Xcodeproj::Project.open(XCODEPROJ_PATH)
-  target = project.targets.find { |t| t.name == IOS_TARGET }
-  UI.user_error!("Target #{IOS_TARGET} not found in #{XCODEPROJ_PATH}") unless target
+  UI.user_error!("Missing iOS version config at #{IOS_VERSION_XCCONFIG_PATH}.") unless File.exist?(IOS_VERSION_XCCONFIG_PATH)
 
-  release_config = target.build_configurations.find { |c| c.name == 'Release' }
-  settings = release_config&.build_settings || {}
+  settings = {}
+  File.foreach(IOS_VERSION_XCCONFIG_PATH, encoding: 'UTF-8') do |raw_line|
+    line = raw_line.sub(%r{//.*$}, '').strip
+    next if line.empty?
+
+    key, value = line.split('=', 2)
+    next if key.nil? || value.nil?
+
+    settings[key.strip] = value.strip
+  end
+
   version = settings['MARKETING_VERSION'].to_s.strip
   build_number = settings['CURRENT_PROJECT_VERSION'].to_s.strip
 
   if version.empty? || build_number.empty?
-    UI.user_error!("Missing MARKETING_VERSION or CURRENT_PROJECT_VERSION for #{IOS_TARGET} (Release) in Project.swift.")
+    UI.user_error!("Missing MARKETING_VERSION or CURRENT_PROJECT_VERSION in #{IOS_VERSION_XCCONFIG_PATH}.")
   end
 
   [version, build_number]
@@ -130,7 +136,7 @@ platform :ios do
     )
 
     version, build_number = ios_release_version
-    UI.message("Prepared #{IOS_TARGET} #{version} (#{build_number}) from Project.swift")
+    UI.message("Prepared #{IOS_TARGET} #{version} (#{build_number}) from SanttyiOS/Version.xcconfig")
   end
 
   desc 'Archive and export the iOS application'
@@ -139,7 +145,7 @@ platform :ios do
     prepare_release
 
     version, build_number = ios_release_version
-    UI.message("Building #{IOS_TARGET} #{version} (#{build_number}) from Project.swift")
+    UI.message("Building #{IOS_TARGET} #{version} (#{build_number}) from SanttyiOS/Version.xcconfig")
 
     ipa_path = gym(
       scheme: IOS_SCHEME,
@@ -158,7 +164,7 @@ platform :ios do
     ipa_path
   end
 
-  desc 'Build and upload an iOS beta build to TestFlight using the version from Project.swift'
+  desc 'Build and upload an iOS beta build to TestFlight using the version from SanttyiOS/Version.xcconfig'
   lane :beta do
     bundle_id, = require_release_identity!
     setup_app_store_connect_api_key

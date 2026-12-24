@@ -16,8 +16,8 @@ let sparklePublicKey = environment["TUIST_SANTTY_SPARKLE_PUBLIC_KEY"] ?? ""
 var infoPlistEntries: [String: Plist.Value] = [
     "NSPrincipalClass": "NSApplication",
     "LSApplicationCategoryType": "public.app-category.productivity",
-    "CFBundleShortVersionString": "1.5.3",
-    "CFBundleVersion": "18",
+    "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+    "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
     "NSAppTransportSecurity": [
         "NSAllowsArbitraryLoadsInWebContent": true
     ],
@@ -168,7 +168,8 @@ let project = Project(
                         settings: signingSettings.merging([
                             "SANTTY_APP_ICON_NAME": "AppIconDev",
                             "SANTTY_BUNDLE_IDENTIFIER": "\(bundleIdentifier).dev",
-                        ]) { _, new in new }
+                        ]) { _, new in new },
+                        xcconfig: "Santty/Version.xcconfig"
                     ),
                     .release(
                         name: "Release",
@@ -176,7 +177,8 @@ let project = Project(
                             "ENABLE_HARDENED_RUNTIME": "YES",
                             "SANTTY_APP_ICON_NAME": "AppIcon",
                             "SANTTY_BUNDLE_IDENTIFIER": .string(bundleIdentifier),
-                        ]) { _, new in new }
+                        ]) { _, new in new },
+                        xcconfig: "Santty/Version.xcconfig"
                     ),
                 ]
             )
@@ -284,8 +286,6 @@ let project = Project(
             settings: .settings(
                 base: [
                     "PRODUCT_MODULE_NAME": "SanttyiOS",
-                    "MARKETING_VERSION": "1.5.1",
-                    "CURRENT_PROJECT_VERSION": "12",
                     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "OTHER_LDFLAGS": ["$(inherited)", "-lc++"],
                     "TARGETED_DEVICE_FAMILY": "1,2",
@@ -295,13 +295,15 @@ let project = Project(
                         name: "Debug",
                         settings: signingSettings.merging([
                             "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios.dev"
-                        ]) { _, new in new }
+                        ]) { _, new in new },
+                        xcconfig: "SanttyiOS/Version.xcconfig"
                     ),
                     .release(
                         name: "Release",
                         settings: signingSettings.merging([
                             "SANTTY_IOS_BUNDLE_IDENTIFIER": "\(bundleIdentifier).ios"
-                        ]) { _, new in new }
+                        ]) { _, new in new },
+                        xcconfig: "SanttyiOS/Version.xcconfig"
                     ),
                 ]
             )

@@ -53,7 +53,7 @@ Archive and export the iOS application
 [bundle exec] fastlane ios beta
 ```
 
-Build and upload an iOS beta build to TestFlight using the version from Project.swift
+Build and upload an iOS beta build to TestFlight using the version from SanttyiOS/Version.xcconfig
 
 ----
 
