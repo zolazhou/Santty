@@ -243,6 +243,362 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
     }
 }
 
+/// Detected bare (non-Markdown) web URL inside a Markdown `Text` node.
+struct MarkdownAutoLinkMatch: Equatable, Sendable {
+    let range: NSRange
+    let url: URL
+}
+
+/// Fast, GFM-style detector for bare `http://`, `https://`, and `www.` URLs in prose text.
+/// Intentionally avoids matching bare `host.tld` tokens so filenames like `README.md`, `main.rs`,
+/// or `build.sh` are never misclassified as web links.
+enum MarkdownAutoLinkDetector {
+    private static let disallowedPathCharacters = CharacterSet.whitespacesAndNewlines
+        .union(.controlCharacters)
+        .union(CharacterSet(charactersIn: "<>\"`\\，。、；：！？（）【】「」『』《》〈〉“”‘’…—～·〔〕〖〗｛｝"))
+
+    static func detect(in text: String) -> [MarkdownAutoLinkMatch] {
+        guard text.utf8.count >= 7, mayContainBareURL(text) else { return [] }
+
+        var matches: [MarkdownAutoLinkMatch] = []
+        var index = text.startIndex
+
+        while index < text.endIndex {
+            let prefixInfo: (isWWW: Bool, afterPrefix: String.Index)?
+            if let after = matchPrefix("https://", in: text, at: index) {
+                prefixInfo = (false, after)
+            } else if let after = matchPrefix("http://", in: text, at: index) {
+                prefixInfo = (false, after)
+            } else if let after = matchPrefix("www.", in: text, at: index) {
+                prefixInfo = (true, after)
+            } else {
+                prefixInfo = nil
+            }
+
+            guard let (isWWW, afterPrefix) = prefixInfo else {
+                index = text.index(after: index)
+                continue
+            }
+
+            guard isValidLeftBoundary(in: text, before: index, isWWW: isWWW) else {
+                index = text.index(after: index)
+                continue
+            }
+
+            let authorityStart = isWWW ? index : afterPrefix
+            var cursor = authorityStart
+            while cursor < text.endIndex, isAuthorityCharacter(text[cursor]) {
+                cursor = text.index(after: cursor)
+            }
+
+            if cursor < text.endIndex,
+               let firstPathChar = text[cursor].asciiValue,
+               firstPathChar == UInt8(ascii: "/")
+                || firstPathChar == UInt8(ascii: "?")
+                || firstPathChar == UInt8(ascii: "#")
+            {
+                while cursor < text.endIndex, isAllowedPathCharacter(text[cursor]) {
+                    cursor = text.index(after: cursor)
+                }
+            }
+
+            var candidate = text[index..<cursor]
+            candidate = trimTrailingPunctuation(candidate)
+
+            guard !candidate.isEmpty,
+                  validateCandidate(candidate, isWWW: isWWW),
+                  let url = makeURL(from: candidate, isWWW: isWWW) else {
+                index = text.index(after: index)
+                continue
+            }
+
+            let nsRange = NSRange(candidate.startIndex..<candidate.endIndex, in: text)
+            matches.append(MarkdownAutoLinkMatch(range: nsRange, url: url))
+            index = candidate.endIndex
+        }
+
+        return matches
+    }
+
+    private static func mayContainBareURL(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        let count = bytes.count
+        var i = 0
+        while i < count {
+            let b = bytes[i]
+            if b == UInt8(ascii: ":"),
+               i + 2 < count,
+               bytes[i + 1] == UInt8(ascii: "/"),
+               bytes[i + 2] == UInt8(ascii: "/")
+            {
+                return true
+            }
+            if (b == UInt8(ascii: "w") || b == UInt8(ascii: "W")),
+               i + 3 < count,
+               (bytes[i + 1] == UInt8(ascii: "w") || bytes[i + 1] == UInt8(ascii: "W")),
+               (bytes[i + 2] == UInt8(ascii: "w") || bytes[i + 2] == UInt8(ascii: "W")),
+               bytes[i + 3] == UInt8(ascii: ".")
+            {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func matchPrefix(
+        _ prefix: StaticString,
+        in text: String,
+        at start: String.Index
+    ) -> String.Index? {
+        var cursor = start
+        let prefixBytes = prefix.withUTF8Buffer { Array($0) }
+        for expected in prefixBytes {
+            guard cursor < text.endIndex, let actual = text[cursor].asciiValue else {
+                return nil
+            }
+            let lowered = (actual >= 65 && actual <= 90) ? actual + 32 : actual
+            guard lowered == expected else { return nil }
+            cursor = text.index(after: cursor)
+        }
+        return cursor
+    }
+
+    private static func isValidLeftBoundary(in text: String, before index: String.Index, isWWW: Bool) -> Bool {
+        guard index > text.startIndex else { return true }
+        let prev = text[text.index(before: index)]
+        guard let ascii = prev.asciiValue else {
+            // Non-ASCII characters (e.g. CJK prose or fullwidth punctuation) are valid boundaries.
+            return true
+        }
+        let isAlphaNum = (ascii >= 48 && ascii <= 57)
+            || (ascii >= 65 && ascii <= 90)
+            || (ascii >= 97 && ascii <= 122)
+        if isAlphaNum || ascii == UInt8(ascii: "_") || ascii == UInt8(ascii: "-") || ascii == UInt8(ascii: ".") {
+            return false
+        }
+        if isWWW {
+            return ascii != UInt8(ascii: "/") && ascii != UInt8(ascii: "@")
+        } else {
+            return ascii != UInt8(ascii: "+")
+        }
+    }
+
+    private static func isAuthorityCharacter(_ char: Character) -> Bool {
+        guard let ascii = char.asciiValue else { return false }
+        if (ascii >= 48 && ascii <= 57)
+            || (ascii >= 65 && ascii <= 90)
+            || (ascii >= 97 && ascii <= 122)
+        {
+            return true
+        }
+        switch ascii {
+        case UInt8(ascii: "."), UInt8(ascii: "-"), UInt8(ascii: "_"),
+             UInt8(ascii: ":"), UInt8(ascii: "["), UInt8(ascii: "]"),
+             UInt8(ascii: "@"), UInt8(ascii: "%"):
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isAllowedPathCharacter(_ char: Character) -> Bool {
+        char.unicodeScalars.allSatisfy { !disallowedPathCharacters.contains($0) }
+    }
+
+    private static func trimTrailingPunctuation(_ input: Substring) -> Substring {
+        var slice = input
+        while let last = slice.last {
+            switch last {
+            case ".", ",", ";", ":", "!", "?", "'", "\"", "*", "_", "~":
+                slice = slice.dropLast()
+            case ")":
+                if countOccurrences(of: ")", in: slice) > countOccurrences(of: "(", in: slice) {
+                    slice = slice.dropLast()
+                } else {
+                    return slice
+                }
+            case "]":
+                if countOccurrences(of: "]", in: slice) > countOccurrences(of: "[", in: slice) {
+                    slice = slice.dropLast()
+                } else {
+                    return slice
+                }
+            case "}":
+                if countOccurrences(of: "}", in: slice) > countOccurrences(of: "{", in: slice) {
+                    slice = slice.dropLast()
+                } else {
+                    return slice
+                }
+            default:
+                return slice
+            }
+        }
+        return slice
+    }
+
+    private static func countOccurrences(of target: Character, in slice: Substring) -> Int {
+        var count = 0
+        for ch in slice where ch == target {
+            count += 1
+        }
+        return count
+    }
+
+    private static func validateCandidate(_ candidate: Substring, isWWW: Bool) -> Bool {
+        let afterScheme: Substring
+        if isWWW {
+            afterScheme = candidate
+        } else {
+            guard let range = candidate.range(of: "://") else { return false }
+            afterScheme = candidate[range.upperBound...]
+        }
+        guard !afterScheme.isEmpty else { return false }
+
+        let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+        let authority = afterScheme[..<authorityEnd]
+        let remainder = afterScheme[authorityEnd...]
+        guard !authority.isEmpty else { return false }
+
+        let hasNonEmptyPath = remainder.hasPrefix("/") && remainder.count > 1
+
+        let hostPort: Substring
+        if let atIndex = authority.lastIndex(of: "@") {
+            guard !isWWW else { return false }
+            let userInfo = authority[..<atIndex]
+            guard !userInfo.isEmpty else { return false }
+            hostPort = authority[authority.index(after: atIndex)...]
+        } else {
+            hostPort = authority
+        }
+        guard !hostPort.isEmpty else { return false }
+
+        if hostPort.hasPrefix("[") {
+            guard !isWWW, let closeBracket = hostPort.firstIndex(of: "]") else { return false }
+            let ipv6 = hostPort[hostPort.index(after: hostPort.startIndex)..<closeBracket]
+            guard !ipv6.isEmpty, ipv6.contains(":"),
+                  ipv6.allSatisfy({ ch in
+                      guard let a = ch.asciiValue else { return false }
+                      return (a >= 48 && a <= 57)
+                          || (a >= 65 && a <= 70)
+                          || (a >= 97 && a <= 102)
+                          || a == UInt8(ascii: ":")
+                          || a == UInt8(ascii: ".")
+                  }) else {
+                return false
+            }
+            let afterBracket = hostPort[hostPort.index(after: closeBracket)...]
+            if afterBracket.isEmpty { return true }
+            guard afterBracket.hasPrefix(":") else { return false }
+            return isValidPort(afterBracket.dropFirst())
+        }
+
+        let host: Substring
+        let hasPort: Bool
+        if let colonIndex = hostPort.firstIndex(of: ":") {
+            host = hostPort[..<colonIndex]
+            let portPart = hostPort[hostPort.index(after: colonIndex)...]
+            guard !portPart.contains(":"), isValidPort(portPart) else { return false }
+            hasPort = true
+        } else {
+            host = hostPort
+            hasPort = false
+        }
+        guard !host.isEmpty else { return false }
+
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty, labels.allSatisfy(isValidHostLabel) else { return false }
+
+        if isWWW {
+            guard labels.count >= 3, let tld = labels.last else { return false }
+            return isValidTLD(tld)
+        }
+
+        if labels.count == 1 {
+            return host.lowercased() == "localhost" || hasPort || hasNonEmptyPath
+        }
+
+        if isValidIPv4(labels) {
+            return true
+        }
+        guard let tld = labels.last else { return false }
+        return isValidTLD(tld)
+    }
+
+    private static func isValidPort(_ port: Substring) -> Bool {
+        guard !port.isEmpty, port.count <= 5,
+              port.allSatisfy({ $0.asciiValue.map { $0 >= 48 && $0 <= 57 } ?? false }),
+              let value = Int(port), value >= 1, value <= 65535 else {
+            return false
+        }
+        return true
+    }
+
+    private static func isValidHostLabel(_ label: Substring) -> Bool {
+        guard !label.isEmpty,
+              let first = label.first?.asciiValue,
+              let last = label.last?.asciiValue,
+              isASCIIAlphaNum(first),
+              isASCIIAlphaNum(last) else {
+            return false
+        }
+        return label.allSatisfy { ch in
+            guard let a = ch.asciiValue else { return false }
+            return isASCIIAlphaNum(a) || a == UInt8(ascii: "-")
+        }
+    }
+
+    private static func isValidTLD(_ tld: Substring) -> Bool {
+        guard tld.count >= 2, let first = tld.first?.asciiValue, isASCIILetter(first) else {
+            return false
+        }
+        if tld.lowercased().hasPrefix("xn--") {
+            return tld.count > 4
+        }
+        return tld.allSatisfy { ch in
+            guard let a = ch.asciiValue else { return false }
+            return isASCIILetter(a)
+        }
+    }
+
+    private static func isValidIPv4(_ labels: [Substring]) -> Bool {
+        guard labels.count == 4 else { return false }
+        return labels.allSatisfy { label in
+            !label.isEmpty
+                && label.count <= 3
+                && label.allSatisfy { $0.asciiValue.map { $0 >= 48 && $0 <= 57 } ?? false }
+                && (Int(label).map { $0 >= 0 && $0 <= 255 } ?? false)
+        }
+    }
+
+    private static func isASCIILetter(_ byte: UInt8) -> Bool {
+        (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+    }
+
+    private static func isASCIIAlphaNum(_ byte: UInt8) -> Bool {
+        isASCIILetter(byte) || (byte >= 48 && byte <= 57)
+    }
+
+    private static func makeURL(from candidate: Substring, isWWW: Bool) -> URL? {
+        let raw = isWWW ? "https://\(candidate)" : String(candidate)
+        if let url = URL(string: raw) {
+            return url
+        }
+        var encoded = ""
+        encoded.reserveCapacity(raw.utf8.count)
+        for scalar in raw.unicodeScalars {
+            if scalar.isASCII {
+                encoded.unicodeScalars.append(scalar)
+            } else {
+                for byte in String(scalar).utf8 {
+                    encoded.append(String(format: "%%%02X", byte))
+                }
+            }
+        }
+        return URL(string: encoded)
+    }
+}
+
 /// Cross-platform rendered GFM table cell matrix sharing the exact same
 /// `AttributedMarkdownVisitor` inline styling (bold, file-link chips, inline code, links).
 struct RenderedMarkdownTableCells {
@@ -477,6 +833,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     let scheme: MarkdownColorScheme
     var isUserMessage = false
     var listDepth: Int = 0
+    var linkDepth: Int = 0
     var inTableCell: Bool = false
 
     private var primaryTextColor: PlatformColor { scheme.primaryText }
@@ -562,15 +919,28 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         let full = NSRange(location: 0, length: output.length)
         output.addAttributes([
             .font: font,
-            .foregroundColor: scheme.headingText,
             .paragraphStyle: style,
         ], range: full)
+        applyForegroundColorPreservingLinks(scheme.headingText, to: output)
         output.append(NSAttributedString(string: "\n"))
         return output
     }
 
     mutating func visitText(_ text: Text) -> NSMutableAttributedString {
-        NSMutableAttributedString(string: text.string, attributes: [
+        let output = plainText(text.string)
+        guard linkDepth == 0 else { return output }
+        for match in MarkdownAutoLinkDetector.detect(in: text.string) {
+            output.addAttributes([
+                .foregroundColor: linkColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .link: match.url,
+            ], range: match.range)
+        }
+        return output
+    }
+
+    private func plainText(_ string: String) -> NSMutableAttributedString {
+        NSMutableAttributedString(string: string, attributes: [
             .font: bodyFont,
             .foregroundColor: primaryTextColor,
         ])
@@ -583,7 +953,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     }
 
     mutating func visitInlineHTML(_ inlineHTML: InlineHTML) -> NSMutableAttributedString {
-        visitText(Text(inlineHTML.rawHTML))
+        plainText(inlineHTML.rawHTML)
     }
 
     mutating func visitHTMLBlock(_ html: HTMLBlock) -> NSMutableAttributedString {
@@ -609,7 +979,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     mutating func visitStrikethrough(_ strikethrough: Strikethrough) -> NSMutableAttributedString {
         let output = defaultVisit(strikethrough)
         output.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: 0, length: output.length))
-        output.addAttribute(.foregroundColor, value: secondaryTextColor, range: NSRange(location: 0, length: output.length))
+        applyForegroundColorPreservingLinks(secondaryTextColor, to: output)
         return output
     }
 
@@ -632,7 +1002,9 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
                 : extractedLabel
             return renderFileLinkChip(displayLabel: displayLabel, fileLink: fileLink)
         }
+        linkDepth += 1
         let output = defaultVisit(link)
+        linkDepth -= 1
         let full = NSRange(location: 0, length: output.length)
         output.addAttribute(.foregroundColor, value: linkColor, range: full)
         output.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: full)
@@ -695,8 +1067,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> NSMutableAttributedString {
         let output = defaultVisit(blockQuote)
-        let full = NSRange(location: 0, length: output.length)
-        output.addAttribute(.foregroundColor, value: secondaryTextColor, range: full)
+        applyForegroundColorPreservingLinks(secondaryTextColor, to: output)
         shiftParagraphIndent(in: output, by: max(10, (14 * scale).rounded()))
         return output
     }
@@ -1240,6 +1611,16 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
             let current = (value as? PlatformFont) ?? bodyFont
             let converted = NativeAgentSharedFontResolver.applyBoldOrItalic(bold: bold, italic: italic, to: current)
             attributed.addAttribute(.font, value: converted, range: range)
+        }
+    }
+
+    private func applyForegroundColorPreservingLinks(_ color: PlatformColor, to attributed: NSMutableAttributedString) {
+        guard attributed.length > 0 else { return }
+        let full = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttributes(in: full, options: []) { attrs, range, _ in
+            if attrs[.link] == nil && attrs[.santtyFileLink] == nil {
+                attributed.addAttribute(.foregroundColor, value: color, range: range)
+            }
         }
     }
 }

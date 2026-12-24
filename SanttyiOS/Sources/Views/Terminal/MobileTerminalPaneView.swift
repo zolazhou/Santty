@@ -14,6 +14,9 @@ struct MobileTerminalPaneView: View {
     @State private var session: MobileTerminalSessionController
     @State private var fontSizeOverride: CGFloat?
     @State private var isAtBottom = true
+    @State private var showCommandPalette = false
+    @State private var openPaletteInGoToPane = false
+    @State private var restoreTerminalFocusAfterPalette = false
     @State private var showKillConfirm = false
     @State private var copiedBanner = false
     @State private var containerRef = ContainerBox()
@@ -62,9 +65,21 @@ struct MobileTerminalPaneView: View {
         return binding.address
     }
 
+    private var themeBackgroundColor: Color {
+        Color(store.terminalSettings.currentTheme.background.uiColor)
+    }
+
+    private var isLightTheme: Bool {
+        let bg = store.terminalSettings.currentTheme.background
+        let luminance = (0.299 * Double(bg.red) + 0.587 * Double(bg.green) + 0.114 * Double(bg.blue)) / 255.0
+        return luminance > 0.6
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
+        ZStack {
+            themeBackgroundColor
+                .ignoresSafeArea()
+
             ZStack(alignment: .bottomTrailing) {
                 iOSTerminalContainerRepresentable(
                     session: session,
@@ -76,9 +91,11 @@ struct MobileTerminalPaneView: View {
                     },
                     onScrolledStateChange: { atBottom in
                         isAtBottom = atBottom
+                    },
+                    onOpenCommandPalette: { goToPane in
+                        openCommandPalette(goToPane: goToPane)
                     }
                 )
-                .ignoresSafeArea(.container, edges: .horizontal)
 
                 if !isAtBottom {
                     Button {
@@ -119,9 +136,13 @@ struct MobileTerminalPaneView: View {
                 }
             }
 
-            terminalBottomBar
+            if showCommandPalette {
+                commandPaletteOverlay
+                    .zIndex(20)
+            }
         }
-        .background(Color(.systemBackground))
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(isLightTheme ? .light : .dark, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -137,8 +158,32 @@ struct MobileTerminalPaneView: View {
                     }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    openCommandPalette(goToPane: false)
+                } label: {
+                    Image(systemName: "command")
+                }
+                .accessibilityLabel("Command Palette")
+
                 Menu {
+                    Button {
+                        session.setObserveMode(false)
+                    } label: {
+                        HStack {
+                            Text("Interactive (Fit Screen)")
+                            if !session.observeMode { Image(systemName: "checkmark") }
+                        }
+                    }
+                    Button {
+                        session.setObserveMode(true)
+                    } label: {
+                        HStack {
+                            Text("Observe (Read-Only)")
+                            if session.observeMode { Image(systemName: "checkmark") }
+                        }
+                    }
+                    Divider()
                     Button {
                         let cur = fontSizeOverride ?? CGFloat(store.terminalSettings.fontSize)
                         fontSizeOverride = min(28, cur + 1)
@@ -158,13 +203,7 @@ struct MobileTerminalPaneView: View {
                     }
                     Divider()
                     Button {
-                        if let text = containerRef.view?.copyVisibleText(), !text.isEmpty {
-                            UIPasteboard.general.string = text
-                            copiedBanner = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                copiedBanner = false
-                            }
-                        }
+                        copyVisibleScreenText()
                     } label: {
                         Label("Copy Visible Text", systemImage: "doc.on.doc")
                     }
@@ -193,7 +232,13 @@ struct MobileTerminalPaneView: View {
         .onChange(of: hostController.connectionGeneration) {
             session.attachIfNeeded()
         }
+        .onChange(of: session.observeMode) { _, isObserve in
+            if isObserve {
+                containerRef.view?.dismissKeyboard()
+            }
+        }
         .onDisappear {
+            showCommandPalette = false
             session.detach()
         }
         .confirmationDialog(
@@ -210,71 +255,100 @@ struct MobileTerminalPaneView: View {
         }
     }
 
-    private var terminalBottomBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 8, height: 8)
-                Text("\(session.viewportCols) × \(session.viewportRows)")
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(.secondary)
+    private var commandPaletteOverlay: some View {
+        let context = MobileCommandPaletteBuilder.TerminalContext(
+            hostController: hostController,
+            session: session,
+            canKill: !binding.viewerOnly,
+            hasZoomOverride: fontSizeOverride != nil,
+            onToggleObserve: {
+                session.setObserveMode(!session.observeMode)
+            },
+            onReconnect: {
+                session.reconnect()
+            },
+            onCopyVisibleText: {
+                copyVisibleScreenText()
+            },
+            onPaste: {
+                containerRef.view?.pasteFromClipboard()
+            },
+            onSendInterrupt: {
+                containerRef.view?.sendCtrlLetter("c")
+            },
+            onClearScreen: {
+                containerRef.view?.sendCtrlLetter("l")
+            },
+            onZoomIn: {
+                let cur = fontSizeOverride ?? CGFloat(store.terminalSettings.fontSize)
+                fontSizeOverride = min(28, cur + 1)
+            },
+            onZoomOut: {
+                let cur = fontSizeOverride ?? CGFloat(store.terminalSettings.fontSize)
+                fontSizeOverride = max(8, cur - 1)
+            },
+            onResetZoom: {
+                fontSizeOverride = nil
+            },
+            onRequestKill: {
+                showKillConfirm = true
             }
+        )
 
-            Spacer()
-
-            Menu {
-                Button {
-                    session.setObserveMode(true)
-                } label: {
-                    HStack {
-                        Text("Observe (Keep Desktop Size)")
-                        if session.observeMode { Image(systemName: "checkmark") }
-                    }
-                }
-                Button {
-                    session.setObserveMode(false)
-                } label: {
-                    HStack {
-                        Text("Fit to Screen")
-                        if !session.observeMode { Image(systemName: "checkmark") }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(session.observeMode ? "Observe" : "Fit")
-                        .font(.subheadline.weight(.medium))
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                }
-                .padding(.horizontal, 4)
+        let rootPage = MobileCommandPaletteBuilder.makeRootPage(
+            store: store,
+            terminal: context,
+            dismiss: { restoreFocus in
+                dismissCommandPalette(restoreFocus: restoreFocus)
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .tint(.primary)
+        )
+        let initialSubpage: MobileCommandPalettePage? = openPaletteInGoToPane
+            ? MobileCommandPaletteBuilder.makeGoToPanePage(
+                store: store,
+                currentBindingAddress: session.binding.routedAddress,
+                dismiss: { restoreFocus in
+                    dismissCommandPalette(restoreFocus: restoreFocus)
+                }
+            )
+            : nil
 
-            Button {
-                containerRef.view?.focusKeyboard()
-            } label: {
-                Image(systemName: "keyboard")
-                    .font(.subheadline)
+        return MobileCommandPaletteView(
+            rootPage: rootPage,
+            initialSubpage: initialSubpage,
+            onDismiss: {
+                dismissCommandPalette(restoreFocus: true)
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.circle)
-            .tint(.primary)
-            .accessibilityLabel("Show Keyboard")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(.systemBackground))
+        )
     }
 
-    private var statusDotColor: Color {
-        switch session.state {
-        case .live: .green
-        case .connecting: .orange
-        case .disconnected: .red
-        case .idle, .finished: .secondary
+    private func openCommandPalette(goToPane: Bool) {
+        restoreTerminalFocusAfterPalette = containerRef.view?.isKeyboardFocused ?? false
+        openPaletteInGoToPane = goToPane
+        withAnimation(.spring(duration: 0.24, bounce: 0.15)) {
+            showCommandPalette = true
+        }
+    }
+
+    private func dismissCommandPalette(restoreFocus: Bool) {
+        let shouldRestore = restoreFocus && restoreTerminalFocusAfterPalette && !session.observeMode
+        restoreTerminalFocusAfterPalette = false
+        withAnimation(.easeOut(duration: 0.16)) {
+            showCommandPalette = false
+        }
+        if shouldRestore {
+            DispatchQueue.main.async {
+                containerRef.view?.focusKeyboard()
+            }
+        }
+    }
+
+    private func copyVisibleScreenText() {
+        if let text = containerRef.view?.copyVisibleText(), !text.isEmpty {
+            UIPasteboard.general.string = text
+            copiedBanner = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                copiedBanner = false
+            }
         }
     }
 }
@@ -286,11 +360,13 @@ private struct iOSTerminalContainerRepresentable: UIViewRepresentable {
     let box: MobileTerminalPaneView.ContainerBox
     let onFontScaleChange: (CGFloat) -> Void
     let onScrolledStateChange: (Bool) -> Void
+    let onOpenCommandPalette: (Bool) -> Void
 
     func makeUIView(context: Context) -> iOSTerminalContainerView {
         let view = iOSTerminalContainerView(session: session, settings: settings, engine: engine)
         view.onFontScaleChange = onFontScaleChange
         view.onScrolledStateChange = onScrolledStateChange
+        view.onOpenCommandPalette = onOpenCommandPalette
         box.view = view
         return view
     }
@@ -298,6 +374,7 @@ private struct iOSTerminalContainerRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: iOSTerminalContainerView, context: Context) {
         uiView.onFontScaleChange = onFontScaleChange
         uiView.onScrolledStateChange = onScrolledStateChange
+        uiView.onOpenCommandPalette = onOpenCommandPalette
         uiView.applyAppearance(settings: settings, engine: engine)
         box.view = uiView
     }

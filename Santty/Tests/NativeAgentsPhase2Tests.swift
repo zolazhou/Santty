@@ -960,6 +960,135 @@ final class NativeAgentsPhase2Tests: XCTestCase {
     }
 
     @MainActor
+    func testMarkdownAutoLinksBareURLsInProseTablesAndUserMessagesWithoutFalsePositives() throws {
+        let scheme = MarkdownColorScheme.santtyDark
+
+        // Direct detector edge cases: CJK boundaries, balanced parens, trailing punctuation, www, localhost, IPv6, emoji.
+        let sample = "🎉 请看https://github.com/pixlabs/Pixcall/pull/2252，文档（https://en.wikipedia.org/wiki/Swift_(programming_language)）。本地 http://localhost:3000/api?a=1#top 或 http://[::1]:8080/health，以及 www.github.com/pixlabs/Pixcall. 访问https://example.com看看"
+        let detected = MarkdownAutoLinkDetector.detect(in: sample)
+        let nsSample = sample as NSString
+        XCTAssertEqual(detected.map { nsSample.substring(with: $0.range) }, [
+            "https://github.com/pixlabs/Pixcall/pull/2252",
+            "https://en.wikipedia.org/wiki/Swift_(programming_language)",
+            "http://localhost:3000/api?a=1#top",
+            "http://[::1]:8080/health",
+            "www.github.com/pixlabs/Pixcall",
+            "https://example.com",
+        ])
+        XCTAssertEqual(detected.map(\.url.absoluteString), [
+            "https://github.com/pixlabs/Pixcall/pull/2252",
+            "https://en.wikipedia.org/wiki/Swift_(programming_language)",
+            "http://localhost:3000/api?a=1#top",
+            "http://[::1]:8080/health",
+            "https://www.github.com/pixlabs/Pixcall",
+            "https://example.com",
+        ])
+
+        // Reject filenames, SSH remotes, malformed/incomplete URLs, and identifier-prefixed URLs.
+        let nonLinks = "README.md main.rs build.sh git@github.com:pixlabs/Pixcall.git https:// https://foo www.foo foohttps://example.com a.www.example.com"
+        XCTAssertTrue(MarkdownAutoLinkDetector.detect(in: nonLinks).isEmpty)
+
+        // Prose rendering: bare links get link color, underline, and .link URL; inline code, code blocks,
+        // and explicit markdown links keep their existing semantics.
+        let md = """
+        已完成提交、推送并创建 PR:
+
+        - **PR**: https://github.com/pixlabs/Pixcall/pull/2252
+        - 显式链接：[https://source.example.com](https://target.example.com)
+        - 行内代码：`https://code.example.com`
+
+        > 引用中的链接 https://quote.example.com/path。
+
+        ```
+        https://block.example.com
+        ```
+        """
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(md, baseFontSize: 13, scheme: scheme, cacheable: false)
+        let ns = rendered.string as NSString
+
+        let prRange = ns.range(of: "https://github.com/pixlabs/Pixcall/pull/2252")
+        XCTAssertNotEqual(prRange.location, NSNotFound)
+        XCTAssertEqual(
+            (rendered.attribute(.link, at: prRange.location, effectiveRange: nil) as? URL)?.absoluteString,
+            "https://github.com/pixlabs/Pixcall/pull/2252"
+        )
+        XCTAssertEqual(
+            rendered.attribute(.foregroundColor, at: prRange.location, effectiveRange: nil) as? NSColor,
+            scheme.link
+        )
+        XCTAssertEqual(
+            rendered.attribute(.underlineStyle, at: prRange.location, effectiveRange: nil) as? Int,
+            NSUnderlineStyle.single.rawValue
+        )
+
+        // Explicit markdown link whose visible text is also a URL must keep its markdown destination.
+        let explicitRange = ns.range(of: "https://source.example.com")
+        XCTAssertNotEqual(explicitRange.location, NSNotFound)
+        XCTAssertEqual(
+            (rendered.attribute(.link, at: explicitRange.location, effectiveRange: nil) as? URL)?.absoluteString,
+            "https://target.example.com"
+        )
+
+        // Inline code and fenced code blocks must NOT be auto-linked.
+        let inlineCodeRange = ns.range(of: "https://code.example.com")
+        XCTAssertNotEqual(inlineCodeRange.location, NSNotFound)
+        XCTAssertNil(rendered.attribute(.link, at: inlineCodeRange.location, effectiveRange: nil))
+
+        let codeBlockRange = ns.range(of: "https://block.example.com")
+        XCTAssertNotEqual(codeBlockRange.location, NSNotFound)
+        XCTAssertNil(rendered.attribute(.link, at: codeBlockRange.location, effectiveRange: nil))
+
+        // Blockquote bare URL preserves link color and excludes trailing Chinese period.
+        let quoteRange = ns.range(of: "https://quote.example.com/path")
+        XCTAssertNotEqual(quoteRange.location, NSNotFound)
+        XCTAssertEqual(
+            (rendered.attribute(.link, at: quoteRange.location, effectiveRange: nil) as? URL)?.absoluteString,
+            "https://quote.example.com/path"
+        )
+        XCTAssertEqual(
+            rendered.attribute(.foregroundColor, at: quoteRange.location, effectiveRange: nil) as? NSColor,
+            scheme.link
+        )
+        XCTAssertNil(rendered.attribute(.link, at: NSMaxRange(quoteRange), effectiveRange: nil))
+
+        // GFM tables and user messages also auto-link bare URLs.
+        let tableMD = """
+        | Item | URL |
+        | --- | --- |
+        | PR | https://github.com/pixlabs/Pixcall/pull/2252 |
+        """
+        let tableRendered = MarkdownAttributedRenderer.shared.renderTable(
+            tableMD,
+            baseFontSize: 13,
+            availableWidth: 500,
+            scheme: scheme,
+            cacheable: false
+        )
+        let tableNS = tableRendered.attributedString.string as NSString
+        let tableURLRange = tableNS.range(of: "https://github.com/pixlabs/Pixcall/pull/2252")
+        XCTAssertNotEqual(tableURLRange.location, NSNotFound)
+        XCTAssertEqual(
+            (tableRendered.attributedString.attribute(.link, at: tableURLRange.location, effectiveRange: nil) as? URL)?.absoluteString,
+            "https://github.com/pixlabs/Pixcall/pull/2252"
+        )
+
+        let userRendered = MarkdownAttributedRenderer.shared.renderProse(
+            "帮我看下 https://github.com/pixlabs/Pixcall/pull/2252",
+            baseFontSize: 13,
+            scheme: scheme,
+            isUserMessage: true,
+            cacheable: false
+        )
+        let userNS = userRendered.string as NSString
+        let userURLRange = userNS.range(of: "https://github.com/pixlabs/Pixcall/pull/2252")
+        XCTAssertNotEqual(userURLRange.location, NSNotFound)
+        XCTAssertEqual(
+            (userRendered.attribute(.link, at: userURLRange.location, effectiveRange: nil) as? URL)?.absoluteString,
+            "https://github.com/pixlabs/Pixcall/pull/2252"
+        )
+    }
+
+    @MainActor
     func testMarkdownNestedListsPreserveProgressiveIndentationAndParagraphSpacing() throws {
         let md = """
         Intro paragraph.

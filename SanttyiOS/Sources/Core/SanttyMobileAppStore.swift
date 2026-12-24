@@ -7,6 +7,12 @@ enum MobileNavigationTarget: Equatable {
     case agentThread(hostID: UUID, threadID: UUID, providerID: String?, workingDirectory: String?)
 }
 
+enum MobileGlobalAction: Equatable {
+    case newTerminal(hostID: UUID)
+    case newAgent(hostID: UUID)
+    case addHost
+}
+
 struct MobileInboxItem: Identifiable, Equatable {
     enum Priority: Int, Comparable {
         case needsAttention = 0
@@ -44,6 +50,7 @@ final class SanttyMobileAppStore {
     }
     var selectedTab: AppTab = .workspaces
     var pendingNavigationTarget: MobileNavigationTarget?
+    var pendingGlobalAction: MobileGlobalAction?
 
     let terminalSettings = MobileTerminalSettingsStore()
     let bonjourBrowser = BonjourHostBrowser()
@@ -403,39 +410,52 @@ final class SanttyMobileAppStore {
                 )
             }
 
-            // 2. OSC 7501 terminal agents from HerdrBridge
+            // 2. OSC 7501 terminal agents from HerdrBridge (matching macOS Agents Pane:
+            //    only live terminals with `reason == nil`, including both root `status` and child `records`).
             for terminal in controller.terminals where terminal.isLive {
-                guard let status = terminal.status else { continue }
-                let lower = status.state.lowercased()
-                let (priority, badge): (MobileInboxItem.Priority, String) = {
-                    switch lower {
-                    case "blocked", "waiting", "input", "approval": return (.needsAttention, status.state.capitalized)
-                    case "working", "running", "thinking": return (.running, status.state.capitalized)
-                    case "done", "completed": return (.recent, "Done")
-                    default: return (.recent, status.state.capitalized)
-                    }
-                }()
+                var reports = terminal.records ?? [:]
+                if let status = terminal.status {
+                    reports[""] = status
+                }
+                guard !reports.isEmpty else { continue }
+
                 let binding = MobileWorkspaceHerdrBinding(
                     coreID: terminal.coreID,
                     address: terminal.address,
                     remote: terminal.remote
                 )
-                let appLabel = status.app ?? "Terminal Agent"
-                let title = status.title ?? (terminal.title.isEmpty ? terminal.address : terminal.title)
-                let detail = status.msg ?? terminal.cwd
-                items.append(
-                    MobileInboxItem(
-                        id: "herdr:\(host.id.uuidString):\(terminal.routedAddress)",
-                        hostID: host.id,
-                        hostName: host.name,
-                        title: title,
-                        subtitle: "\(appLabel) · \(detail)",
-                        badgeText: badge,
-                        priority: priority,
-                        isTerminalAgent: true,
-                        target: .terminal(hostID: host.id, binding: binding, title: title)
+                for (reportID, status) in reports {
+                    let lower = status.state.lowercased()
+                    let (priority, badge): (MobileInboxItem.Priority, String) = {
+                        switch lower {
+                        case "blocked", "waiting", "input", "approval": return (.needsAttention, status.state.capitalized)
+                        case "error": return (.needsAttention, "Error")
+                        case "working", "running", "thinking": return (.running, status.state.capitalized)
+                        case "done", "completed": return (.recent, "Done")
+                        case "idle": return (.recent, "Idle")
+                        default: return (.recent, status.state.capitalized)
+                        }
+                    }()
+                    let appLabel = status.app?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        ? status.app!
+                        : "Terminal Agent"
+                    let baseTitle = status.title ?? (terminal.title.isEmpty ? terminal.address : terminal.title)
+                    let title = reportID.isEmpty ? baseTitle : "\(baseTitle) · \(reportID)"
+                    let detail = status.msg ?? terminal.foreground?.cwd ?? terminal.cwd
+                    items.append(
+                        MobileInboxItem(
+                            id: "herdr:\(host.id.uuidString):\(terminal.routedAddress):\(reportID)",
+                            hostID: host.id,
+                            hostName: host.name,
+                            title: title,
+                            subtitle: "\(appLabel) · \(detail)",
+                            badgeText: badge,
+                            priority: priority,
+                            isTerminalAgent: true,
+                            target: .terminal(hostID: host.id, binding: binding, title: title)
+                        )
                     )
-                )
+                }
             }
         }
         return items.sorted { lhs, rhs in

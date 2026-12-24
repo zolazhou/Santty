@@ -17,7 +17,7 @@ var infoPlistEntries: [String: Plist.Value] = [
     "NSPrincipalClass": "NSApplication",
     "LSApplicationCategoryType": "public.app-category.productivity",
     "CFBundleShortVersionString": "1.5.2",
-    "CFBundleVersion": "16",
+    "CFBundleVersion": "17",
     "NSAppTransportSecurity": [
         "NSAllowsArbitraryLoadsInWebContent": true
     ],

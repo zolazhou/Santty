@@ -3,23 +3,36 @@ import SwiftTerm
 import UIKit
 
 /// UIKit terminal render view backed by SwiftTerm's external-frame `TerminalRenderView`
-/// (never instantiating `SwiftTerm.Terminal`), adding `UIKeyInput`, hardware keyboard,
-/// and a customizable terminal accessory bar routed directly into `GhosttyVTDriver`.
+/// (never instantiating `SwiftTerm.Terminal`), adding `UITextInput` (for full Chinese/CJK IME
+/// & dictation support), hardware keyboard, and a customizable 3-pill accessory bar routed
+/// directly into `GhosttyVTDriver`.
 @MainActor
-final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
+final class iOSTerminalInputRenderView: TerminalRenderView {
     weak var terminalOutput: NativeTerminalOutput?
     var onUserInputActivity: (() -> Void)?
     var onModifierBarStateChange: (() -> Void)?
+    var onOpenCommandPalette: ((Bool) -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
 
     private(set) var stickyCtrl = false
     private(set) var stickyAlt = false
+    private(set) var stickyShift = false
+
+    // UITextInput backing state (referenced by `iOSTerminalTextInput.swift`)
+    var imeBuffer = TerminalIMEBuffer()
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+    weak var inputDelegate: (any UITextInputDelegate)?
+    lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+    var currentCursorRect: CGRect = CGRect(x: 0, y: 0, width: 8, height: 16)
+    private var markedTextOverlay: TerminalMarkedTextOverlayView?
 
     private lazy var accessoryBar = TerminalAccessoryToolbar(target: self)
 
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { accessoryBar }
 
-    // Disable smart punctuation/autocorrect so shell commands are never mangled.
+    // Disable smart punctuation/autocorrect so shell commands are never mangled,
+    // while keeping full UITextInput marked-text IME (Chinese Pinyin, Zhuyin, Japanese, etc.).
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
     var spellCheckingType: UITextSpellCheckingType = .no
@@ -33,39 +46,105 @@ final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         hasFocus = ok
+        if ok {
+            onFocusChange?(true)
+        }
         return ok
     }
 
     override func resignFirstResponder() -> Bool {
+        accessoryBar.dismissTransientOverlays()
+        resetIMEComposition()
         let ok = super.resignFirstResponder()
         hasFocus = false
+        if ok {
+            onFocusChange?(false)
+        }
         return ok
+    }
+
+    func updateCursorRect(_ rect: CGRect) {
+        currentCursorRect = rect
+        if markedTextOverlay != nil {
+            refreshMarkedTextOverlay()
+        }
+    }
+
+    func refreshMarkedTextOverlay() {
+        guard let marked = imeBuffer.markedText, !marked.isEmpty else {
+            markedTextOverlay?.removeFromSuperview()
+            markedTextOverlay = nil
+            return
+        }
+        let overlay: TerminalMarkedTextOverlayView
+        if let existing = markedTextOverlay {
+            overlay = existing
+        } else {
+            overlay = TerminalMarkedTextOverlayView()
+            addSubview(overlay)
+            markedTextOverlay = overlay
+        }
+        overlay.update(text: marked, font: font, cursorRect: currentCursorRect, containerBounds: bounds)
+        bringSubviewToFront(overlay)
+    }
+
+    func resetIMEComposition() {
+        guard !imeBuffer.storage.isEmpty || imeBuffer.hasMarkedText else { return }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        imeBuffer.reset()
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+        refreshMarkedTextOverlay()
+    }
+
+    func openCommandPalette(startInGoToPane: Bool = false) {
+        onOpenCommandPalette?(startInGoToPane)
     }
 
     func toggleStickyCtrl() {
         stickyCtrl.toggle()
-        accessoryBar.updateModifiers(ctrl: stickyCtrl, alt: stickyAlt)
+        accessoryBar.updateModifiers(ctrl: stickyCtrl, alt: stickyAlt, shift: stickyShift)
         onModifierBarStateChange?()
     }
 
     func toggleStickyAlt() {
         stickyAlt.toggle()
-        accessoryBar.updateModifiers(ctrl: stickyCtrl, alt: stickyAlt)
+        accessoryBar.updateModifiers(ctrl: stickyCtrl, alt: stickyAlt, shift: stickyShift)
         onModifierBarStateChange?()
     }
 
-    func clearStickyModifiers() {
-        guard stickyCtrl || stickyAlt else { return }
-        stickyCtrl = false
-        stickyAlt = false
-        accessoryBar.updateModifiers(ctrl: false, alt: false)
+    func toggleStickyShift() {
+        stickyShift.toggle()
+        accessoryBar.updateModifiers(ctrl: stickyCtrl, alt: stickyAlt, shift: stickyShift)
+        onModifierBarStateChange?()
     }
 
-    func sendSpecialKey(_ key: GhosttyKey, modifiers: GhosttyMods = 0) {
-        var mods = modifiers
+    func activeStickyModifiers() -> GhosttyMods {
+        var mods: GhosttyMods = 0
         if stickyCtrl { mods |= GhosttyMods(GHOSTTY_MODS_CTRL) }
         if stickyAlt { mods |= GhosttyMods(GHOSTTY_MODS_ALT) }
-        clearStickyModifiers()
+        if stickyShift { mods |= GhosttyMods(GHOSTTY_MODS_SHIFT) }
+        return mods
+    }
+
+    func clearStickyModifiers() {
+        guard stickyCtrl || stickyAlt || stickyShift else { return }
+        stickyCtrl = false
+        stickyAlt = false
+        stickyShift = false
+        accessoryBar.updateModifiers(ctrl: false, alt: false, shift: false)
+    }
+
+    func sendSpecialKey(_ key: GhosttyKey, modifiers: GhosttyMods = 0, clearModifiers: Bool = true) {
+        if key != GHOSTTY_KEY_BACKSPACE {
+            resetIMEComposition()
+        }
+        var mods = modifiers
+        if clearModifiers {
+            mods |= activeStickyModifiers()
+            clearStickyModifiers()
+        }
         let event = NativeTerminalKeyEvent(
             keyCode: 0,
             key: key,
@@ -82,6 +161,7 @@ final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
     }
 
     func sendCtrlLetter(_ scalar: UnicodeScalar) {
+        resetIMEComposition()
         clearStickyModifiers()
         let lower = Character(scalar).lowercased().unicodeScalars.first?.value ?? scalar.value
         let key: GhosttyKey
@@ -124,20 +204,22 @@ final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
             return
         }
         if stickyCtrl || stickyAlt {
-            var mods: GhosttyMods = 0
-            if stickyCtrl { mods |= GhosttyMods(GHOSTTY_MODS_CTRL) }
-            if stickyAlt { mods |= GhosttyMods(GHOSTTY_MODS_ALT) }
+            resetIMEComposition()
+            let hadCtrl = stickyCtrl
+            let hadShift = stickyShift
+            let mods = activeStickyModifiers()
             clearStickyModifiers()
 
             if let scalar = text.lowercased().unicodeScalars.first {
                 let key = Self.ghosttyKey(forScalar: scalar.value)
+                let shiftedText = hadShift ? text.uppercased() : text
                 let event = NativeTerminalKeyEvent(
                     keyCode: 0,
                     key: key,
-                    text: stickyCtrl ? nil : text,
+                    text: hadCtrl ? nil : shiftedText,
                     unshiftedCodepoint: scalar.value,
                     modifiers: mods,
-                    consumedModifiers: 0,
+                    consumedModifiers: hadShift ? GhosttyMods(GHOSTTY_MODS_SHIFT) : 0,
                     action: GHOSTTY_KEY_ACTION_PRESS,
                     composing: false,
                     optionAsAlt: true
@@ -147,17 +229,45 @@ final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
                 return
             }
         }
-        _ = try? terminalOutput?.send(.committedText(text))
+        let outgoing: String
+        if stickyShift {
+            clearStickyModifiers()
+            outgoing = text.uppercased()
+        } else {
+            outgoing = text
+        }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        imeBuffer.commitInsertedText(outgoing)
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+        refreshMarkedTextOverlay()
+
+        _ = try? terminalOutput?.send(.committedText(outgoing))
         onUserInputActivity?()
     }
 
     func deleteBackward() {
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        let handledInComposition = imeBuffer.deleteBackward()
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+        refreshMarkedTextOverlay()
+
+        guard !handledInComposition else { return }
         sendSpecialKey(GHOSTTY_KEY_BACKSPACE)
     }
 
     // MARK: - Hardware Keyboard (Bluetooth / Magic Keyboard)
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // While an IME composition (e.g. Chinese Pinyin) is active on a hardware keyboard,
+        // let UIKit handle Enter/Space/Backspace/Arrows for candidate selection.
+        if imeBuffer.hasMarkedText {
+            super.pressesBegan(presses, with: event)
+            return
+        }
         var handled = false
         for press in presses {
             guard let uiKey = press.key else { continue }
@@ -175,7 +285,17 @@ final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
         if uiKey.modifierFlags.contains(.shift) { mods |= GhosttyMods(GHOSTTY_MODS_SHIFT) }
         if uiKey.modifierFlags.contains(.control) { mods |= GhosttyMods(GHOSTTY_MODS_CTRL) }
         if uiKey.modifierFlags.contains(.alternate) { mods |= GhosttyMods(GHOSTTY_MODS_ALT) }
-        if uiKey.modifierFlags.contains(.command) { return false } // Let iOS handle Cmd+V/C/etc.
+        if uiKey.modifierFlags.contains(.command) {
+            if uiKey.keyCode == .keyboardK && !uiKey.modifierFlags.contains(.shift) {
+                openCommandPalette(startInGoToPane: true)
+                return true
+            }
+            if uiKey.keyCode == .keyboardP && uiKey.modifierFlags.contains(.shift) {
+                openCommandPalette(startInGoToPane: false)
+                return true
+            }
+            return false // Let iOS handle Cmd+V/C/etc.
+        }
 
         let mappedKey = Self.ghosttyKey(forHIDUsage: uiKey.keyCode)
         let isSpecial = mappedKey != GHOSTTY_KEY_UNIDENTIFIED
@@ -272,96 +392,6 @@ final class iOSTerminalInputRenderView: TerminalRenderView, UIKeyInput {
     }
 }
 
-/// Sleek horizontal accessory bar docked above the iOS software keyboard for terminal control keys.
-@MainActor
-private final class TerminalAccessoryToolbar: UIInputView {
-    private weak var target: iOSTerminalInputRenderView?
-    private var ctrlButton: UIButton?
-    private var altButton: UIButton?
-
-    init(target: iOSTerminalInputRenderView) {
-        self.target = target
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 44), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
-        buildUI()
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func updateModifiers(ctrl: Bool, alt: Bool) {
-        styleToggle(ctrlButton, active: ctrl)
-        styleToggle(altButton, active: alt)
-    }
-
-    private func buildUI() {
-        let scroll = UIScrollView()
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scroll)
-
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.spacing = 6
-        stack.alignment = .center
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 44),
-
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
-
-        stack.addArrangedSubview(makeKeyButton("Esc") { [weak self] in self?.target?.sendSpecialKey(GHOSTTY_KEY_ESCAPE) })
-        stack.addArrangedSubview(makeKeyButton("Tab") { [weak self] in self?.target?.sendSpecialKey(GHOSTTY_KEY_TAB) })
-
-        let ctrl = makeKeyButton("Ctrl") { [weak self] in self?.target?.toggleStickyCtrl() }
-        ctrlButton = ctrl
-        stack.addArrangedSubview(ctrl)
-
-        let alt = makeKeyButton("Alt") { [weak self] in self?.target?.toggleStickyAlt() }
-        altButton = alt
-        stack.addArrangedSubview(alt)
-
-        stack.addArrangedSubview(makeKeyButton("^C") { [weak self] in self?.target?.sendCtrlLetter("c") })
-        stack.addArrangedSubview(makeKeyButton("^D") { [weak self] in self?.target?.sendCtrlLetter("d") })
-        stack.addArrangedSubview(makeKeyButton("↑") { [weak self] in self?.target?.sendSpecialKey(GHOSTTY_KEY_ARROW_UP) })
-        stack.addArrangedSubview(makeKeyButton("↓") { [weak self] in self?.target?.sendSpecialKey(GHOSTTY_KEY_ARROW_DOWN) })
-        stack.addArrangedSubview(makeKeyButton("←") { [weak self] in self?.target?.sendSpecialKey(GHOSTTY_KEY_ARROW_LEFT) })
-        stack.addArrangedSubview(makeKeyButton("→") { [weak self] in self?.target?.sendSpecialKey(GHOSTTY_KEY_ARROW_RIGHT) })
-        stack.addArrangedSubview(makeKeyButton("Paste") { [weak self] in self?.target?.pasteFromClipboard() })
-        stack.addArrangedSubview(makeKeyButton("⌄") { [weak self] in _ = self?.target?.resignFirstResponder() })
-    }
-
-    private func makeKeyButton(_ title: String, action: @escaping () -> Void) -> UIButton {
-        var config = UIButton.Configuration.filled()
-        config.title = title
-        config.baseBackgroundColor = UIColor.secondarySystemFill
-        config.baseForegroundColor = .label
-        config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
-        config.cornerStyle = .medium
-        var titleAttr = AttributedString(title)
-        titleAttr.font = .monospacedSystemFont(ofSize: 13, weight: .semibold)
-        config.attributedTitle = titleAttr
-        return UIButton(configuration: config, primaryAction: UIAction { _ in action() })
-    }
-
-    private func styleToggle(_ button: UIButton?, active: Bool) {
-        guard let button, var config = button.configuration else { return }
-        config.baseBackgroundColor = active ? UIColor.systemBlue : UIColor.secondarySystemFill
-        config.baseForegroundColor = active ? .white : .label
-        button.configuration = config
-    }
-}
-
 /// Virtualized `UIScrollView` host mirroring macOS `NativeTerminalScrollView`:
 /// keeps one bounded `TerminalRenderView` surface and relocates it across the tall virtual document.
 @MainActor
@@ -373,11 +403,14 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
 
     var onFontScaleChange: ((CGFloat) -> Void)?
     var onScrolledStateChange: ((Bool) -> Void)?
+    var onOpenCommandPalette: ((Bool) -> Void)?
+    var onKeyboardFocusChange: ((Bool) -> Void)?
 
     private var currentSettings: NativeTerminalSettings
     private var currentEngine: TerminalSettings.RenderingEngine
     private var geometry: NativeViewport?
     private var isUpdating = false
+    private var needsDeferredPresentation = false
     private var lastRenderedTopRow: Int?
     private var lastViewport: TerminalStreamViewport?
     private var pinchBaseFontSize: CGFloat = 12
@@ -395,6 +428,7 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
         super.init(frame: .zero)
 
         backgroundColor = settings.theme.background.uiColor
+        clipsToBounds = true
         scrollView.backgroundColor = .clear
         scrollView.delegate = self
         scrollView.alwaysBounceVertical = true
@@ -409,10 +443,17 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
         renderer.onUserInputActivity = { [weak self] in
             self?.scrollToLiveBottom()
         }
+        renderer.onOpenCommandPalette = { [weak self] goToPane in
+            self?.onOpenCommandPalette?(goToPane)
+        }
+        renderer.onFocusChange = { [weak self] focused in
+            self?.onKeyboardFocusChange?(focused)
+        }
         scrollView.addSubview(renderer)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
-        scrollView.addGestureRecognizer(tap)
+        tap.cancelsTouchesInView = false
+        addGestureRecognizer(tap)
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         scrollView.addGestureRecognizer(pinch)
@@ -424,7 +465,9 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
                 self?.source.resetPresentation()
                 self?.lastRenderedTopRow = nil
             }
-            self?.refreshPresentation(force: reset)
+            // Always push newly parsed VT output to SwiftTermFrameSource & present immediately,
+            // even when `firstRow` did not change (e.g. typing characters on the same line).
+            self?.refreshPresentation(force: true)
         }
         session.onReset = { [weak self] in
             self?.source.resetPresentation()
@@ -435,11 +478,17 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { nil }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let contentFrame = bounds.width > 16 && bounds.height > 8
-            ? bounds.insetBy(dx: 8, dy: 4)
-            : bounds
+        let safeBounds = bounds.inset(by: safeAreaInsets)
+        let contentFrame = safeBounds.width > 16 && safeBounds.height > 8
+            ? safeBounds.insetBy(dx: 8, dy: 4)
+            : safeBounds
         scrollView.frame = contentFrame
         synchronizeViewportAndRender()
     }
@@ -481,7 +530,24 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
     }
 
     func focusKeyboard() {
+        guard !session.observeMode else { return }
         _ = renderer.becomeFirstResponder()
+    }
+
+    func dismissKeyboard() {
+        _ = renderer.resignFirstResponder()
+    }
+
+    func sendCtrlLetter(_ scalar: UnicodeScalar) {
+        renderer.sendCtrlLetter(scalar)
+    }
+
+    func pasteFromClipboard() {
+        renderer.pasteFromClipboard()
+    }
+
+    var isKeyboardFocused: Bool {
+        renderer.isFirstResponder
     }
 
     func copyVisibleText() -> String {
@@ -489,6 +555,7 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
     }
 
     @objc private func handleTap() {
+        guard !session.observeMode else { return }
         _ = renderer.becomeFirstResponder()
     }
 
@@ -536,13 +603,22 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
     }
 
     private func refreshPresentation(force: Bool) {
-        guard !isUpdating else { return }
+        guard !isUpdating else {
+            if force { needsDeferredPresentation = true }
+            return
+        }
         guard scrollView.bounds.width > 10, scrollView.bounds.height > 10 else { return }
         let cell = renderer.cellSize
         guard cell.width > 0, cell.height > 0 else { return }
 
         isUpdating = true
-        defer { isUpdating = false }
+        defer {
+            isUpdating = false
+            if needsDeferredPresentation {
+                needsDeferredPresentation = false
+                refreshPresentation(force: true)
+            }
+        }
 
         let requestedOffset: CGFloat? = force ? nil : scrollView.contentOffset.y
         guard let presentation = try? session.driver.presentation(
@@ -576,6 +652,17 @@ final class iOSTerminalContainerView: UIView, UIScrollViewDelegate {
         if frameChanged {
             renderer.frame = targetFrame
         }
+
+        let cursorScreenRow = max(0, frame.cursor.line - vp.firstRow)
+        let cursorCol = max(0, frame.cursor.column)
+        renderer.updateCursorRect(
+            CGRect(
+                x: CGFloat(cursorCol) * cell.width,
+                y: CGFloat(cursorScreenRow) * cell.height,
+                width: max(2, cell.width),
+                height: cell.height
+            )
+        )
 
         if !force && !frameChanged && lastRenderedTopRow == vp.firstRow {
             return

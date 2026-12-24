@@ -43,6 +43,9 @@ final class MobileTerminalSessionController {
     private let inputLock = NSLock()
     private nonisolated(unsafe) var activeClient: SanttyDaemonClient?
     private nonisolated(unsafe) var activeChannel: UInt32?
+    private nonisolated(unsafe) var activeObserve: Bool = false
+    private let inputSendContinuation: AsyncStream<(SanttyDaemonClient, HerdrBridgeFrame)>.Continuation
+    private let inputSendTask: Task<Void, Never>
     private var attachTask: Task<Void, Never>?
     private var lastViewport: TerminalStreamViewport?
     private var attachedConnectionGen = -1
@@ -50,11 +53,18 @@ final class MobileTerminalSessionController {
     init(
         hostController: HostConnectionController,
         binding: MobileWorkspaceHerdrBinding,
-        observeMode: Bool
+        observeMode: Bool = false
     ) {
         self.hostController = hostController
         self.binding = binding
         self.observeMode = observeMode
+        let (sendStream, sendCont) = AsyncStream<(SanttyDaemonClient, HerdrBridgeFrame)>.makeStream()
+        self.inputSendContinuation = sendCont
+        self.inputSendTask = Task.detached(priority: .userInitiated) {
+            for await (client, frame) in sendStream {
+                try? await client.sendBinaryFrame(frame)
+            }
+        }
         let vtDriver = try! GhosttyVTDriver(columns: 80, rows: 24)
         self.driver = vtDriver
 
@@ -73,6 +83,11 @@ final class MobileTerminalSessionController {
         }
     }
 
+    deinit {
+        inputSendContinuation.finish()
+        inputSendTask.cancel()
+    }
+
     private func handleParsedOutput(reset: Bool) {
         presentationRevision &+= 1
         onPresentation?(reset)
@@ -81,15 +96,12 @@ final class MobileTerminalSessionController {
     nonisolated func writeInput(_ data: Data) -> Bool {
         guard !data.isEmpty else { return true }
         let target: (SanttyDaemonClient, UInt32)? = inputLock.withLock {
-            guard let client = activeClient, let channel = activeChannel else { return nil }
+            guard !activeObserve, let client = activeClient, let channel = activeChannel else { return nil }
             return (client, channel)
         }
         guard let (client, channel) = target else { return false }
-        Task.detached(priority: .userInitiated) {
-            try? await client.sendBinaryFrame(
-                HerdrBridgeFrame(channel: channel, kind: HerdrBridgeFrame.Kind.data, payload: data)
-            )
-        }
+        let frame = HerdrBridgeFrame(channel: channel, kind: HerdrBridgeFrame.Kind.data, payload: data)
+        inputSendContinuation.yield((client, frame))
         return true
     }
 
@@ -107,7 +119,8 @@ final class MobileTerminalSessionController {
         guard observeMode != observe else { return }
         observeMode = observe
         if observe {
-            // Re-attach cleanly in observe mode and adopt remote cols/rows.
+            // Re-attach cleanly in watch-only observe mode and adopt remote cols/rows.
+            output.setInputEnabled(false)
             if let record {
                 let remoteVP = TerminalStreamViewport(
                     columns: max(20, record.cols),
@@ -119,14 +132,13 @@ final class MobileTerminalSessionController {
                 )
                 applyLocalDriverSize(remoteVP)
             }
-            reconnect()
         } else {
-            // Take control: resize local driver and push mobile viewport to herdr-core.
+            // Re-attach in interactive mode so herdr-core accepts input and viewport resizes.
             if let viewport = lastViewport {
                 applyLocalDriverSize(viewport)
-                sendResizeAndFactsIfLive(viewport)
             }
         }
+        reconnect()
     }
 
     func attachIfNeeded() {
@@ -158,6 +170,7 @@ final class MobileTerminalSessionController {
             guard let c = activeClient, let ch = activeChannel else { return nil }
             activeClient = nil
             activeChannel = nil
+            activeObserve = false
             return (c, ch)
         }
         if let (client, channel) = prev {
@@ -211,15 +224,16 @@ final class MobileTerminalSessionController {
                 }
 
                 self.record = attached.terminal
-                let targetCols = currentObserve ? max(UInt16(20), attached.terminal.cols) : vp.columns
-                let targetRows = currentObserve ? max(UInt16(5), attached.terminal.rows) : vp.rows
+                let latestVP = self.lastViewport ?? vp
+                let targetCols = currentObserve ? max(UInt16(20), attached.terminal.cols) : latestVP.columns
+                let targetRows = currentObserve ? max(UInt16(5), attached.terminal.rows) : latestVP.rows
                 let effectiveVP = TerminalStreamViewport(
                     columns: targetCols,
                     rows: targetRows,
-                    widthPixels: vp.widthPixels,
-                    heightPixels: vp.heightPixels,
-                    cellWidthPixels: vp.cellWidthPixels,
-                    cellHeightPixels: vp.cellHeightPixels
+                    widthPixels: latestVP.widthPixels,
+                    heightPixels: latestVP.heightPixels,
+                    cellWidthPixels: latestVP.cellWidthPixels,
+                    cellHeightPixels: latestVP.cellHeightPixels
                 )
                 self.applyLocalDriverSize(effectiveVP)
 
@@ -229,6 +243,7 @@ final class MobileTerminalSessionController {
                 self.inputLock.withLock {
                     self.activeClient = client
                     self.activeChannel = attached.channel
+                    self.activeObserve = currentObserve
                 }
 
                 let parseQueue = self.parseQueue
@@ -264,7 +279,7 @@ final class MobileTerminalSessionController {
                     }
                 }
 
-                self.output.setInputEnabled(true)
+                self.output.setInputEnabled(!currentObserve && attached.terminal.isLive)
                 self.state = attached.terminal.isLive ? .live : .finished
                 if !currentObserve, let latest = self.lastViewport {
                     self.sendResizeAndFactsIfLive(latest)
@@ -283,6 +298,7 @@ final class MobileTerminalSessionController {
             guard activeChannel == channel else { return false }
             activeChannel = nil
             activeClient = nil
+            activeObserve = false
             return true
         }
         guard matched else { return }

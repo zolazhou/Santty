@@ -423,7 +423,8 @@ final class HostConnectionController: Identifiable {
         workspaceSnapshot: MobileWorkspaceSnapshot = MobileWorkspaceSnapshot(available: false),
         terminals: [HerdrBridgeTerminal] = [],
         runtimeSessions: [AgentRuntimeSessionSummary] = [],
-        modelCatalog: AgentModelCatalogSnapshot = AgentModelCatalogSnapshot()
+        modelCatalog: AgentModelCatalogSnapshot = AgentModelCatalogSnapshot(),
+        client: SanttyDaemonClient? = nil
     ) {
         self.state = state
         self.activeRoute = activeRoute
@@ -431,6 +432,10 @@ final class HostConnectionController: Identifiable {
         self.terminals = terminals
         self.runtimeSessions = runtimeSessions
         self.modelCatalog = modelCatalog
+        if let client {
+            self.client = client
+            self.connectionGeneration &+= 1
+        }
     }
     #endif
 }

@@ -22,116 +22,209 @@ enum WorkspaceRoute: Hashable {
 /// status dots, inline Reconnect for offline hosts, and `+ Add Host` sheet.
 struct WorkspacesRootView: View {
     @Environment(SanttyMobileAppStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var path: [WorkspaceRoute] = []
+    @State private var sidebarPath: [WorkspaceRoute] = []
+    @State private var selectedDetailRoute: WorkspaceRoute?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showAddHost = false
     @State private var newTerminalHostID: UUID?
     @State private var newAgentHostID: UUID?
 
+    private var isRegularLayout: Bool {
+        MobileLayoutMode.resolve(horizontalSizeClass: horizontalSizeClass) == .regular
+    }
+
     private var hidesBottomTabBar: Bool {
-        store.selectedTab == .workspaces && (path.last?.hidesBottomTabBar == true)
+        !isRegularLayout && store.selectedTab == .workspaces && (path.last?.hidesBottomTabBar == true)
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            Group {
-                if store.hosts.isEmpty {
-                    emptyHostsView
-                } else {
-                    hostsWorkspacesList
-                }
-            }
-            .navigationTitle("Workspaces")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showAddHost = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                            Text("Add Host")
+        Group {
+            if isRegularLayout {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    NavigationStack(path: $sidebarPath) {
+                        workspacesRootContent
+                            .navigationDestination(for: WorkspaceRoute.self) { route in
+                                destinationView(for: route)
+                            }
+                    }
+                    .navigationSplitViewColumnWidth(
+                        min: MobileLayoutMode.sidebarMinWidth,
+                        ideal: MobileLayoutMode.sidebarIdealWidth,
+                        max: MobileLayoutMode.sidebarMaxWidth
+                    )
+                } detail: {
+                    NavigationStack {
+                        if let detail = selectedDetailRoute {
+                            destinationView(for: detail)
+                        } else {
+                            emptyDetailPlaceholder
                         }
-                        .font(.subheadline.weight(.semibold))
                     }
                 }
+                .navigationSplitViewStyle(.balanced)
+            } else {
+                NavigationStack(path: $path) {
+                    workspacesRootContent
+                        .navigationDestination(for: WorkspaceRoute.self) { route in
+                            destinationView(for: route)
+                        }
+                }
+                .hidesBottomTabBar(hidesBottomTabBar)
             }
-            .navigationDestination(for: WorkspaceRoute.self) { route in
-                destinationView(for: route)
-            }
-            .sheet(isPresented: $showAddHost) {
-                AddHostSheet()
-            }
-            .sheet(isPresented: Binding(
-                get: { newTerminalHostID != nil },
-                set: { if !$0 { newTerminalHostID = nil } }
-            )) {
-                if let hostID = newTerminalHostID, let controller = store.controllers[hostID] {
-                    NewMobileTerminalSheet(hostController: controller) { terminal in
-                        let binding = MobileWorkspaceHerdrBinding(
-                            coreID: terminal.coreID,
-                            address: terminal.address,
-                            remote: terminal.remote
+        }
+        .sheet(isPresented: $showAddHost) {
+            AddHostSheet()
+        }
+        .sheet(isPresented: Binding(
+            get: { newTerminalHostID != nil },
+            set: { if !$0 { newTerminalHostID = nil } }
+        )) {
+            if let hostID = newTerminalHostID, let controller = store.controllers[hostID] {
+                NewMobileTerminalSheet(hostController: controller) { terminal in
+                    let binding = MobileWorkspaceHerdrBinding(
+                        coreID: terminal.coreID,
+                        address: terminal.address,
+                        remote: terminal.remote
+                    )
+                    openDetailRoute(
+                        .directTerminal(
+                            hostID: controller.id,
+                            binding: binding,
+                            title: terminal.title.isEmpty ? terminal.address : terminal.title,
+                            subtitle: controller.host.name
                         )
-                        path.append(
-                            .directTerminal(
+                    )
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { newAgentHostID != nil },
+            set: { if !$0 { newAgentHostID = nil } }
+        )) {
+            if let hostID = newAgentHostID, let controller = store.controllers[hostID] {
+                AgentThreadsSheet(
+                    hostController: controller,
+                    workingDirectory: "~",
+                    onSelectThread: { summary in
+                        openDetailRoute(
+                            .directAgent(
                                 hostID: controller.id,
-                                binding: binding,
-                                title: terminal.title.isEmpty ? terminal.address : terminal.title,
+                                threadID: summary.id,
+                                providerID: summary.activeProviderID.rawValue,
+                                workingDirectory: summary.workingDirectory,
+                                title: summary.title.isEmpty ? summary.activeProviderID.rawValue.capitalized : summary.title,
+                                subtitle: controller.host.name
+                            )
+                        )
+                    },
+                    onCreateThread: { providerID, cwd in
+                        openDetailRoute(
+                            .directAgent(
+                                hostID: controller.id,
+                                threadID: UUID(),
+                                providerID: providerID.rawValue,
+                                workingDirectory: cwd,
+                                title: providerID.rawValue.capitalized,
                                 subtitle: controller.host.name
                             )
                         )
                     }
-                }
+                )
             }
-            .sheet(isPresented: Binding(
-                get: { newAgentHostID != nil },
-                set: { if !$0 { newAgentHostID = nil } }
-            )) {
-                if let hostID = newAgentHostID, let controller = store.controllers[hostID] {
-                    AgentThreadsSheet(
-                        hostController: controller,
-                        workingDirectory: "~",
-                        onSelectThread: { summary in
-                            path.append(
-                                .directAgent(
-                                    hostID: controller.id,
-                                    threadID: summary.id,
-                                    providerID: summary.activeProviderID.rawValue,
-                                    workingDirectory: summary.workingDirectory,
-                                    title: summary.title.isEmpty ? summary.activeProviderID.rawValue.capitalized : summary.title,
-                                    subtitle: controller.host.name
-                                )
-                            )
-                        },
-                        onCreateThread: { providerID, cwd in
-                            path.append(
-                                .directAgent(
-                                    hostID: controller.id,
-                                    threadID: UUID(),
-                                    providerID: providerID.rawValue,
-                                    workingDirectory: cwd,
-                                    title: providerID.rawValue.capitalized,
-                                    subtitle: controller.host.name
-                                )
-                            )
-                        }
+        }
+        .onChange(of: store.pendingNavigationTarget) { _, target in
+            guard let target else { return }
+            handlePendingTarget(target)
+            store.pendingNavigationTarget = nil
+        }
+        .onChange(of: store.pendingGlobalAction) { _, action in
+            guard let action else { return }
+            handlePendingGlobalAction(action)
+            store.pendingGlobalAction = nil
+        }
+        .onChange(of: horizontalSizeClass) { _, nextSizeClass in
+            switch MobileLayoutMode.resolve(horizontalSizeClass: nextSizeClass) {
+            case .regular:
+                let split = MobileWorkspaceSplitNavigationState.splitCompactPath(path)
+                if !split.sidebar.isEmpty {
+                    sidebarPath = split.sidebar
+                }
+                if let detail = split.detail {
+                    selectedDetailRoute = detail
+                }
+                path.removeAll()
+            case .compact:
+                if path.isEmpty {
+                    path = MobileWorkspaceSplitNavigationState.mergeRegularState(
+                        sidebar: sidebarPath,
+                        detail: selectedDetailRoute
                     )
                 }
+                sidebarPath.removeAll()
             }
-            .onChange(of: store.pendingNavigationTarget) { _, target in
-                guard let target else { return }
+        }
+        .onAppear {
+            if let target = store.pendingNavigationTarget {
                 handlePendingTarget(target)
                 store.pendingNavigationTarget = nil
             }
-            .onAppear {
-                if let target = store.pendingNavigationTarget {
-                    handlePendingTarget(target)
-                    store.pendingNavigationTarget = nil
+            if let action = store.pendingGlobalAction {
+                handlePendingGlobalAction(action)
+                store.pendingGlobalAction = nil
+            }
+        }
+    }
+
+    private var workspacesRootContent: some View {
+        Group {
+            if store.hosts.isEmpty {
+                emptyHostsView
+            } else {
+                hostsWorkspacesList
+            }
+        }
+        .navigationTitle("Workspaces")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showAddHost = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                        Text("Add Host")
+                    }
+                    .font(.subheadline.weight(.semibold))
                 }
             }
         }
-        .hidesBottomTabBar(hidesBottomTabBar)
+    }
+
+    private var emptyDetailPlaceholder: some View {
+        ContentUnavailableView(
+            "Select a Pane",
+            systemImage: "rectangle.split.2x1",
+            description: Text("Choose a terminal or Native Agent pane from your workspaces to open it side by side.")
+        )
+    }
+
+    private func pushSidebarRoute(_ route: WorkspaceRoute) {
+        if isRegularLayout {
+            sidebarPath.append(route)
+        } else {
+            path.append(route)
+        }
+    }
+
+    private func openDetailRoute(_ route: WorkspaceRoute) {
+        if isRegularLayout {
+            selectedDetailRoute = route
+        } else {
+            path.append(route)
+        }
     }
 
     private var emptyHostsView: some View {
@@ -298,7 +391,7 @@ struct WorkspacesRootView: View {
                     workspaceID: workspaceID,
                     onSelectPane: { workspace, tab, pane in
                         store.selectedHostID = hostID
-                        path.append(
+                        openDetailRoute(
                             .workspacePane(
                                 hostID: hostID,
                                 workspaceID: workspace.id,
@@ -309,7 +402,7 @@ struct WorkspacesRootView: View {
                     },
                     onOpenNewTerminal: { newTerminalHostID = hostID },
                     onOpenNewAgent: { newAgentHostID = hostID },
-                    onBrowseAllPanes: { path.append(.hostAllPanes(hostID: hostID)) }
+                    onBrowseAllPanes: { pushSidebarRoute(.hostAllPanes(hostID: hostID)) }
                 )
             } else {
                 ContentUnavailableView("Host Not Found", systemImage: "server.rack")
@@ -325,7 +418,7 @@ struct WorkspacesRootView: View {
                             address: terminal.address,
                             remote: terminal.remote
                         )
-                        path.append(
+                        openDetailRoute(
                             .directTerminal(
                                 hostID: hostID,
                                 binding: binding,
@@ -335,7 +428,7 @@ struct WorkspacesRootView: View {
                         )
                     },
                     onOpenAgent: { session in
-                        path.append(
+                        openDetailRoute(
                             .directAgent(
                                 hostID: hostID,
                                 threadID: session.threadID,
@@ -489,7 +582,7 @@ struct WorkspacesRootView: View {
             .navigationTitle(pane.displayTitle)
 
         case .agents:
-            MobileInboxView()
+            MobileInboxView(embeddedInNavigationStack: true)
 
         case .browser:
             ContentUnavailableView {
@@ -513,7 +606,7 @@ struct WorkspacesRootView: View {
                         address: terminal.address,
                         remote: terminal.remote
                     )
-                    path.append(
+                    openDetailRoute(
                         .directTerminal(
                             hostID: controller.id,
                             binding: binding,
@@ -523,7 +616,7 @@ struct WorkspacesRootView: View {
                     )
                 },
                 onOpenAgent: { session in
-                    path.append(
+                    openDetailRoute(
                         .directAgent(
                             hostID: controller.id,
                             threadID: session.threadID,
@@ -540,37 +633,79 @@ struct WorkspacesRootView: View {
         }
     }
 
+    private func handlePendingGlobalAction(_ action: MobileGlobalAction) {
+        switch action {
+        case let .newTerminal(hostID):
+            newTerminalHostID = hostID
+        case let .newAgent(hostID):
+            newAgentHostID = hostID
+        case .addHost:
+            showAddHost = true
+        }
+    }
+
     private func handlePendingTarget(_ target: MobileNavigationTarget) {
         switch target {
         case let .terminal(hostID, binding, title):
             let hostName = store.controllers[hostID]?.host.name ?? "Host"
             if let match = findWorkspaceMatch(hostID: hostID, herdrBinding: binding) {
-                path = [
-                    .workspaceTabs(hostID: hostID, workspaceID: match.workspace.id),
-                    .workspacePane(hostID: hostID, workspaceID: match.workspace.id, tabID: match.tab.id, paneID: match.pane.id),
-                ]
+                let sidebar: [WorkspaceRoute] = [.workspaceTabs(hostID: hostID, workspaceID: match.workspace.id)]
+                let detail: WorkspaceRoute = .workspacePane(
+                    hostID: hostID,
+                    workspaceID: match.workspace.id,
+                    tabID: match.tab.id,
+                    paneID: match.pane.id
+                )
+                if isRegularLayout {
+                    sidebarPath = sidebar
+                    selectedDetailRoute = detail
+                } else {
+                    path = sidebar + [detail]
+                }
             } else {
-                path = [.directTerminal(hostID: hostID, binding: binding, title: title, subtitle: hostName)]
+                let detail: WorkspaceRoute = .directTerminal(
+                    hostID: hostID,
+                    binding: binding,
+                    title: title,
+                    subtitle: hostName
+                )
+                if isRegularLayout {
+                    selectedDetailRoute = detail
+                } else {
+                    path = [detail]
+                }
             }
 
         case let .agentThread(hostID, threadID, providerID, workingDirectory):
             let hostName = store.controllers[hostID]?.host.name ?? "Host"
             if let match = findWorkspaceMatch(hostID: hostID, threadID: threadID) {
-                path = [
-                    .workspaceTabs(hostID: hostID, workspaceID: match.workspace.id),
-                    .workspacePane(hostID: hostID, workspaceID: match.workspace.id, tabID: match.tab.id, paneID: match.pane.id),
-                ]
+                let sidebar: [WorkspaceRoute] = [.workspaceTabs(hostID: hostID, workspaceID: match.workspace.id)]
+                let detail: WorkspaceRoute = .workspacePane(
+                    hostID: hostID,
+                    workspaceID: match.workspace.id,
+                    tabID: match.tab.id,
+                    paneID: match.pane.id
+                )
+                if isRegularLayout {
+                    sidebarPath = sidebar
+                    selectedDetailRoute = detail
+                } else {
+                    path = sidebar + [detail]
+                }
             } else {
-                path = [
-                    .directAgent(
-                        hostID: hostID,
-                        threadID: threadID,
-                        providerID: providerID,
-                        workingDirectory: workingDirectory,
-                        title: nil,
-                        subtitle: hostName
-                    )
-                ]
+                let detail: WorkspaceRoute = .directAgent(
+                    hostID: hostID,
+                    threadID: threadID,
+                    providerID: providerID,
+                    workingDirectory: workingDirectory,
+                    title: nil,
+                    subtitle: hostName
+                )
+                if isRegularLayout {
+                    selectedDetailRoute = detail
+                } else {
+                    path = [detail]
+                }
             }
         }
     }

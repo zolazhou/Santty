@@ -170,7 +170,7 @@ public struct HerdrBridgeTerminal: Codable, Sendable, Equatable, Identifiable {
 
     public var id: String { routedAddress }
     public var routedAddress: String { remote ? "\(coreID)/\(address)" : address }
-    public var isLive: Bool { state == "live" }
+    public var isLive: Bool { state == "live" && reason == nil }
 
     public init(
         coreID: String,
@@ -301,7 +301,7 @@ public struct HerdrBridgeTerminalAttachParams: Codable, Sendable, Equatable {
         cols: UInt16,
         rows: UInt16,
         historyLines: Int = 2000,
-        observe: Bool = true,
+        observe: Bool = false,
         display: [String: AgentJSONValue]? = nil
     ) {
         self.coreID = coreID

@@ -357,6 +357,7 @@ public actor HerdrBridge {
     private var connectingTask: Task<HerdrDaemonTransport, Error>?
     private var eventTask: Task<Void, Never>?
     private var eventChannel: UInt32?
+    private var eventSequence: Int = 0
     private var machines: [HerdrBridgeMachine] = []
     private var machineAliases: [String: String] = [:] // alias -> coreID
     private var terminals: [String: HerdrBridgeTerminal] = [:] // routedAddress -> terminal
@@ -577,6 +578,7 @@ public actor HerdrBridge {
             let machineList: WireMachineList = (try? await conn.request("machine.list", params: [:])) ?? WireMachineList(machines: [])
             self.transport = conn
             self.eventChannel = snapshot.channel
+            self.eventSequence = snapshot.seq
             updateMachines(machineList.machines)
             terminals = Dictionary(
                 uniqueKeysWithValues: snapshot.terminals.map {
@@ -632,40 +634,171 @@ public actor HerdrBridge {
         guard transport === conn else { return }
         transport = nil
         eventChannel = nil
+        eventSequence = 0
         eventTask?.cancel()
         eventTask = nil
         broadcast(.init(kind: .disconnected, error: error.localizedDescription))
     }
 
-    private func handleEventLine(_ line: Data, localCoreID: String, localCoreName: String) {
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let eventType = object["event"] as? String else { return }
+    /// Parses one NDJSON line from `herdr-core`'s `events.subscribe` stream
+    /// (`{"method": "event"|"missed"|"heartbeat", "params": {...}}`), mirroring `HerdrCoreClient.event(_:)`.
+    internal func handleEventLine(_ line: Data, localCoreID: String, localCoreName: String) {
+        guard let envelope = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let params = envelope["params"] as? [String: Any],
+              let seq = (params["seq"] as? NSNumber)?.intValue else { return }
 
-        switch eventType {
-        case "terminal.created", "terminal.updated", "terminal.status", "terminal.exited":
-            if let termDict = object["terminal"],
-               let raw = try? JSONSerialization.data(withJSONObject: termDict),
-               let wire = try? JSONDecoder().decode(WireTerminal.self, from: raw) {
-                let mapped = convert(wire, localCoreID: localCoreID)
-                terminals[mapped.routedAddress] = mapped
-                broadcast(.init(kind: .terminalUpdated, coreID: localCoreID, coreName: localCoreName, terminal: mapped))
-            }
-        case "terminal.removed":
-            if let address = object["address"] as? String {
-                let canonical = canonicalRoutedAddress(address, localCoreID: localCoreID)
-                terminals.removeValue(forKey: canonical)
-                broadcast(.init(kind: .terminalRemoved, coreID: localCoreID, coreName: localCoreName, removedRoutedAddress: canonical))
-            }
-        case "machine.updated", "machine.connected", "machine.disconnected":
-            Task { [weak self] in
-                guard let self, let conn = await self.transport else { return }
-                if let list: WireMachineList = try? await conn.request("machine.list", params: [:]) {
-                    await self.applyRefreshedMachines(list.machines, localCoreID: localCoreID, localCoreName: localCoreName)
+        let method = envelope["method"] as? String
+        if method == "heartbeat" { return }
+
+        if method == "missed", let snapshotObj = params["terminals"],
+           let raw = try? JSONSerialization.data(withJSONObject: snapshotObj),
+           let records = try? JSONDecoder().decode([WireTerminal].self, from: raw) {
+            eventSequence = seq
+            terminals = Dictionary(
+                uniqueKeysWithValues: records.map {
+                    let mapped = convert($0, localCoreID: localCoreID)
+                    return (mapped.routedAddress, mapped)
                 }
-            }
+            )
+            broadcast(.init(
+                kind: .snapshot,
+                coreID: localCoreID,
+                coreName: localCoreName,
+                terminals: Array(terminals.values),
+                machines: machines
+            ))
+            return
+        }
+
+        guard seq > eventSequence else { return }
+        eventSequence = seq
+
+        guard let rawAddress = params["terminal"] as? String,
+              let kind = params["type"] as? String else { return }
+
+        let address = canonicalRoutedAddress(rawAddress, localCoreID: localCoreID)
+        let body = params["data"] as? [String: Any] ?? [:]
+
+        switch kind {
+        case "created", "restarted":
+            guard let raw = try? JSONSerialization.data(withJSONObject: body),
+                  let wire = try? JSONDecoder().decode(WireTerminal.self, from: raw) else { return }
+            let mapped = convert(wire, localCoreID: localCoreID)
+            terminals[mapped.routedAddress] = mapped
+            broadcast(.init(kind: .terminalUpdated, coreID: localCoreID, coreName: localCoreName, terminal: mapped))
+
+        case "removed":
+            terminals.removeValue(forKey: address)
+            broadcast(.init(kind: .terminalRemoved, coreID: localCoreID, coreName: localCoreName, removedRoutedAddress: address))
+
+        case "title", "foreground", "status", "turn", "size", "finished", "lost":
+            guard let existing = terminals[address] else { return }
+            let updated = applyIncrementalEvent(
+                kind: kind,
+                body: body,
+                rawData: params["data"],
+                to: existing
+            )
+            terminals[address] = updated
+            broadcast(.init(kind: .terminalUpdated, coreID: localCoreID, coreName: localCoreName, terminal: updated))
+
         default:
             break
         }
+    }
+
+    private func applyIncrementalEvent(
+        kind: String,
+        body: [String: Any],
+        rawData: Any?,
+        to existing: HerdrBridgeTerminal
+    ) -> HerdrBridgeTerminal {
+        var title = existing.title
+        var cwd = existing.cwd
+        var state = existing.state
+        var reason = existing.reason
+        var foreground = existing.foreground
+        var cols = existing.cols
+        var rows = existing.rows
+        var exitCode = existing.exitCode
+        var status = existing.status
+        var records = existing.records
+        var reported = existing.reported
+        var turn = existing.turn
+
+        switch kind {
+        case "title":
+            if let nextTitle = body["title"] as? String {
+                title = nextTitle
+            }
+        case "foreground":
+            if rawData is NSNull {
+                foreground = nil
+            } else if let raw = try? JSONSerialization.data(withJSONObject: body),
+                      let fg = try? JSONDecoder().decode(WireTerminal.Foreground.self, from: raw) {
+                foreground = HerdrBridgeTerminalForeground(pid: fg.pid, name: fg.name, cwd: fg.cwd)
+                cwd = fg.cwd
+            }
+        case "status":
+            if let value = body["status"], !(value is NSNull),
+               let raw = try? JSONSerialization.data(withJSONObject: value),
+               let decoded = try? JSONDecoder().decode(HerdrBridgeProgramStatus.self, from: raw) {
+                status = decoded
+            } else {
+                status = nil
+            }
+            if let value = body["records"] {
+                if value is NSNull {
+                    records = nil
+                } else if let raw = try? JSONSerialization.data(withJSONObject: value),
+                          let decoded = try? JSONDecoder().decode([String: HerdrBridgeProgramStatus].self, from: raw) {
+                    records = decoded
+                }
+            }
+            if let nextReported = body["reported"] as? Bool {
+                reported = nextReported
+            }
+        case "turn":
+            if let nextTurn = (body["turn"] as? NSNumber)?.uint64Value {
+                turn = nextTurn
+            }
+        case "size":
+            if let nextCols = (body["cols"] as? NSNumber)?.uint16Value { cols = nextCols }
+            if let nextRows = (body["rows"] as? NSNumber)?.uint16Value { rows = nextRows }
+        case "finished", "lost":
+            state = kind == "finished" ? "finished" : "live"
+            reason = body["reason"] as? String
+            exitCode = (body["exit_code"] as? NSNumber)?.int32Value
+            foreground = nil
+        default:
+            break
+        }
+
+        return HerdrBridgeTerminal(
+            coreID: existing.coreID,
+            address: existing.address,
+            remote: existing.remote,
+            pid: existing.pid,
+            title: title,
+            cwd: cwd,
+            state: state,
+            reason: reason,
+            foreground: foreground,
+            cols: cols,
+            rows: rows,
+            exitCode: exitCode,
+            status: status,
+            records: records,
+            reported: reported,
+            turn: turn,
+            statusMs: existing.statusMs,
+            parent: existing.parent,
+            template: existing.template
+        )
+    }
+
+    internal func cachedTerminalsForTesting() -> [String: HerdrBridgeTerminal] {
+        terminals
     }
 
     private func applyRefreshedMachines(_ next: [HerdrBridgeMachine], localCoreID: String, localCoreName: String) {

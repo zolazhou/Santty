@@ -10,33 +10,31 @@ final class MobileTerminalSettingsStore {
     private static let engineKey = "ios.terminal.renderingEngine"
     private static let observeByDefaultKey = "ios.terminal.observeByDefault"
 
+    private let defaults: UserDefaults
     let catalog: NativeThemeCatalog?
     var themeName: String {
-        didSet { UserDefaults.standard.set(themeName, forKey: Self.themeKey) }
+        didSet { defaults.set(themeName, forKey: Self.themeKey) }
     }
     var fontSize: Double {
-        didSet { UserDefaults.standard.set(fontSize, forKey: Self.fontSizeKey) }
+        didSet { defaults.set(fontSize, forKey: Self.fontSizeKey) }
     }
     var renderingEngine: TerminalSettings.RenderingEngine {
-        didSet { UserDefaults.standard.set(renderingEngine.rawValue, forKey: Self.engineKey) }
+        didSet { defaults.set(renderingEngine.rawValue, forKey: Self.engineKey) }
     }
     var observeByDefault: Bool {
-        didSet { UserDefaults.standard.set(observeByDefault, forKey: Self.observeByDefaultKey) }
+        didSet { defaults.set(observeByDefault, forKey: Self.observeByDefaultKey) }
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let loadedCatalog = try? NativeThemeCatalog.bundled()
         self.catalog = loadedCatalog
-        self.themeName = UserDefaults.standard.string(forKey: Self.themeKey) ?? NativeThemeCatalog.defaultName
-        let savedSize = UserDefaults.standard.double(forKey: Self.fontSizeKey)
+        self.themeName = defaults.string(forKey: Self.themeKey) ?? NativeThemeCatalog.defaultName
+        let savedSize = defaults.double(forKey: Self.fontSizeKey)
         self.fontSize = savedSize >= 8 && savedSize <= 32 ? savedSize : 12
-        let rawEngine = UserDefaults.standard.string(forKey: Self.engineKey)
+        let rawEngine = defaults.string(forKey: Self.engineKey)
         self.renderingEngine = rawEngine.flatMap(TerminalSettings.RenderingEngine.init(rawValue:)) ?? .coreGraphics
-        if UserDefaults.standard.object(forKey: Self.observeByDefaultKey) == nil {
-            self.observeByDefault = true
-        } else {
-            self.observeByDefault = UserDefaults.standard.bool(forKey: Self.observeByDefaultKey)
-        }
+        self.observeByDefault = defaults.bool(forKey: Self.observeByDefaultKey)
     }
 
     var currentTheme: NativeTerminalTheme {

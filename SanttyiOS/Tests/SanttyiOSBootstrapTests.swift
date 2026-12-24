@@ -312,7 +312,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         let termSession = MobileTerminalSessionController(
             hostController: macBookCtrl,
             binding: pShell.herdr!,
-            observeMode: true
+            observeMode: false
         )
         _ = termSession.driver.feed(Data("\u{1b}[36m~/dev/Santty \u{1b}[35mgit:(\u{1b}[32mmain\u{1b}[35m)\u{1b}[0m\r\n> git status -sb\r\n\u{1b}[36m## main...origin/main\u{1b}[0m\r\n \u{1b}[31mM\u{1b}[0m Sources/WorkspacesRootView.swift\r\n \u{1b}[31mM\u{1b}[0m Sources/HostConnectionController.swift\r\n\r\n\u{1b}[32mTest run with 5 tests passed in 0.08s.\u{1b}[0m\r\n".utf8))
         let term03 = TabView {
@@ -1339,5 +1339,528 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         } catch let err as AgentTransportError {
             XCTAssertEqual(err.kind, .unauthorized)
         }
+    }
+
+    @MainActor
+    func testTerminalDefaultsToInteractiveAndModeSwitchReattachesForInput() async throws {
+        // 1. Default settings & attach params should be interactive (not observe).
+        let suiteName = "SanttyiOSBootstrapTests.terminalDefaults.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settingsStore = MobileTerminalSettingsStore(defaults: defaults)
+        XCTAssertFalse(settingsStore.observeByDefault)
+
+        let defaultAttach = HerdrBridgeTerminalAttachParams(
+            coreID: "core-1",
+            address: "t1",
+            remote: false,
+            cols: 80,
+            rows: 24
+        )
+        XCTAssertFalse(defaultAttach.observe)
+
+        // 2. Fake binary-capable daemon stream recording attach/detach RPCs and binary frames.
+        final class FakeTerminalStream: SanttyDaemonBinaryStream, @unchecked Sendable {
+            let incomingLines: AsyncStream<Data>
+            let incomingBinaryFrames: AsyncStream<Data>
+            private let lineCont: AsyncStream<Data>.Continuation
+            private let binCont: AsyncStream<Data>.Continuation
+            private let lock = NSLock()
+            private var nextChannel: UInt32 = 1
+            private(set) var attachRequests: [HerdrBridgeTerminalAttachParams] = []
+            private(set) var detachedChannels: [UInt32] = []
+            private(set) var sentBinaryFrames: [HerdrBridgeFrame] = []
+
+            init() {
+                let (ls, lc) = AsyncStream<Data>.makeStream()
+                let (bs, bc) = AsyncStream<Data>.makeStream()
+                self.incomingLines = ls
+                self.incomingBinaryFrames = bs
+                self.lineCont = lc
+                self.binCont = bc
+            }
+
+            func sendLine(_ data: Data) async throws {
+                let req = try JSONDecoder().decode(SanttyDaemonRPCRequest.self, from: data)
+                let resultData: Data
+                switch req.method {
+                case SanttyDaemonMethod.daemonHello:
+                    let info = AgentDaemonInfo(
+                        daemonID: "d-test",
+                        hostID: "host-test",
+                        protocolVersion: SanttyDaemonVersion.protocolVersion,
+                        binaryVersion: SanttyDaemonVersion.binaryVersion,
+                        pid: 1,
+                        socketPath: nil,
+                        isInProcess: true,
+                        activeSessionCount: 0,
+                        runningTurnCount: 0,
+                        isDraining: false
+                    )
+                    resultData = try JSONEncoder().encode(info)
+                case SanttyDaemonMethod.herdrTerminalAttach:
+                    let params = try SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalAttachParams.self, from: req.params)
+                    let ch: UInt32 = lock.withLock {
+                        attachRequests.append(params)
+                        let assigned = nextChannel
+                        nextChannel += 1
+                        return assigned
+                    }
+                    let reply = HerdrBridgeTerminalAttachResult(
+                        channel: ch,
+                        terminal: HerdrBridgeTerminal(
+                            coreID: params.coreID,
+                            address: params.address,
+                            remote: params.remote,
+                            title: "zsh",
+                            cwd: "~",
+                            state: "live",
+                            cols: 120,
+                            rows: 40
+                        )
+                    )
+                    resultData = try JSONEncoder().encode(reply)
+                case SanttyDaemonMethod.herdrTerminalDetach:
+                    let params = try SanttyDaemonWireCodec.decodeValue(HerdrBridgeTerminalDetachParams.self, from: req.params)
+                    lock.withLock { detachedChannels.append(params.channel) }
+                    resultData = try JSONEncoder().encode(DaemonEmptyResult())
+                default:
+                    resultData = Data("{}".utf8)
+                }
+                let resultValue = try JSONDecoder().decode(AgentJSONValue.self, from: resultData)
+                let response = SanttyDaemonRPCResponse(id: req.id, result: resultValue, error: nil)
+                var encoded = try JSONEncoder().encode(response)
+                encoded.append(0x0A)
+                lineCont.yield(encoded)
+            }
+
+            func sendBinaryFrame(_ data: Data) async throws {
+                let frame = try HerdrBridgeFrame.decode(data)
+                lock.withLock { sentBinaryFrames.append(frame) }
+            }
+
+            func close() {
+                lineCont.finish()
+                binCont.finish()
+            }
+
+            func diagnosticStderr() async -> String { "" }
+
+            func snapshot() -> (attaches: [HerdrBridgeTerminalAttachParams], detaches: [UInt32], frames: [HerdrBridgeFrame]) {
+                lock.withLock { (attachRequests, detachedChannels, sentBinaryFrames) }
+            }
+        }
+
+        let stream = FakeTerminalStream()
+        let connector = SanttyDaemonConnector(
+            socketPath: "test://terminal",
+            isRemoteTransport: true,
+            autoDrainOnVersionMismatch: false
+        ) {
+            stream
+        }
+        let client = SanttyDaemonClient(connector: connector)
+        defer { Task { await client.disconnect() } }
+
+        let host = SavedMobileHost(
+            name: "Test Mac",
+            hostID: "host-test",
+            daemonID: "d-test",
+            deviceID: "dev-test",
+            endpoints: []
+        )
+        let hostCtrl = HostConnectionController(host: host)
+        hostCtrl.applyPreviewStateForTesting(state: .connected, client: client)
+
+        let binding = MobileWorkspaceHerdrBinding(coreID: "core-1", address: "t1", remote: false)
+        let session = MobileTerminalSessionController(
+            hostController: hostCtrl,
+            binding: binding,
+            observeMode: true
+        )
+
+        // Attach initially in observe mode: observe=true, typing is blocked.
+        session.attachIfNeeded()
+        for _ in 0..<50 where session.state != .live {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(session.state, .live)
+        XCTAssertEqual(stream.snapshot().attaches.map(\.observe), [true])
+        XCTAssertEqual(try session.output.send(.committedText("ignored")), false)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(stream.snapshot().frames.filter { $0.kind == HerdrBridgeFrame.Kind.data }.isEmpty)
+
+        // Switch from observe -> interactive: must detach old channel and re-attach with observe=false.
+        session.setObserveMode(false)
+        for _ in 0..<50 {
+            if stream.snapshot().attaches.count >= 2 && session.state == .live { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let afterSwitch = stream.snapshot()
+        XCTAssertEqual(afterSwitch.attaches.map(\.observe), [true, false])
+        XCTAssertTrue(afterSwitch.detaches.contains(1))
+        XCTAssertEqual(session.state, .live)
+
+        // Now typing succeeds and sends a DATA frame on the new interactive channel (2).
+        XCTAssertEqual(try session.output.send(.committedText("ls\r")), true)
+        for _ in 0..<50 {
+            let dataFrames = stream.snapshot().frames.filter { $0.kind == HerdrBridgeFrame.Kind.data }
+            if !dataFrames.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let dataFrames = stream.snapshot().frames.filter { $0.kind == HerdrBridgeFrame.Kind.data }
+        XCTAssertEqual(dataFrames.count, 1)
+        XCTAssertEqual(dataFrames.first?.channel, 2)
+        XCTAssertEqual(dataFrames.first?.payload, Data("ls\r".utf8))
+
+        // Switch back to observe: re-attaches with observe=true and disables input again.
+        session.setObserveMode(true)
+        for _ in 0..<50 {
+            if stream.snapshot().attaches.count >= 3 && session.state == .live { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(stream.snapshot().attaches.map(\.observe), [true, false, true])
+        XCTAssertEqual(try session.output.send(.committedText("blocked-again")), false)
+
+        session.detach()
+    }
+
+    @MainActor
+    func testVirtualDPadResolutionStickyShiftAndAccessorySymbols() throws {
+        // 1. Deadzone and 4-way sector resolution
+        XCTAssertNil(VirtualDPadDirection.resolve(dx: 0, dy: 0))
+        XCTAssertNil(VirtualDPadDirection.resolve(dx: 10, dy: 10)) // hypot ~14.14 < 16
+        XCTAssertEqual(VirtualDPadDirection.resolve(dx: 0, dy: -24), .up)
+        XCTAssertEqual(VirtualDPadDirection.resolve(dx: 0, dy: 24), .down)
+        XCTAssertEqual(VirtualDPadDirection.resolve(dx: -24, dy: 5), .left)
+        XCTAssertEqual(VirtualDPadDirection.resolve(dx: 24, dy: -5), .right)
+
+        // Outer ring repeats faster than inner ring
+        XCTAssertLessThan(
+            VirtualDPadDirection.repeatInterval(distance: 48),
+            VirtualDPadDirection.repeatInterval(distance: 24)
+        )
+
+        // 2. VirtualDPadOverlayView drag triggers arrow immediately & preserves modifiers until release
+        let overlay = VirtualDPadOverlayView()
+        var triggered: [(VirtualDPadDirection, GhosttyMods)] = []
+        var consumedCount = 0
+        overlay.onDirectionTrigger = { dir, mods in
+            triggered.append((dir, mods))
+        }
+        overlay.onConsumeModifiers = {
+            consumedCount += 1
+        }
+
+        overlay.prepareForTouchDown(modifiers: GhosttyMods(GHOSTTY_MODS_ALT))
+        overlay.updateDrag(dx: 0, dy: 0)
+        XCTAssertTrue(triggered.isEmpty)
+        overlay.updateDrag(dx: -30, dy: 0)
+        overlay.updateDrag(dx: -35, dy: 2) // same direction doesn't re-fire immediately
+        XCTAssertEqual(triggered.count, 1)
+        XCTAssertEqual(triggered.first?.0, .left)
+        XCTAssertEqual(triggered.first?.1, GhosttyMods(GHOSTTY_MODS_ALT))
+        overlay.updateDrag(dx: 0, dy: 30) // switching direction fires immediately
+        XCTAssertEqual(triggered.count, 2)
+        XCTAssertEqual(triggered.last?.0, .down)
+        overlay.endCurrentDrag(shouldConsumeModifiers: true)
+        XCTAssertEqual(consumedCount, 1)
+
+        // 3. Sticky Shift & programming symbols on iOSTerminalInputRenderView
+        let driver = try GhosttyVTDriver(columns: 80, rows: 24)
+        let output = NativeTerminalOutput(driver: driver) { _ in }
+        final class CaptureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var data = Data()
+            func append(_ bytes: Data) { lock.withLock { data.append(bytes) } }
+            func take() -> Data { lock.withLock { let out = data; data = Data(); return out } }
+        }
+        let captured = CaptureBox()
+        output.bindChecked { data in
+            captured.append(data)
+            return true
+        }
+        output.setInputEnabled(true)
+
+        let view = iOSTerminalInputRenderView(
+            frame: CGRect(x: 0, y: 0, width: 320, height: 400),
+            font: .monospacedSystemFont(ofSize: 12, weight: .regular)
+        )
+        view.terminalOutput = output
+
+        view.toggleStickyShift()
+        XCTAssertTrue(view.stickyShift)
+        view.insertText("a")
+        XCTAssertEqual(captured.take(), Data("A".utf8))
+        XCTAssertFalse(view.stickyShift)
+
+        // Verify common programming symbols are present in the accessory toolbar definition
+        XCTAssertTrue(TerminalAccessoryToolbar.programmingSymbols.contains("/"))
+        XCTAssertTrue(TerminalAccessoryToolbar.programmingSymbols.contains("|"))
+        XCTAssertTrue(TerminalAccessoryToolbar.programmingSymbols.contains("~"))
+        XCTAssertTrue(TerminalAccessoryToolbar.programmingSymbols.contains("-"))
+
+        // Verify the horizontal key scroll view allows dragging from UIButton controls to scroll
+        let scroll = FadedHorizontalScrollView(frame: CGRect(x: 0, y: 0, width: 220, height: 44))
+        XCTAssertTrue(scroll.touchesShouldCancel(in: UIButton()))
+    }
+
+    @MainActor
+    func testMobileCommandPaletteFilterAndSubpages() {
+        let pShell = MobileWorkspacePane(
+            id: UUID(),
+            kind: .herdrTerminal,
+            name: "Shell",
+            title: "zsh",
+            cwd: "~/dev/Santty",
+            herdr: MobileWorkspaceHerdrBinding(coreID: "mac1", address: "t1", remote: false)
+        )
+        let pAgent = MobileWorkspacePane(
+            id: UUID(),
+            kind: .agentSession,
+            name: "Codex",
+            title: "Codex",
+            cwd: "~/dev/Santty",
+            agentSession: MobileWorkspaceAgentSession(providerID: "codex", threadID: UUID())
+        )
+        let tab = MobileWorkspaceTab(id: UUID(), title: "Dev", focusedPaneID: pShell.id, panes: [pShell, pAgent])
+        let ws = MobileWorkspaceItem(id: UUID(), name: "Santty", kind: .herdr, tabs: [tab])
+
+        let mac = SavedMobileHost(name: "MacBook Pro", daemonID: "d1", deviceID: "dev1", host: "192.168.1.10")
+        let macCtrl = HostConnectionController(host: mac)
+        macCtrl.applyPreviewStateForTesting(
+            state: .connected,
+            workspaceSnapshot: MobileWorkspaceSnapshot(available: true, revision: 1, workspaces: [ws])
+        )
+        let store = SanttyMobileAppStore.makeForTesting(hosts: [(mac, macCtrl)])
+
+        var dismissedRestoreFlags: [Bool] = []
+        let rootPage = MobileCommandPaletteBuilder.makeRootPage(
+            store: store,
+            terminal: nil,
+            dismiss: { dismissedRestoreFlags.append($0) }
+        )
+
+        // Root page has Go to Pane, Switch Host, Switch Theme, New Terminal, Add Host, Inbox, Hosts
+        XCTAssertEqual(rootPage.items.first?.id, "nav.goToPane")
+        XCTAssertTrue(rootPage.items.first?.opensSubpage == true)
+
+        // Substring and fuzzy filtering rank exact prefix matches highest
+        let filteredHost = MobileCommandPaletteFilter.filter(rootPage.items, query: "switch h")
+        XCTAssertEqual(filteredHost.first?.id, "nav.switchHost")
+
+        let filteredFuzzy = MobileCommandPaletteFilter.filter(rootPage.items, query: "gtp")
+        XCTAssertTrue(filteredFuzzy.contains { $0.id == "nav.goToPane" })
+
+        // Go to Pane subpage contains both workspace panes and triggers navigation target on activation
+        guard case let .subpage(buildGoToPane) = rootPage.items.first?.kind else {
+            return XCTFail("Expected Go to Pane subpage")
+        }
+        let goToPane = buildGoToPane()
+        XCTAssertEqual(goToPane.items.count, 2)
+        let shellFiltered = MobileCommandPaletteFilter.filter(goToPane.items, query: "shell")
+        XCTAssertEqual(shellFiltered.count, 1)
+        if case let .action(run) = shellFiltered.first?.kind {
+            run()
+        }
+        XCTAssertEqual(dismissedRestoreFlags, [false])
+        XCTAssertEqual(
+            store.pendingNavigationTarget,
+            .terminal(hostID: mac.id, binding: pShell.herdr!, title: "Shell")
+        )
+    }
+
+    func testResponsiveLayoutModeAndSplitNavigationStateTransitions() {
+        XCTAssertEqual(MobileLayoutMode.resolve(horizontalSizeClass: .regular), .regular)
+        XCTAssertEqual(MobileLayoutMode.resolve(horizontalSizeClass: .compact), .compact)
+        XCTAssertEqual(MobileLayoutMode.resolve(horizontalSizeClass: nil), .compact)
+
+        let hostID = UUID()
+        let wsID = UUID()
+        let tabID = UUID()
+        let paneID = UUID()
+        let tabsRoute = WorkspaceRoute.workspaceTabs(hostID: hostID, workspaceID: wsID)
+        let paneRoute = WorkspaceRoute.workspacePane(hostID: hostID, workspaceID: wsID, tabID: tabID, paneID: paneID)
+
+        // Compact -> Regular splits primary tabs route into sidebar and concrete pane into detail.
+        let split = MobileWorkspaceSplitNavigationState.splitCompactPath([tabsRoute, paneRoute])
+        XCTAssertEqual(split.sidebar, [tabsRoute])
+        XCTAssertEqual(split.detail, paneRoute)
+
+        // Regular -> Compact merges sidebar + detail back into a single stack without duplicates.
+        let merged = MobileWorkspaceSplitNavigationState.mergeRegularState(
+            sidebar: [tabsRoute],
+            detail: paneRoute
+        )
+        XCTAssertEqual(merged, [tabsRoute, paneRoute])
+
+        // Inbox compact <-> regular round-trip preserves selected agent/terminal route.
+        let inboxRoute = MobileInboxRoute.agentThread(
+            hostID: hostID,
+            threadID: UUID(),
+            providerID: "codex",
+            workingDirectory: "~/dev/Santty",
+            title: "Codex",
+            breadcrumb: "Santty · Dev"
+        )
+        XCTAssertEqual(MobileInboxSplitNavigationState.splitCompactPath([inboxRoute]), inboxRoute)
+        XCTAssertEqual(MobileInboxSplitNavigationState.mergeRegularSelection(inboxRoute), [inboxRoute])
+        XCTAssertEqual(MobileInboxSplitNavigationState.mergeRegularSelection(nil), [])
+    }
+
+    @MainActor
+    func testUnifiedInboxMatchesAgentsPaneLivenessAndIncludesChildRecords() {
+        let mac = SavedMobileHost(name: "MacBook Pro", daemonID: "d1", deviceID: "dev1", host: "192.168.1.10")
+        let ctrl = HostConnectionController(host: mac)
+
+        let liveWithChild = HerdrBridgeTerminal(
+            coreID: "core1",
+            address: "t1",
+            remote: false,
+            title: "Main Agent",
+            cwd: "/tmp/app",
+            state: "live",
+            reason: nil,
+            cols: 80,
+            rows: 24,
+            status: HerdrBridgeProgramStatus(state: "working", app: "codex", title: "Root Task", msg: "Running tests"),
+            records: [
+                "helper": HerdrBridgeProgramStatus(state: "blocked", app: "claude", title: "Helper", msg: "Needs approval"),
+            ]
+        )
+        let finishedTerminal = HerdrBridgeTerminal(
+            coreID: "core1",
+            address: "t1b6",
+            remote: false,
+            title: "Old Review",
+            cwd: "/tmp/app",
+            state: "finished",
+            reason: "exited",
+            cols: 80,
+            rows: 24,
+            status: HerdrBridgeProgramStatus(state: "done", app: "codex", title: "Old Review", msg: "Finished")
+        )
+        let lostTerminal = HerdrBridgeTerminal(
+            coreID: "core1",
+            address: "t2",
+            remote: false,
+            title: "Lost Terminal",
+            cwd: "/tmp/app",
+            state: "live",
+            reason: "disconnected",
+            cols: 80,
+            rows: 24,
+            status: HerdrBridgeProgramStatus(state: "working", app: "codex", title: "Lost", msg: "Stale")
+        )
+
+        ctrl.applyPreviewStateForTesting(
+            state: .connected,
+            terminals: [liveWithChild, finishedTerminal, lostTerminal]
+        )
+        let store = SanttyMobileAppStore.makeForTesting(hosts: [(mac, ctrl)])
+        let items = store.unifiedInboxItems
+
+        // Finished and lost (reason != nil) terminals must be excluded; root + child records on live terminal both appear.
+        XCTAssertEqual(items.count, 2)
+        XCTAssertFalse(items.contains { $0.id.contains("t1b6") || $0.id.contains("t2") })
+        XCTAssertEqual(items.first?.priority, .needsAttention)
+        XCTAssertEqual(items.first?.title, "Helper · helper")
+        XCTAssertEqual(items.last?.priority, .running)
+        XCTAssertEqual(items.last?.title, "Root Task")
+    }
+
+    @MainActor
+    func testSingleCharOutputPresentsImmediatelyWithoutWaitingForNextKeystroke() async throws {
+        let mac = SavedMobileHost(name: "Mac", daemonID: "d1", deviceID: "dev1", host: "127.0.0.1")
+        let hostCtrl = HostConnectionController(host: mac)
+        let binding = MobileWorkspaceHerdrBinding(coreID: "core1", address: "t1", remote: false)
+        let session = MobileTerminalSessionController(hostController: hostCtrl, binding: binding, observeMode: false)
+
+        let settings = MobileTerminalSettingsStore().makeSettings()
+        let container = iOSTerminalContainerView(session: session, settings: settings, engine: .coreGraphics)
+        container.frame = CGRect(x: 0, y: 0, width: 360, height: 480)
+        container.layoutIfNeeded()
+
+        let beforeConverted = container.source.convertedRows
+
+        // Receive a single echoed character on the same line (does NOT change firstRow).
+        session.output.receive(Data("a".utf8))
+        for _ in 0..<50 {
+            if container.source.convertedRows > beforeConverted { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertGreaterThan(container.source.convertedRows, beforeConverted)
+        let text = container.copyVisibleText()
+        XCTAssertTrue(text.contains("a"), "Expected echoed 'a' to be immediately presented, got: \(text)")
+    }
+
+    @MainActor
+    func testChineseIMEUITextInputCompositionCommitAndCancel() throws {
+        let driver = try GhosttyVTDriver(columns: 80, rows: 24)
+        let output = NativeTerminalOutput(driver: driver) { _ in }
+        final class CaptureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var data = Data()
+            func append(_ bytes: Data) { lock.withLock { data.append(bytes) } }
+            func take() -> Data { lock.withLock { let out = data; data = Data(); return out } }
+        }
+        let captured = CaptureBox()
+        output.bindChecked { data in
+            captured.append(data)
+            return true
+        }
+        output.setInputEnabled(true)
+
+        let view = iOSTerminalInputRenderView(
+            frame: CGRect(x: 0, y: 0, width: 320, height: 400),
+            font: .monospacedSystemFont(ofSize: 12, weight: .regular)
+        )
+        view.terminalOutput = output
+
+        // 1. Marked Pinyin composition should NOT transmit raw letters to PTY.
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertNotNil(view.markedTextRange)
+        XCTAssertEqual(view.text(in: view.markedTextRange!), "ni")
+        XCTAssertTrue(captured.take().isEmpty)
+
+        // 2. Backspace during composition trims marked text without sending 0x7f to PTY.
+        view.deleteBackward()
+        XCTAssertNotNil(view.markedTextRange)
+        XCTAssertEqual(view.text(in: view.markedTextRange!), "n")
+        XCTAssertTrue(captured.take().isEmpty)
+
+        // 3. Selecting Chinese candidate commits via insertText, clears markedTextRange, and sends UTF-8 once.
+        view.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        view.insertText("你好")
+        XCTAssertNil(view.markedTextRange)
+        XCTAssertEqual(captured.take(), Data("你好".utf8))
+
+        // 4. unmarkText commits remaining marked text once (used by third-party IMEs / tapping outside).
+        view.setMarkedText("世界", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertTrue(captured.take().isEmpty)
+        view.unmarkText()
+        XCTAssertNil(view.markedTextRange)
+        XCTAssertEqual(captured.take(), Data("世界".utf8))
+
+        // 5. Cancelling composition with setMarkedText(nil) sends nothing.
+        view.setMarkedText("abc", selectedRange: NSRange(location: 3, length: 0))
+        view.setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertNil(view.markedTextRange)
+        XCTAssertTrue(captured.take().isEmpty)
+
+        // 6. Normal deleteBackward when not composing sends Backspace (0x7f) to PTY.
+        view.deleteBackward()
+        XCTAssertEqual(captured.take(), Data([0x7F]))
+
+        // 7. Emoji / UTF-16 surrogate pair replacement works safely without crashing.
+        view.insertText("🚀")
+        XCTAssertEqual(captured.take(), Data("🚀".utf8))
+        let end = view.endOfDocument
+        let start = try XCTUnwrap(view.position(from: end, offset: -2))
+        let emojiRange = try XCTUnwrap(view.textRange(from: start, to: end))
+        XCTAssertEqual(view.text(in: emojiRange), "🚀")
+        view.replace(emojiRange, withText: "🎉")
+        XCTAssertEqual(captured.take(), Data([0x7F]) + Data("🎉".utf8))
     }
 }

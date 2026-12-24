@@ -656,4 +656,77 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertNotEqual(info2.daemonID, info1.daemonID)
         XCTAssertEqual(info2.hostID, hostID1)
     }
+
+    func testHerdrBridgeParsesRealHerdrCoreJSONRPCEventStream() async throws {
+        let bridge = HerdrBridge()
+        let coreID = "core-local"
+        let coreName = "Mac"
+
+        // 1. created event adds a live terminal.
+        let createdLine = Data("""
+        {"method":"event","params":{"seq":1,"terminal":"t1b6","type":"created","data":{"address":"t1b6","pid":1234,"title":"codex","cwd":"/tmp","state":"live","cols":80,"rows":24}}}
+        """.utf8)
+        await bridge.handleEventLine(createdLine, localCoreID: coreID, localCoreName: coreName)
+        var cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertEqual(cached["t1b6"]?.isLive, true)
+        XCTAssertEqual(cached["t1b6"]?.title, "codex")
+
+        // 2. status event updates both root status and child records.
+        let statusLine = Data("""
+        {"method":"event","params":{"seq":2,"terminal":"t1b6","type":"status","data":{"status":{"app":"codex","state":"working","title":"Reviewing"},"records":{"sub1":{"app":"claude","state":"blocked","msg":"Need approval"}},"reported":true}}}
+        """.utf8)
+        await bridge.handleEventLine(statusLine, localCoreID: coreID, localCoreName: coreName)
+        cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertEqual(cached["t1b6"]?.status?.state, "working")
+        XCTAssertEqual(cached["t1b6"]?.records?["sub1"]?.state, "blocked")
+
+        // 3. stale sequence event is ignored.
+        let staleLine = Data("""
+        {"method":"event","params":{"seq":2,"terminal":"t1b6","type":"title","data":{"title":"stale"}}}
+        """.utf8)
+        await bridge.handleEventLine(staleLine, localCoreID: coreID, localCoreName: coreName)
+        cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertEqual(cached["t1b6"]?.title, "codex")
+
+        // 4. finished event marks terminal non-live immediately.
+        let finishedLine = Data("""
+        {"method":"event","params":{"seq":3,"terminal":"t1b6","type":"finished","data":{"exit_code":0,"reason":"exited"}}}
+        """.utf8)
+        await bridge.handleEventLine(finishedLine, localCoreID: coreID, localCoreName: coreName)
+        cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertEqual(cached["t1b6"]?.state, "finished")
+        XCTAssertEqual(cached["t1b6"]?.isLive, false)
+        XCTAssertEqual(cached["t1b6"]?.exitCode, 0)
+
+        // 5. lost event keeps state=="live" with non-nil reason -> isLive must be false.
+        let created2 = Data("""
+        {"method":"event","params":{"seq":4,"terminal":"t2","type":"created","data":{"address":"t2","title":"zsh","cwd":"/tmp","state":"live","cols":80,"rows":24}}}
+        """.utf8)
+        await bridge.handleEventLine(created2, localCoreID: coreID, localCoreName: coreName)
+        let lostLine = Data("""
+        {"method":"event","params":{"seq":5,"terminal":"t2","type":"lost","data":{"reason":"disconnected"}}}
+        """.utf8)
+        await bridge.handleEventLine(lostLine, localCoreID: coreID, localCoreName: coreName)
+        cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertEqual(cached["t2"]?.state, "live")
+        XCTAssertEqual(cached["t2"]?.reason, "disconnected")
+        XCTAssertEqual(cached["t2"]?.isLive, false)
+
+        // 6. removed event deletes terminal from cache.
+        let removedLine = Data("""
+        {"method":"event","params":{"seq":6,"terminal":"t1b6","type":"removed","data":{}}}
+        """.utf8)
+        await bridge.handleEventLine(removedLine, localCoreID: coreID, localCoreName: coreName)
+        cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertNil(cached["t1b6"])
+
+        // 7. missed event replaces snapshot completely.
+        let missedLine = Data("""
+        {"method":"missed","params":{"seq":10,"terminals":[{"address":"t9","title":"fresh","cwd":"/tmp","state":"live","cols":100,"rows":30}]}}
+        """.utf8)
+        await bridge.handleEventLine(missedLine, localCoreID: coreID, localCoreName: coreName)
+        cached = await bridge.cachedTerminalsForTesting()
+        XCTAssertEqual(Set(cached.keys), ["t9"])
+        XCTAssertEqual(cached["t9"]?.isLive, true)
+    }
 }
