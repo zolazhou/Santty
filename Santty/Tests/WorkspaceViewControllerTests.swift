@@ -313,6 +313,29 @@ final class WorkspaceViewControllerTests: XCTestCase {
         }
     }
 
+    func testOpenComposerPaletteShortcutOnlyConsumesEventsInAgentPane() async throws {
+        try await MainActor.run {
+            let controller = Self.makeController()
+            let terminalPaneID = try XCTUnwrap(controller.debugFocusedPaneID)
+
+            XCTAssertFalse(controller.performKeybindingAction(.openComposerPalette))
+
+            controller.newAgentSessionPane(nil)
+            let agentPane = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+            let hostView = try XCTUnwrap(agentPane.hostView as? AgentSessionHostView)
+            XCTAssertFalse(hostView.composerView.isCommandPaletteVisible)
+
+            XCTAssertTrue(controller.performKeybindingAction(.openComposerPalette))
+            XCTAssertTrue(hostView.composerView.isCommandPaletteVisible)
+
+            XCTAssertTrue(controller.performKeybindingAction(.openComposerPalette))
+            XCTAssertFalse(hostView.composerView.isCommandPaletteVisible)
+
+            controller.debugFocusPane(withID: terminalPaneID)
+            XCTAssertFalse(controller.performKeybindingAction(.openComposerPalette))
+        }
+    }
+
     func testNewBrowserPaneSplitsFocusedPane() async throws {
         try await MainActor.run {
             let controller = Self.makeController()
@@ -2319,7 +2342,7 @@ final class WorkspaceViewControllerTests: XCTestCase {
                         "pane.split.horizontal",
                         "pane.split.vertical",
                         "pane.terminal.new", "pane.workspaces.new",
-                        "pane.agents.new", "pane.agentSession.new", "agent.sessions", "pane.browser.new",
+                        "pane.agents.new", "pane.agentSession.new", "pane.agentSession.composerPalette", "agent.sessions", "pane.browser.new",
                         "pane.browser.location",
                         "pane.browser.convert",
                         "pane.terminal.convert",

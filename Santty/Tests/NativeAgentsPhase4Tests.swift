@@ -222,14 +222,45 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         XCTAssertNil(AgentComposerTrigger.detect(in: "@App.swift ", cursorUTF16Location: 11))
 
         XCTAssertEqual(
-            AgentComposerTrigger.detect(in: "/mod", cursorUTF16Location: 4),
+            AgentComposerTrigger.detect(in: "/mod", cursorUTF16Location: 4, slashTrigger: .atStart),
             .slashCommand(tokenRange: NSRange(location: 0, length: 4), query: "mod")
         )
-        XCTAssertNil(AgentComposerTrigger.detect(in: "open /tmp/file", cursorUTF16Location: 14))
-        XCTAssertNil(AgentComposerTrigger.detect(in: "/model arg", cursorUTF16Location: 10))
         XCTAssertEqual(
-            AgentComposerTrigger.detect(in: "😀中/文", cursorUTF16Location: 4),
+            AgentComposerTrigger.detect(in: "/hello", cursorUTF16Location: 1, editedRange: NSRange(location: 0, length: 1), slashTrigger: .atStart),
+            .slashCommand(tokenRange: NSRange(location: 0, length: 1), query: "")
+        )
+        XCTAssertNil(AgentComposerTrigger.detect(in: " /mod", cursorUTF16Location: 5, slashTrigger: .atStart))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "open /tmp/file", cursorUTF16Location: 14, slashTrigger: .atStart))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "open /", cursorUTF16Location: 6, editedRange: NSRange(location: 5, length: 1), slashTrigger: .atStart))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "/tmp/", cursorUTF16Location: 5, editedRange: NSRange(location: 4, length: 1), slashTrigger: .atStart))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "/model arg", cursorUTF16Location: 10, slashTrigger: .atStart))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "😀中/文", cursorUTF16Location: 4, slashTrigger: .atStart))
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "@Sources/", cursorUTF16Location: 9, slashTrigger: .atStart),
+            .fileMention(tokenRange: NSRange(location: 0, length: 9), query: "Sources/")
+        )
+
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "/mod", cursorUTF16Location: 4, slashTrigger: .anywhere),
+            .slashCommand(tokenRange: NSRange(location: 0, length: 4), query: "mod")
+        )
+        XCTAssertNil(AgentComposerTrigger.detect(in: "open /tmp/file", cursorUTF16Location: 14, slashTrigger: .anywhere))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "/model arg", cursorUTF16Location: 10, slashTrigger: .anywhere))
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "😀中/文", cursorUTF16Location: 4, slashTrigger: .anywhere),
             .slashCommand(tokenRange: NSRange(location: 3, length: 1), query: "")
+        )
+
+        XCTAssertNil(AgentComposerTrigger.detect(in: "/", cursorUTF16Location: 1, slashTrigger: .manual))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "/mod", cursorUTF16Location: 4, slashTrigger: .manual))
+        XCTAssertNil(AgentComposerTrigger.detect(in: "😀中/文", cursorUTF16Location: 4, slashTrigger: .manual))
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "@Sources/", cursorUTF16Location: 9, slashTrigger: .manual),
+            .fileMention(tokenRange: NSRange(location: 0, length: 9), query: "Sources/")
+        )
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(in: "$cav", cursorUTF16Location: 4, slashTrigger: .manual),
+            .skillCommand(tokenRange: NSRange(location: 0, length: 4), query: "cav")
         )
 
         XCTAssertEqual(

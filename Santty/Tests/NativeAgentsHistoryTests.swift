@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import KeyboardShortcuts
 import XCTest
 @testable import Santty
 
@@ -1538,6 +1539,9 @@ final class NativeAgentsHistoryTests: XCTestCase {
 
     @MainActor
     func testComposerUsageOpensQuotaPanelOnlyWithUsageData() async throws {
+        let previousAccessory = ComposerSettings.shared.accessory
+        ComposerSettings.shared.accessory.slashPaletteTrigger = .anywhere
+        defer { ComposerSettings.shared.accessory = previousAccessory }
         let controller = AgentSessionPaneController(
             providerID: .codex, workingDirectory: tempDir.path, adapterFactory: { _ in nil }
         )
@@ -2691,6 +2695,10 @@ final class NativeAgentsHistoryTests: XCTestCase {
         XCTAssertTrue(composer.embeddedCommandPaletteView.isViewportFadeMaskActive)
         XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(escEvent))
 
+        let previousAccessory = ComposerSettings.shared.accessory
+        ComposerSettings.shared.accessory.slashPaletteTrigger = .anywhere
+        defer { ComposerSettings.shared.accessory = previousAccessory }
+
         // Backspace edits the search first, then deletes just the slash in the original draft.
         let prefix = "中文😀"
         let backspace = try XCTUnwrap(Self.makeKeyEvent(keyCode: 51, characters: "\u{7f}"))
@@ -2796,6 +2804,148 @@ final class NativeAgentsHistoryTests: XCTestCase {
         hostView.layoutSubtreeIfNeeded()
         XCTAssertFalse(composer.isShowingEmbeddedCompletion)
         XCTAssertEqual(composer.frame.height, restingHeight, accuracy: 0.5)
+
+        hostWindow.orderOut(nil)
+        try await closeController(controller)
+    }
+
+    @MainActor
+    func testComposerSlashPaletteTriggerModesButtonAndShortcut() async throws {
+        let previousAccessory = ComposerSettings.shared.accessory
+        let shortcutName = KeybindingAction.openComposerPalette.shortcutName
+        let previousShortcut = KeyboardShortcuts.getShortcut(for: shortcutName)
+        defer {
+            ComposerSettings.shared.accessory = previousAccessory
+            KeyboardShortcuts.setShortcut(previousShortcut, for: shortcutName)
+            KeybindingSettings.notifyChange(for: .openComposerPalette)
+        }
+        KeyboardShortcuts.setShortcut(KeybindingAction.openComposerPalette.defaultShortcut, for: shortcutName)
+        KeybindingSettings.notifyChange(for: .openComposerPalette)
+
+        let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("SlashTriggerStore", isDirectory: true))
+        let controller = AgentSessionPaneController(
+            providerID: .antigravity,
+            workingDirectory: tempDir.path,
+            threadStore: store,
+            adapterFactory: { _ in nil }
+        )
+        controller.state.apply(.commandsUpdated([
+            AgentSlashCommand(name: "compact", description: "Compact conversation", inputHint: nil),
+        ]))
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 920, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let hostView = try XCTUnwrap(controller.hostView as? AgentSessionHostView)
+        hostView.frame = NSRect(x: 0, y: 0, width: 920, height: 680)
+        hostWindow.contentView = hostView
+        hostWindow.makeKeyAndOrderFront(nil)
+        hostView.layoutSubtreeIfNeeded()
+
+        let composer = hostView.composerView
+        let cmdShiftP = try XCTUnwrap(Self.makeKeyEvent(keyCode: 35, characters: "P", modifiers: [.command, .shift]))
+        let returnEvent = try XCTUnwrap(Self.makeKeyEvent(keyCode: 36, characters: "\r"))
+
+        // Mode 1: atStart — `/` triggers only at index 0, button visibility is independent, shortcut works.
+        ComposerSettings.shared.accessory = ComposerAccessoryPreferences(
+            slashPaletteTrigger: .atStart,
+            showsPaletteButton: false
+        )
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteButtonVisible)
+
+        ComposerSettings.shared.accessory.showsPaletteButton = true
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isCommandPaletteButtonVisible)
+        XCTAssertLessThan(composer.commandPaletteButtonFrame.maxX, composer.modelPillFrame.minX)
+
+        ComposerSettings.shared.accessory.showsPaletteButton = false
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteButtonVisible)
+
+        composer.textView.string = "hello "
+        composer.textView.setSelectedRange(NSRange(location: 6, length: 0))
+        composer.textView.insertText("/", replacementRange: composer.textView.selectedRange())
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+
+        composer.textView.string = ""
+        composer.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        composer.textView.insertText("/", replacementRange: composer.textView.selectedRange())
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        controller.dismissEmbeddedCommandPalette(restoreFocus: true)
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+
+        XCTAssertTrue(hostWindow.makeFirstResponder(composer.textView))
+        XCTAssertTrue(composer.textView.performKeyEquivalent(with: cmdShiftP))
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        controller.toggleComposerCommandsPalette()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+
+        // Mode 2: anywhere — `/` triggers anywhere, button can be enabled independently, shortcut works.
+        ComposerSettings.shared.accessory = ComposerAccessoryPreferences(
+            slashPaletteTrigger: .anywhere,
+            showsPaletteButton: false
+        )
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteButtonVisible)
+
+        composer.textView.string = "hello "
+        composer.textView.setSelectedRange(NSRange(location: 6, length: 0))
+        composer.textView.insertText("/", replacementRange: composer.textView.selectedRange())
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        controller.dismissEmbeddedCommandPalette(restoreFocus: true)
+
+        XCTAssertTrue(hostWindow.makeFirstResponder(composer.textView))
+        XCTAssertTrue(composer.textView.performKeyEquivalent(with: cmdShiftP))
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        controller.toggleComposerCommandsPalette()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+
+        // Mode 3: manual — `/` never triggers; button stays hidden when disabled and shows when enabled.
+        ComposerSettings.shared.accessory = ComposerAccessoryPreferences(
+            slashPaletteTrigger: .manual,
+            showsPaletteButton: false
+        )
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(composer.isCommandPaletteButtonVisible)
+
+        ComposerSettings.shared.accessory.showsPaletteButton = true
+        hostView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(composer.isCommandPaletteButtonVisible)
+        XCTAssertLessThan(composer.commandPaletteButtonFrame.maxX, composer.modelPillFrame.minX)
+        XCTAssertEqual(composer.commandPaletteButtonToolTip, "Open Composer Palette (⇧⌘P)")
+
+        composer.textView.string = ""
+        composer.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        composer.textView.insertText("/", replacementRange: composer.textView.selectedRange())
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, "/")
+
+        composer.textView.string = "prefix "
+        composer.textView.setSelectedRange(NSRange(location: 7, length: 0))
+        composer.triggerCommandPaletteButtonPress()
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.embeddedCommandPaletteView.currentPageID, AgentComposerCommandsPalettePage.pageID)
+        composer.triggerCommandPaletteButtonPress()
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+
+        XCTAssertTrue(hostWindow.makeFirstResponder(composer.textView))
+        XCTAssertTrue(composer.textView.performKeyEquivalent(with: cmdShiftP))
+        XCTAssertTrue(composer.isCommandPaletteVisible)
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.displayedCommandIDs.contains("composer.slash.compact")
+        }
+        // Selecting a slash command inserts at the caret without deleting existing draft text.
+        composer.embeddedCommandPaletteView.pushPage(controller.makeCommandsPalettePage(), standalone: true, initialQuery: "compact")
+        try await waitUntil {
+            composer.embeddedCommandPaletteView.selectedCommandID == "composer.slash.compact"
+        }
+        XCTAssertTrue(composer.embeddedCommandPaletteView.handleKeyDown(returnEvent))
+        XCTAssertFalse(composer.isCommandPaletteVisible)
+        XCTAssertEqual(composer.textView.string, "prefix /compact ")
 
         hostWindow.orderOut(nil)
         try await closeController(controller)

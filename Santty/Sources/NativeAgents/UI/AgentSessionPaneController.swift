@@ -381,6 +381,7 @@ final class AgentSessionPaneController: ScrollModePane {
     private var remoteFileOpenTask: Task<Void, Never>?
     private let fileIndex = WorkspaceFileIndex()
     private var paletteTrigger: AgentComposerTrigger?
+    private var lastCommandPaletteButtonDismissTime: CFAbsoluteTime = 0
     private var completionSearchTask: Task<Void, Never>?
     private var pendingResumeSessionID: String?
     private var pendingModelID: String?
@@ -1517,6 +1518,29 @@ final class AgentSessionPaneController: ScrollModePane {
         presentEmbeddedCommandPalette(makeCommandsPalettePage(), initialQuery: initialQuery)
     }
 
+    func toggleComposerCommandsPalette() {
+        if container.composerView.isCommandPaletteVisible,
+           container.composerView.embeddedCommandPaletteView.currentPageID == AgentComposerCommandsPalettePage.pageID {
+            dismissEmbeddedCommandPalette(restoreFocus: true)
+            return
+        }
+        openComposerCommandsPalette()
+    }
+
+    private func toggleComposerCommandsPaletteFromButton() {
+        if container.composerView.isCommandPaletteVisible {
+            dismissEmbeddedCommandPalette(restoreFocus: true)
+            lastCommandPaletteButtonDismissTime = 0
+            return
+        }
+        if CFAbsoluteTimeGetCurrent() - lastCommandPaletteButtonDismissTime < 0.3 {
+            lastCommandPaletteButtonDismissTime = 0
+            focusComposerInput(forceReactivate: true)
+            return
+        }
+        openComposerCommandsPalette()
+    }
+
     func openComposerSkillsPalette(initialQuery: String = "") {
         presentEmbeddedCommandPalette(makeSkillsPalettePage(), initialQuery: initialQuery)
     }
@@ -1527,7 +1551,10 @@ final class AgentSessionPaneController: ScrollModePane {
 
     func presentEmbeddedCommandPalette(_ page: CommandPalettePage, initialQuery: String = "") {
         guard !isClosed else { return }
+        exitScrollMode()
         closeAllPopovers()
+        paletteTrigger = nil
+        lastCommandPaletteButtonDismissTime = 0
         container.composerView.showCommandPalette(page: page, initialQuery: initialQuery)
     }
 
@@ -2191,6 +2218,7 @@ final class AgentSessionPaneController: ScrollModePane {
         permissionPickerPopover?.close()
         diffReviewController?.close(restoreFocus: false)
         diffReviewController = nil
+        lastCommandPaletteButtonDismissTime = 0
         dismissEmbeddedCommandPalette(restoreFocus: false)
         dismissCompletion()
     }
@@ -2795,7 +2823,17 @@ final class AgentSessionPaneController: ScrollModePane {
             self?.focusComposerInput()
         }
         container.composerView.onCommandPaletteDismiss = { [weak self] restoreFocus in
-            self?.dismissEmbeddedCommandPalette(restoreFocus: restoreFocus)
+            guard let self else { return }
+            if !restoreFocus {
+                let anchorView = self.container.composerView.commandPaletteButtonAnchorView
+                if !anchorView.isHidden, let window = anchorView.window {
+                    let anchorRectInScreen = window.convertToScreen(anchorView.convert(anchorView.bounds, to: nil))
+                    if anchorRectInScreen.contains(NSEvent.mouseLocation) {
+                        self.lastCommandPaletteButtonDismissTime = CFAbsoluteTimeGetCurrent()
+                    }
+                }
+            }
+            self.dismissEmbeddedCommandPalette(restoreFocus: restoreFocus)
         }
         container.composerView.embeddedCommandPaletteView.onEmptyBackspace = { [weak self] in
             guard let self, case let .slashCommand(range, "") = self.paletteTrigger else { return false }
@@ -2815,7 +2853,10 @@ final class AgentSessionPaneController: ScrollModePane {
                 let editor = self.container.composerView.textView
                 let range = trigger.tokenRange
                 guard AgentComposerTrigger.detect(
-                    in: editor.string, cursorUTF16Location: NSMaxRange(range), editedRange: range
+                    in: editor.string,
+                    cursorUTF16Location: NSMaxRange(range),
+                    editedRange: range,
+                    slashTrigger: .anywhere
                 ) == trigger else { return }
                 editor.insertPaletteResult("", replacing: range)
             }
@@ -2829,6 +2870,12 @@ final class AgentSessionPaneController: ScrollModePane {
         }
         container.composerView.onNewSession = { [weak self] in
             self?.startNewSession()
+        }
+        container.composerView.onOpenCommandPalette = { [weak self] in
+            self?.toggleComposerCommandsPalette()
+        }
+        container.composerView.onOpenCommandPaletteButton = { [weak self] in
+            self?.toggleComposerCommandsPaletteFromButton()
         }
         container.composerView.onOpenModelPicker = { [weak self] in
             self?.openModelPicker()

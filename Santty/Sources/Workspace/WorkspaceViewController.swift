@@ -339,6 +339,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         focusedPaneController as? BrowserPaneController
     }
 
+    private var focusedAgentSessionPaneController: AgentSessionPaneController? {
+        focusedPaneController as? AgentSessionPaneController
+    }
+
     private var canSplitFocusedPane: Bool {
         focusedPaneIsTiled && focusedPaneController != nil
             && focusedTerminalPaneController.map({ $0.isLive }) != false
@@ -531,6 +535,8 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             focusedPaneController != nil && focusedPaneIsTiled
         case #selector(newAgentSessionPane(_:)):
             canCreateNativeAgentPane
+        case #selector(openComposerPalette(_:)):
+            focusedAgentSessionPaneController != nil
         case #selector(focusBrowserLocationBar(_:)):
             focusedBrowserPaneController != nil
         case #selector(convertFocusedPaneToBrowser(_:)):
@@ -849,6 +855,15 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
 
         focusedBrowserPaneController.focusLocationBar()
+    }
+
+    @objc func openComposerPalette(_: Any?) {
+        guard let focusedAgentSessionPaneController else {
+            NSSound.beep()
+            return
+        }
+
+        focusedAgentSessionPaneController.toggleComposerCommandsPalette()
     }
 
     @objc func convertFocusedPaneToBrowser(_: Any?) {
@@ -3590,6 +3605,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 perform: { [weak self] in self?.newAgentSessionPane(nil) }
             ),
             AppCommand(
+                id: KeybindingAction.openComposerPalette.commandID,
+                title: KeybindingAction.openComposerPalette.title,
+                shortcut: KeybindingSettings.displayShortcut(for: .openComposerPalette),
+                isEnabled: focusedAgentSessionPaneController != nil,
+                symbol: "command",
+                perform: { [weak self] in self?.openComposerPalette(nil) }
+            ),
+            AppCommand(
                 id: "agent.sessions",
                 title: "Agent Sessions",
                 shortcut: nil,
@@ -3969,6 +3992,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     @discardableResult
     func performKeybindingAction(_ action: KeybindingAction) -> Bool {
         guard action != .focusBrowserLocation || focusedBrowserPaneController != nil else {
+            return false
+        }
+        guard action != .openComposerPalette || focusedAgentSessionPaneController != nil else {
             return false
         }
 

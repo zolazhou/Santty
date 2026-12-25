@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -41,6 +42,8 @@ final class AgentComposerTextView: NSTextView {
     var onTextHeightChange: (() -> Void)?
     var onFocusRequest: (() -> Void)?
     var onOpenModelPicker: (() -> Void)?
+    var onOpenCommandPalette: (() -> Void)?
+    var slashPaletteTrigger: () -> ComposerSlashPaletteTrigger = { ComposerSettings.shared.accessory.slashPaletteTrigger }
     var onCyclePermissionMode: (() -> Void)?
     var onOpenPermissionPicker: (() -> Void)?
     var onNewSession: (() -> Void)?
@@ -173,6 +176,10 @@ final class AgentComposerTextView: NSTextView {
         }
         guard window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
+        }
+        if KeybindingSettings.actions(matching: event).contains(.openComposerPalette) {
+            onOpenCommandPalette?()
+            return true
         }
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -346,7 +353,10 @@ final class AgentComposerTextView: NSTextView {
         guard let edit, !insertingPaletteResult, !hasMarkedText(),
               undoManager?.isUndoing != true, undoManager?.isRedoing != true else { return }
         if let trigger = AgentComposerTrigger.detect(
-            in: string, cursorUTF16Location: selectedRange().location, editedRange: edit
+            in: string,
+            cursorUTF16Location: selectedRange().location,
+            editedRange: edit,
+            slashTrigger: slashPaletteTrigger()
         ) {
             onPaletteTrigger?(trigger)
         } else {
@@ -1717,10 +1727,13 @@ final class AgentComposerView: NSView {
     let textView: AgentComposerTextView
 
     // Footer controls inside Composer card
+    private let commandPaletteButton = AgentComposerPillControl()
     private let modelPill = AgentComposerPillControl()
     private let contextUsageView = AgentComposerContextUsageView()
     private let subscriptionPill = AgentComposerPillControl()
     private var hasSubscriptionPercent = false
+    private var accessory: ComposerAccessoryPreferences = ComposerSettings.shared.accessory
+    private var settingsCancellables: Set<AnyCancellable> = []
     var subscriptionUsageAnchorView: NSView { subscriptionPill }
     var onOpenSubscriptionUsage: (() -> Void)?
 
@@ -1740,6 +1753,7 @@ final class AgentComposerView: NSView {
     private(set) var typography: AgentPaneTypography = .default
     private weak var lastState: AgentThreadState?
 
+    var commandPaletteButtonAnchorView: NSView { commandPaletteButton }
     var modelPickerAnchorView: NSView { modelPill }
     var contextUsageAnchorView: NSView { contextUsageView }
     var permissionPickerAnchorView: NSView { permissionPill }
@@ -1747,6 +1761,9 @@ final class AgentComposerView: NSView {
     var composerCardAnchorView: NSView { composerCardView }
     var overlayCardAnchorView: NSView { overlayCardView }
 
+    var isCommandPaletteButtonVisible: Bool { !commandPaletteButton.isHidden && commandPaletteButton.frame.width > 0 }
+    var commandPaletteButtonFrame: NSRect { commandPaletteButton.frame }
+    var commandPaletteButtonToolTip: String? { commandPaletteButton.toolTip }
     var isContextUsageVisible: Bool { !contextUsageView.isHidden && contextUsageView.frame.width > 0 }
     var contextUsageToolTip: String? { contextUsageView.toolTip }
     var contextUsageFrame: NSRect { contextUsageView.frame }
@@ -1758,6 +1775,8 @@ final class AgentComposerView: NSView {
     var onSend: ((String, [AgentPromptAttachment]) -> Void)?
     var onStop: (() -> Void)?
     var onNewSession: (() -> Void)?
+    var onOpenCommandPalette: (() -> Void)?
+    var onOpenCommandPaletteButton: (() -> Void)?
     var onOpenModelPicker: (() -> Void)?
     var onOpenContextUsage: (() -> Void)?
     var onOpenPermissionPicker: (() -> Void)?
@@ -1922,6 +1941,7 @@ final class AgentComposerView: NSView {
         textView.onHistoryMove = { [weak self] delta in self?.moveInHistory(delta) ?? false }
         textView.onTextHeightChange = { [weak self] in self?.handleTextHeightChange() }
         textView.onFocusRequest = { [weak self] in self?.onFocusRequest?() }
+        textView.onOpenCommandPalette = { [weak self] in self?.onOpenCommandPalette?() }
         textView.onOpenModelPicker = { [weak self] in self?.onOpenModelPicker?() }
         textView.onCyclePermissionMode = { [weak self] in self?.onCyclePermissionMode?() }
         textView.onOpenPermissionPicker = { [weak self] in self?.onOpenPermissionPicker?() }
@@ -1951,6 +1971,21 @@ final class AgentComposerView: NSView {
         scrollView.autohidesScrollers = true
         scrollView.documentView = textView
         composerCardView.addSubview(scrollView)
+
+        commandPaletteButton.iconOnly = true
+        commandPaletteButton.setAccessibilityElement(true)
+        commandPaletteButton.setAccessibilityRole(.button)
+        commandPaletteButton.configure(
+            leadingSymbol: "command",
+            attributedTitle: NSAttributedString(),
+            showsChevron: false,
+            chromeScale: typography.chromeScale
+        )
+        commandPaletteButton.onPress = { [weak self] in
+            self?.onFocusRequest?()
+            self?.onOpenCommandPaletteButton?()
+        }
+        composerCardView.addSubview(commandPaletteButton)
 
         modelPill.toolTip = "Select Agent, Model & Thinking Level (⌘/)"
         modelPill.onPress = { [weak self] in
@@ -1991,6 +2026,51 @@ final class AgentComposerView: NSView {
         sendButton.target = self
         sendButton.action = #selector(sendOrStopTapped)
         composerCardView.addSubview(sendButton)
+
+        ComposerSettings.shared.$accessory
+            .sink { [weak self] accessory in
+                self?.applyAccessoryPreferences(accessory)
+            }
+            .store(in: &settingsCancellables)
+        NotificationCenter.default.publisher(for: KeybindingSettings.didChangeNotification)
+            .sink { [weak self] _ in
+                self?.refreshCommandPaletteChrome()
+            }
+            .store(in: &settingsCancellables)
+    }
+
+    private var showsCommandPaletteButton: Bool {
+        accessory.showsPaletteButton
+    }
+
+    private func applyAccessoryPreferences(_ accessory: ComposerAccessoryPreferences) {
+        self.accessory = accessory
+        commandPaletteButton.isHidden = !showsCommandPaletteButton
+        refreshCommandPaletteChrome()
+        needsLayout = true
+    }
+
+    private func refreshCommandPaletteChrome() {
+        let shortcut = KeybindingSettings.displayShortcut(for: .openComposerPalette)
+        let tip = shortcut.map { "Open Composer Palette (\($0))" } ?? "Open Composer Palette"
+        commandPaletteButton.toolTip = tip
+        commandPaletteButton.setAccessibilityLabel(tip)
+        updatePlaceholderText()
+    }
+
+    private func updatePlaceholderText() {
+        guard let state = lastState else { return }
+        let descriptor = NativeAgentSettingsStore.shared.descriptor(for: state.providerID)
+        let providerName = descriptor?.displayName ?? state.providerID.rawValue
+        if accessory.slashPaletteTrigger == .manual {
+            if let shortcut = KeybindingSettings.displayShortcut(for: .openComposerPalette) {
+                textView.placeholderText = "Ask \(providerName) anything, @ files, \(shortcut) actions, $ skills"
+            } else {
+                textView.placeholderText = "Ask \(providerName) anything, @ files, $ skills"
+            }
+        } else {
+            textView.placeholderText = "Ask \(providerName) anything, @ files, / actions, $ skills"
+        }
     }
 
     @discardableResult
@@ -2191,6 +2271,10 @@ final class AgentComposerView: NSView {
         permissionPill.isActivePopover = isOpen
     }
 
+    func triggerCommandPaletteButtonPress() {
+        commandPaletteButton.onPress?()
+    }
+
     func triggerContextUsagePress() {
         contextUsageView.onPress?()
     }
@@ -2199,6 +2283,7 @@ final class AgentComposerView: NSView {
     func showCommandPalette(page: CommandPalettePage, initialQuery: String = "") {
         embeddedCommandPaletteView.resetToRoot()
         isCommandPaletteVisible = true
+        commandPaletteButton.isActivePopover = true
         embeddedCommandPaletteView.activateEmbeddedSession()
         transitionOverlayContent(animated: true)
         embeddedCommandPaletteView.pushPage(page, standalone: true, initialQuery: initialQuery)
@@ -2209,6 +2294,7 @@ final class AgentComposerView: NSView {
         guard isCommandPaletteVisible else { return }
         prepareClosingSnapshotsIfActive(.commandPalette)
         isCommandPaletteVisible = false
+        commandPaletteButton.isActivePopover = false
         embeddedCommandPaletteView.deactivateEmbeddedSession()
         transitionOverlayContent(animated: true)
     }
@@ -2595,6 +2681,12 @@ final class AgentComposerView: NSView {
         approvalPanelView.applyTypography(typography)
         questionPanelView.applyTypography(typography)
         completionPanelView.applyTypography(typography)
+        commandPaletteButton.configure(
+            leadingSymbol: "command",
+            attributedTitle: NSAttributedString(),
+            showsChevron: false,
+            chromeScale: typography.chromeScale
+        )
         let inputFont = typography.bodyFont(ofSize: typography.composerInputFontSize, weight: .regular)
         textView.font = inputFont
         var typing = textView.typingAttributes
@@ -2621,7 +2713,7 @@ final class AgentComposerView: NSView {
         let providerName = descriptor?.displayName ?? state.providerID.rawValue
 
         // Placeholder
-        textView.placeholderText = "Ask \(providerName) anything, @ files, / actions, $ skills"
+        updatePlaceholderText()
 
         // Agent + Model + Thinking Level pill
         let providerIconSize = ceil(14 * typography.chromeScale)
@@ -3039,7 +3131,21 @@ final class AgentComposerView: NSView {
             NSRect(x: cardW - 14 - sendSize, y: footerY + floor((footerH - sendSize) / 2), width: sendSize, height: sendSize)
         )
 
-        let modelX: CGFloat = 12
+        let leadingX: CGFloat = 12
+        let contextGap: CGFloat = 4
+        let modelX: CGFloat
+        if showsCommandPaletteButton {
+            commandPaletteButton.isHidden = false
+            setFrameIfChanged(
+                commandPaletteButton,
+                NSRect(x: leadingX, y: buttonCenterY, width: pillH, height: pillH)
+            )
+            modelX = commandPaletteButton.frame.maxX + contextGap
+        } else {
+            commandPaletteButton.isHidden = true
+            commandPaletteButton.frame = .zero
+            modelX = leadingX
+        }
         let rightLimit = max(modelX, sendButton.frame.minX - 8)
         let leftZoneRightLimit: CGFloat
         if permissionPill.isHidden {
@@ -3056,7 +3162,6 @@ final class AgentComposerView: NSView {
         }
 
         let totalLeftAvail = max(0, leftZoneRightLimit - modelX)
-        let contextGap: CGFloat = 4
         let desiredContextW = hasContextUsage ? contextUsageView.fittingWidth() : 0
         let minModelWidthWithContext = ceil(92 * typography.chromeScale)
         let showContext = hasContextUsage

@@ -58,7 +58,7 @@ struct KeybindingSettingsPane: View {
 }
 
 @MainActor
-private struct KeybindingActionRow: View {
+struct KeybindingActionRow: View {
     let action: KeybindingAction
     let isRecording: Bool
     let onStartRecording: () -> Void

@@ -23,6 +23,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
     case movePaneUp
     case movePaneDown
     case newAgentSessionPane
+    case openComposerPalette
     case newBrowserPane
     case focusBrowserLocation
     case convertPaneToBrowser
@@ -91,6 +92,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "pane.move.down"
         case .newAgentSessionPane:
             "pane.agentSession.new"
+        case .openComposerPalette:
+            "pane.agentSession.composerPalette"
         case .newBrowserPane:
             "pane.browser.new"
         case .focusBrowserLocation:
@@ -172,6 +175,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Move Pane Down"
         case .newAgentSessionPane:
             "New Agent Pane"
+        case .openComposerPalette:
+            "Open Composer Palette"
         case .newBrowserPane:
             "New Browser Pane"
         case .focusBrowserLocation:
@@ -217,7 +222,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .movePaneDividerRight, .focusPreviousPane, .focusNextPane, .focusLeftPane,
             .focusRightPane, .focusAbovePane, .focusBelowPane, .movePaneLeft,
             .movePaneRight, .movePaneUp, .movePaneDown, .newAgentSessionPane,
-            .newBrowserPane, .focusBrowserLocation,
+            .openComposerPalette, .newBrowserPane, .focusBrowserLocation,
             .convertPaneToBrowser, .convertPaneToTerminal, .toggleFloatingPane, .detachPane,
             .attachDetachedPane, .openPromptEditor, .enterScrollMode, .autoResizePane, .closePane:
             "Panes"
@@ -270,6 +275,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .init(.j, modifiers: [.option, .command])
         case .newAgentSessionPane, .newBrowserPane, .convertPaneToBrowser, .convertPaneToTerminal:
             nil
+        case .openComposerPalette:
+            .init(.p, modifiers: [.command, .shift])
         case .focusBrowserLocation:
             .init(.l, modifiers: [.command])
         case .toggleFloatingPane:

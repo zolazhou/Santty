@@ -262,6 +262,13 @@ enum AppMenu {
 
         addKeybindingMenuItem(
             to: menu,
+            action: .openComposerPalette,
+            selector: #selector(WorkspaceViewController.openComposerPalette(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
             action: .newBrowserPane,
             selector: #selector(WorkspaceViewController.newBrowserPane(_:)),
             target: target

@@ -1,23 +1,71 @@
 import SwiftUI
 
+enum ComposerSlashPaletteTrigger: String, Codable, CaseIterable, Sendable {
+    case atStart
+    case anywhere
+    case manual
+
+    var title: String {
+        switch self {
+        case .atStart: "Typing / at start"
+        case .anywhere: "Typing / anywhere"
+        case .manual: "Shortcut or button only"
+        }
+    }
+}
+
+struct ComposerAccessoryPreferences: Codable, Equatable, Sendable {
+    var slashPaletteTrigger: ComposerSlashPaletteTrigger = .atStart
+    var showsPaletteButton: Bool = false
+
+    init(
+        slashPaletteTrigger: ComposerSlashPaletteTrigger = .atStart,
+        showsPaletteButton: Bool = false
+    ) {
+        self.slashPaletteTrigger = slashPaletteTrigger
+        self.showsPaletteButton = showsPaletteButton
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        slashPaletteTrigger = try container.decodeIfPresent(
+            ComposerSlashPaletteTrigger.self,
+            forKey: .slashPaletteTrigger
+        ) ?? .atStart
+        showsPaletteButton = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .showsPaletteButton
+        ) ?? false
+    }
+}
+
 @MainActor
 final class ComposerSettings: ObservableObject {
     static let shared = ComposerSettings()
     private static let key = "agent.composer.writing"
+    static let accessoryKey = "agent.composer.accessory"
     @Published var value: ComposerPreferences {
         didSet {
             if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: Self.key) }
+        }
+    }
+    @Published var accessory: ComposerAccessoryPreferences {
+        didSet {
+            if let data = try? JSONEncoder().encode(accessory) { UserDefaults.standard.set(data, forKey: Self.accessoryKey) }
         }
     }
 
     private init() {
         value = UserDefaults.standard.data(forKey: Self.key)
             .flatMap { try? JSONDecoder().decode(ComposerPreferences.self, from: $0) } ?? ComposerPreferences()
+        accessory = UserDefaults.standard.data(forKey: Self.accessoryKey)
+            .flatMap { try? JSONDecoder().decode(ComposerAccessoryPreferences.self, from: $0) } ?? ComposerAccessoryPreferences()
     }
 }
 
 struct ComposerSettingsSection: View {
     @ObservedObject private var store = ComposerSettings.shared
+    @State private var isRecordingPaletteShortcut = false
     @State private var key = ""
     @State private var models: [String] = []
     @State private var sample = "Please review the changes and"
@@ -26,6 +74,22 @@ struct ComposerSettingsSection: View {
     private var settings: ComposerPreferences { store.value }
 
     var body: some View {
+        Section("Composer Accessory") {
+            Picker("Open Palette", selection: $store.accessory.slashPaletteTrigger) {
+                ForEach(ComposerSlashPaletteTrigger.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            Toggle("Show Palette Button", isOn: $store.accessory.showsPaletteButton)
+            KeybindingActionRow(
+                action: .openComposerPalette,
+                isRecording: isRecordingPaletteShortcut,
+                onStartRecording: { isRecordingPaletteShortcut = true },
+                onFinishRecording: { isRecordingPaletteShortcut = false }
+            )
+            Text("The shortcut opens the palette in all modes. Enable Show Palette Button to keep a quick-access button at the bottom-left of the composer.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         Section("Writing Assistance") {
             Toggle("Inline Completions", isOn: $store.value.completions)
             Toggle("Grammar & Spelling", isOn: $store.value.corrections)

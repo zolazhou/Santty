@@ -24,6 +24,15 @@ final class ComposerSuggestionsTests: XCTestCase {
         let saved = try JSONEncoder().encode(prefs)
         XCTAssertEqual(try JSONDecoder().decode(ComposerPreferences.self, from: saved), prefs)
         XCTAssertEqual(SettingsDestination.results(for: "grammar").first?.detail, .composer)
+        XCTAssertTrue(SettingsDestination.results(for: "accessory").contains { $0.detail == .composer })
+        XCTAssertTrue(SettingsDestination.results(for: "palette").contains { $0.detail == .composer })
+        XCTAssertTrue(SettingsDestination.results(for: "Open Composer Palette").contains { $0.section == .keybindings })
+
+        let emptyDecoded = try JSONDecoder().decode(ComposerAccessoryPreferences.self, from: Data("{}".utf8))
+        XCTAssertEqual(emptyDecoded, ComposerAccessoryPreferences(slashPaletteTrigger: .atStart, showsPaletteButton: false))
+        let customAccessory = ComposerAccessoryPreferences(slashPaletteTrigger: .manual, showsPaletteButton: true)
+        let encodedAccessory = try JSONEncoder().encode(customAccessory)
+        XCTAssertEqual(try JSONDecoder().decode(ComposerAccessoryPreferences.self, from: encodedAccessory), customAccessory)
     }
 
     func testLimitedContextAndProtectedRanges() {

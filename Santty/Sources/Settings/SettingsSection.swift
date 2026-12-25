@@ -74,7 +74,7 @@ enum SettingsDetail: String, CaseIterable {
         case .adapters: "registry install"
         case .commands: "ACP executable arguments"
         case .skill: "Codex Claude Code install permissions"
-        case .composer: "grammar spelling inline completions writing suggestions Ollama LM Studio"
+        case .composer: "accessory button palette slash command shortcut grammar spelling inline completions writing suggestions Ollama LM Studio"
         case .git: "commit messages model writer CLI templates pull requests"
         case .daemon: "santtyd sessions remote machines"
         case .connection: "hc executable path core session reconnect"

@@ -18,6 +18,13 @@ final class AppMenuTests: XCTestCase {
             selector: #selector(WorkspaceViewController.newAgentSessionPane(_:)))
     }
 
+    func testOpenComposerPaletteMenuAndPaletteUseConfigurableShortcut() throws {
+        XCTAssertEqual(KeybindingAction.openComposerPalette.defaultShortcut, .init(.p, modifiers: [.command, .shift]))
+        XCTAssertEqual(KeybindingAction.openComposerPalette.groupTitle, "Panes")
+        try assertConfigurableShortcut(.openComposerPalette, title: "Open Composer Palette",
+            selector: #selector(WorkspaceViewController.openComposerPalette(_:)))
+    }
+
     private func assertConfigurableShortcut(_ action: KeybindingAction, title: String, selector: Selector) throws {
         let name = action.shortcutName
         let previousShortcut = KeyboardShortcuts.getShortcut(for: name)
