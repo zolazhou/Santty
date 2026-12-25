@@ -72,6 +72,58 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertFalse(MobileAuthStore.localHostAddresses().contains { $0.hasPrefix("198.18.") || $0.hasPrefix("198.19.") })
     }
 
+    func testPrioritizeReachableHostAddressEntriesClassifiesInterfacesAndOrdersPhysicalFirst() throws {
+        let entries = MobileAuthStore.prioritizeReachableHostAddresses(
+            [
+                ("utun9", "198.18.0.1"),
+                ("lo0", "127.0.0.1"),
+                ("bridge100", "192.168.64.1"),
+                ("docker0", "172.17.0.1"),
+                ("utun4", "100.98.75.80"),
+                ("utun5", "10.8.0.2"),
+                ("en0", "10.3.0.19"),
+                ("en4", "192.168.1.40"),
+                ("en0", "10.3.0.19"),
+                ("en5", "203.0.113.5"),
+            ],
+            hardwareLabels: [
+                "en0": "Wi-Fi",
+                "en4": "Ethernet",
+                "en5": "Ethernet",
+            ]
+        )
+
+        XCTAssertEqual(entries, [
+            MobileHostAddress(ip: "10.3.0.19", interfaceName: "en0", kind: .lan, label: "Wi-Fi"),
+            MobileHostAddress(ip: "192.168.1.40", interfaceName: "en4", kind: .lan, label: "Ethernet"),
+            MobileHostAddress(ip: "100.98.75.80", interfaceName: "utun4", kind: .tailscale, label: "Tailscale"),
+            MobileHostAddress(ip: "10.8.0.2", interfaceName: "utun5", kind: .lan, label: "VPN"),
+            MobileHostAddress(ip: "192.168.64.1", interfaceName: "bridge100", kind: .lan, label: "Bridge"),
+            MobileHostAddress(ip: "172.17.0.1", interfaceName: "docker0", kind: .lan, label: "Container"),
+            MobileHostAddress(ip: "203.0.113.5", interfaceName: "en5", kind: .custom, label: "Ethernet"),
+        ])
+
+        // Verify MobileEndpointHint backwards-compatible decoding without interfaceName and round-trip with it.
+        let legacyJSON = Data("""
+        {"kind":"lan","host":"10.3.0.19","port":47821,"useTLS":false,"path":"/ws","label":"LAN"}
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(MobileEndpointHint.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.interfaceName)
+        XCTAssertEqual(decodedLegacy.label, "LAN")
+
+        let hintWithIface = MobileEndpointHint(
+            kind: .tailscale,
+            host: "100.98.75.80",
+            port: 47821,
+            label: "Tailscale",
+            interfaceName: "utun4"
+        )
+        let encoded = try JSONEncoder().encode(hintWithIface)
+        let decoded = try JSONDecoder().decode(MobileEndpointHint.self, from: encoded)
+        XCTAssertEqual(decoded, hintWithIface)
+        XCTAssertEqual(decoded.interfaceName, "utun4")
+    }
+
     func testWebSocketGatewayPairingAuthWorkspaceProjectionAndRevoke() async throws {
         let dir = try makeTempDir("ws")
         defer { try? FileManager.default.removeItem(at: dir) }

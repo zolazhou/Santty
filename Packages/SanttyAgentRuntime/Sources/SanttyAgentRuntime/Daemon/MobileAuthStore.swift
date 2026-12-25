@@ -8,6 +8,24 @@ import Glibc
 import Musl
 #endif
 
+#if canImport(SystemConfiguration) && os(macOS)
+import SystemConfiguration
+#endif
+
+public struct MobileHostAddress: Sendable, Equatable, Hashable {
+    public let ip: String
+    public let interfaceName: String?
+    public let kind: MobileEndpointKind
+    public let label: String
+
+    public init(ip: String, interfaceName: String? = nil, kind: MobileEndpointKind, label: String) {
+        self.ip = ip
+        self.interfaceName = interfaceName
+        self.kind = kind
+        self.label = label
+    }
+}
+
 public struct MobilePairedDeviceRecord: Codable, Sendable, Equatable {
     public let id: String
     public let name: String
@@ -334,17 +352,17 @@ public actor MobileAuthStore {
         config.devices.map(\.summary)
     }
 
-    /// Enumerates non-loopback IPv4 addresses on this host, filtering out link-local and
-    /// proxy/benchmark TUN ranges (`198.18.0.0/15`), and placing LAN and Tailscale (`100.64.0.0/10`)
-    /// addresses first for QR code pairing and status display.
-    public static func localHostAddresses() -> [String] {
+    /// Enumerates non-loopback IPv4 addresses on this host with interface metadata, filtering out
+    /// link-local and proxy/benchmark TUN ranges (`198.18.0.0/15`), and ordering physical LAN
+    /// interfaces before Tailscale, VPN, virtual bridges, and other addresses.
+    public static func localHostAddressEntries() -> [MobileHostAddress] {
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else {
             return []
         }
         defer { freeifaddrs(ifaddrPtr) }
 
-        var rawAddresses: [String] = []
+        var rawEntries: [(interfaceName: String?, ip: String)] = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let current = cursor {
             defer { cursor = current.pointee.ifa_next }
@@ -356,9 +374,59 @@ public actor MobileAuthStore {
             memcpy(&sin, addr, MemoryLayout<sockaddr_in>.size)
             var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             guard inet_ntop(AF_INET, &sin.sin_addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
-            rawAddresses.append(Self.decodeCString(buffer))
+            let ifaceName = current.pointee.ifa_name.map { String(cString: $0) }
+            rawEntries.append((interfaceName: ifaceName, ip: Self.decodeCString(buffer)))
         }
-        return prioritizeReachableHostAddresses(rawAddresses)
+        return prioritizeReachableHostAddresses(rawEntries, hardwareLabels: Self.hardwareInterfaceLabels())
+    }
+
+    /// Enumerates non-loopback IPv4 addresses on this host, filtering out link-local and
+    /// proxy/benchmark TUN ranges (`198.18.0.0/15`), and placing LAN and Tailscale (`100.64.0.0/10`)
+    /// addresses first for QR code pairing and status display.
+    public static func localHostAddresses() -> [String] {
+        localHostAddressEntries().map(\.ip)
+    }
+
+    public static func prioritizeReachableHostAddresses(
+        _ rawEntries: [(interfaceName: String?, ip: String)],
+        hardwareLabels: [String: String] = [:]
+    ) -> [MobileHostAddress] {
+        var physicalLAN: [MobileHostAddress] = []
+        var tailscale: [MobileHostAddress] = []
+        var vpnTunnel: [MobileHostAddress] = []
+        var virtualBridge: [MobileHostAddress] = []
+        var other: [MobileHostAddress] = []
+        var seen = Set<String>()
+
+        for raw in rawEntries {
+            let ip = raw.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let octets = Self.parseReachableIPv4Octets(ip) else { continue }
+            guard seen.insert(ip).inserted else { continue }
+
+            let iface = raw.interfaceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedIface = iface.flatMap { $0.isEmpty ? nil : $0 }
+            let classification = Self.classifyLocalInterface(
+                interfaceName: normalizedIface,
+                ip: ip,
+                octets: octets,
+                hardwareLabels: hardwareLabels
+            )
+            let entry = MobileHostAddress(
+                ip: ip,
+                interfaceName: normalizedIface,
+                kind: classification.kind,
+                label: classification.label
+            )
+
+            switch classification.tier {
+            case .physicalLAN: physicalLAN.append(entry)
+            case .tailscale: tailscale.append(entry)
+            case .vpnTunnel: vpnTunnel.append(entry)
+            case .virtualBridge: virtualBridge.append(entry)
+            case .other: other.append(entry)
+            }
+        }
+        return physicalLAN + tailscale + vpnTunnel + virtualBridge + other
     }
 
     public static func prioritizeReachableHostAddresses(_ rawAddresses: [String]) -> [String] {
@@ -369,34 +437,177 @@ public actor MobileAuthStore {
 
         for raw in rawAddresses {
             let ip = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let octets = ip.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
-            guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { continue }
-
-            // Exclude addresses unreachable from remote/mobile peers:
-            // - 0.0.0.0/8 (unspecified), 127.0.0.0/8 (loopback), 169.254.0.0/16 (link-local)
-            // - 198.18.0.0/15 (RFC 2544 / Surge, Clash, Shadowrocket Fake-IP TUN interfaces)
-            // - 224.0.0.0/4+ (multicast / reserved)
-            if octets[0] == 0
-                || octets[0] == 127
-                || (octets[0] == 169 && octets[1] == 254)
-                || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
-                || octets[0] >= 224 {
-                continue
-            }
-
+            guard let octets = Self.parseReachableIPv4Octets(ip) else { continue }
             guard seen.insert(ip).inserted else { continue }
 
             if octets[0] == 100, (64...127).contains(octets[1]) {
                 tailscale.append(ip)
-            } else if (octets[0] == 192 && octets[1] == 168)
-                || octets[0] == 10
-                || (octets[0] == 172 && (16...31).contains(octets[1])) {
+            } else if Self.isRFC1918PrivateIPv4(octets) {
                 privateLAN.append(ip)
             } else {
                 other.append(ip)
             }
         }
         return privateLAN + tailscale + other
+    }
+
+    private enum LocalAddressTier {
+        case physicalLAN
+        case tailscale
+        case vpnTunnel
+        case virtualBridge
+        case other
+    }
+
+    private static func parseReachableIPv4Octets(_ ip: String) -> [Int]? {
+        let octets = ip.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return nil }
+
+        // Exclude addresses unreachable from remote/mobile peers:
+        // - 0.0.0.0/8 (unspecified), 127.0.0.0/8 (loopback), 169.254.0.0/16 (link-local)
+        // - 198.18.0.0/15 (RFC 2544 / Surge, Clash, Shadowrocket Fake-IP TUN interfaces)
+        // - 224.0.0.0/4+ (multicast / reserved)
+        if octets[0] == 0
+            || octets[0] == 127
+            || (octets[0] == 169 && octets[1] == 254)
+            || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+            || octets[0] >= 224 {
+            return nil
+        }
+        return octets
+    }
+
+    private static func isRFC1918PrivateIPv4(_ octets: [Int]) -> Bool {
+        (octets[0] == 192 && octets[1] == 168)
+            || octets[0] == 10
+            || (octets[0] == 172 && (16...31).contains(octets[1]))
+    }
+
+    private static func classifyLocalInterface(
+        interfaceName: String?,
+        ip: String,
+        octets: [Int],
+        hardwareLabels: [String: String]
+    ) -> (kind: MobileEndpointKind, label: String, tier: LocalAddressTier) {
+        let lowerIface = interfaceName?.lowercased() ?? ""
+        let isCGNAT = octets[0] == 100 && (64...127).contains(octets[1])
+        let isPrivate = isRFC1918PrivateIPv4(octets)
+
+        if isCGNAT || lowerIface.hasPrefix("tailscale") {
+            return (.tailscale, "Tailscale", .tailscale)
+        }
+
+        let kind = classifyEndpointKind(for: ip)
+
+        if let iface = interfaceName, let hardwareLabel = hardwareLabels[iface] {
+            let tier: LocalAddressTier = isPrivate ? .physicalLAN : .other
+            return (kind, hardwareLabel, tier)
+        }
+
+        if lowerIface.hasPrefix("bridge")
+            || lowerIface.hasPrefix("vmnet")
+            || lowerIface.hasPrefix("virbr")
+            || lowerIface.hasPrefix("br-") {
+            return (kind, "Bridge", .virtualBridge)
+        }
+
+        if lowerIface.hasPrefix("docker")
+            || lowerIface.hasPrefix("podman")
+            || lowerIface.hasPrefix("veth")
+            || lowerIface.hasPrefix("cni")
+            || lowerIface.hasPrefix("flannel") {
+            return (kind, "Container", .virtualBridge)
+        }
+
+        if lowerIface.hasPrefix("zt") {
+            return (kind, "ZeroTier", .vpnTunnel)
+        }
+
+        if lowerIface.hasPrefix("wg") {
+            return (kind, "WireGuard", .vpnTunnel)
+        }
+
+        if lowerIface.hasPrefix("utun")
+            || lowerIface.hasPrefix("tun")
+            || lowerIface.hasPrefix("tap")
+            || lowerIface.hasPrefix("ppp")
+            || lowerIface.hasPrefix("ipsec") {
+            return (kind, "VPN", .vpnTunnel)
+        }
+
+        if lowerIface.hasPrefix("wl") {
+            return (kind, "Wi-Fi", isPrivate ? .physicalLAN : .other)
+        }
+
+        if lowerIface.hasPrefix("eth")
+            || lowerIface.hasPrefix("enp")
+            || lowerIface.hasPrefix("eno")
+            || lowerIface.hasPrefix("ens") {
+            return (kind, "Ethernet", isPrivate ? .physicalLAN : .other)
+        }
+
+        if lowerIface.hasPrefix("en") {
+            return (kind, isPrivate ? "LAN" : "Direct", isPrivate ? .physicalLAN : .other)
+        }
+
+        let fallbackLabel: String
+        switch kind {
+        case .lan: fallbackLabel = "LAN"
+        case .tailscale: fallbackLabel = "Tailscale"
+        case .custom: fallbackLabel = "Direct"
+        case .tunnel: fallbackLabel = "Tunnel"
+        case .relay: fallbackLabel = "Relay"
+        }
+        return (kind, fallbackLabel, isPrivate ? .physicalLAN : .other)
+    }
+
+    private static func hardwareInterfaceLabels() -> [String: String] {
+        #if canImport(SystemConfiguration) && os(macOS)
+        guard let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] else {
+            return [:]
+        }
+        var labels: [String: String] = [:]
+        for interface in interfaces {
+            guard let bsdName = SCNetworkInterfaceGetBSDName(interface) as String?, !bsdName.isEmpty else {
+                continue
+            }
+            let interfaceType = SCNetworkInterfaceGetInterfaceType(interface) as String?
+            let localizedName = (SCNetworkInterfaceGetLocalizedDisplayName(interface) as String?)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if interfaceType == (kSCNetworkInterfaceTypeIEEE80211 as String) {
+                labels[bsdName] = "Wi-Fi"
+            } else if interfaceType == "Bridge" || bsdName.hasPrefix("bridge") {
+                if let localizedName, localizedName.localizedCaseInsensitiveContains("thunderbolt") {
+                    labels[bsdName] = "Thunderbolt Bridge"
+                } else {
+                    labels[bsdName] = "Bridge"
+                }
+            } else if interfaceType == (kSCNetworkInterfaceTypeEthernet as String) {
+                if let localizedName, localizedName.localizedCaseInsensitiveContains("thunderbolt") {
+                    labels[bsdName] = "Thunderbolt"
+                } else {
+                    labels[bsdName] = "Ethernet"
+                }
+            } else if interfaceType == (kSCNetworkInterfaceTypeFireWire as String) {
+                labels[bsdName] = "FireWire"
+            } else if interfaceType == (kSCNetworkInterfaceTypePPP as String)
+                || interfaceType == (kSCNetworkInterfaceTypeL2TP as String)
+                || interfaceType == (kSCNetworkInterfaceTypeIPSec as String) {
+                labels[bsdName] = "VPN"
+            } else if let localizedName, !localizedName.isEmpty {
+                let suffix = " (\(bsdName))"
+                if localizedName.hasSuffix(suffix) {
+                    labels[bsdName] = String(localizedName.dropLast(suffix.count))
+                } else {
+                    labels[bsdName] = localizedName
+                }
+            }
+        }
+        return labels
+        #else
+        return [:]
+        #endif
     }
 
     public static func classifyEndpointKind(for host: String) -> MobileEndpointKind {
@@ -414,32 +625,22 @@ public actor MobileAuthStore {
         if octets[0] == 100, (64...127).contains(octets[1]) {
             return .tailscale
         }
-        if (octets[0] == 192 && octets[1] == 168)
-            || octets[0] == 10
-            || (octets[0] == 172 && (16...31).contains(octets[1])) {
+        if Self.isRFC1918PrivateIPv4(octets) {
             return .lan
         }
         return .custom
     }
 
     public static func localEndpointHints(port: UInt16) -> [MobileEndpointHint] {
-        localHostAddresses().map { ip in
-            let kind = classifyEndpointKind(for: ip)
-            let label: String
-            switch kind {
-            case .lan: label = "LAN"
-            case .tailscale: label = "Tailscale"
-            case .custom: label = "Direct"
-            case .tunnel: label = "Tunnel"
-            case .relay: label = "Relay"
-            }
-            return MobileEndpointHint(
-                kind: kind,
-                host: ip,
+        localHostAddressEntries().map { entry in
+            MobileEndpointHint(
+                kind: entry.kind,
+                host: entry.ip,
                 port: port,
                 useTLS: false,
                 path: "/ws",
-                label: label
+                label: entry.label,
+                interfaceName: entry.interfaceName
             )
         }
     }

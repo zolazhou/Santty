@@ -609,6 +609,8 @@ public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
     public let useTLS: Bool
     public let path: String
     public let label: String?
+    /// Optional local network interface name on the host (e.g. `en0`, `utun4`, `bridge100`).
+    public let interfaceName: String?
     /// For `.relay` endpoints: the normalized relay base URL (e.g. `https://relay.example.com`).
     public let relayURL: String?
     /// For `.relay` endpoints: the self-certifying 32-char lowercase hex `relayHostID`.
@@ -625,6 +627,7 @@ public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
         useTLS: Bool = false,
         path: String = "/ws",
         label: String? = nil,
+        interfaceName: String? = nil,
         relayURL: String? = nil,
         relayHostID: String? = nil,
         hostPubKey: String? = nil,
@@ -636,6 +639,7 @@ public struct MobileEndpointHint: Codable, Sendable, Equatable, Hashable {
         self.useTLS = useTLS
         self.path = path
         self.label = label
+        self.interfaceName = interfaceName
         self.relayURL = relayURL
         self.relayHostID = relayHostID
         self.hostPubKey = hostPubKey

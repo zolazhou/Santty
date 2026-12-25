@@ -58,7 +58,7 @@ struct MobileSettingsPane: View {
                             Circle()
                                 .fill(status.listening ? Color.green : Color.secondary)
                                 .frame(width: 8, height: 8)
-                            Text(status.listening ? "Listening on :\(status.port)" : "Off")
+                            Text(status.listening ? "Listening on :\(String(status.port))" : "Off")
                         }
                     }
 
@@ -78,17 +78,31 @@ struct MobileSettingsPane: View {
                         }
                     }
 
-                    if status.listening, !status.addresses.isEmpty {
+                    let addressRows = Self.reachableAddressRows(for: status)
+                    if status.listening, !addressRows.isEmpty {
                         LabeledContent("Reachable Addresses") {
-                            VStack(alignment: .trailing, spacing: 4) {
-                                ForEach(status.addresses, id: \.self) { ip in
-                                    HStack(spacing: 6) {
-                                        Text("\(ip):\(status.port)")
+                            VStack(alignment: .trailing, spacing: 6) {
+                                ForEach(addressRows) { row in
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: row.tagText)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                    .fill(Color.primary.opacity(0.08))
+                                            )
+                                        Text(verbatim: row.address)
                                             .font(.caption.monospaced())
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .textSelection(.enabled)
                                         Button("Copy") {
                                             NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString("\(ip):\(status.port)", forType: .string)
+                                            NSPasteboard.general.setString(row.address, forType: .string)
                                         }
                                         .controlSize(.small)
                                     }
@@ -453,6 +467,56 @@ struct MobileSettingsPane: View {
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private struct ReachableAddressRow: Identifiable, Equatable {
+        let id: String
+        let tagText: String
+        let address: String
+    }
+
+    private static func reachableAddressRows(for status: MobileServerStatus) -> [ReachableAddressRow] {
+        let localEndpoints = (status.endpoints ?? []).filter { $0.kind != .relay }
+        if !localEndpoints.isEmpty {
+            return localEndpoints.map { endpoint in
+                let address = "\(endpoint.host):\(endpoint.port)"
+                let baseLabel = (endpoint.label?.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                    ?? fallbackLabel(for: endpoint.kind)
+                let iface = endpoint.interfaceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let tagText: String
+                if let iface, !iface.isEmpty, !baseLabel.localizedCaseInsensitiveContains(iface) {
+                    tagText = "\(baseLabel) · \(iface)"
+                } else {
+                    tagText = baseLabel
+                }
+                return ReachableAddressRow(
+                    id: "\(address)#\(iface ?? "")",
+                    tagText: tagText,
+                    address: address
+                )
+            }
+        }
+
+        return status.addresses.map { ip in
+            let address = "\(ip):\(status.port)"
+            let kind = MobileAuthStore.classifyEndpointKind(for: ip)
+            return ReachableAddressRow(
+                id: address,
+                tagText: fallbackLabel(for: kind),
+                address: address
+            )
+        }
+    }
+
+    private static func fallbackLabel(for kind: MobileEndpointKind) -> String {
+        switch kind {
+        case .lan: "LAN"
+        case .tailscale: "Tailscale"
+        case .custom: "Direct"
+        case .tunnel: "Tunnel"
+        case .relay: "Relay"
         }
     }
 
