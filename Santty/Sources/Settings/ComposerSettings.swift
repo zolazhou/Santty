@@ -1,19 +1,5 @@
 import SwiftUI
 
-enum ComposerSlashPaletteTrigger: String, Codable, CaseIterable, Sendable {
-    case atStart
-    case anywhere
-    case manual
-
-    var title: String {
-        switch self {
-        case .atStart: "Typing / at start"
-        case .anywhere: "Typing / anywhere"
-        case .manual: "Shortcut or button only"
-        }
-    }
-}
-
 struct ComposerAccessoryPreferences: Codable, Equatable, Sendable {
     var slashPaletteTrigger: ComposerSlashPaletteTrigger = .atStart
     var showsPaletteButton: Bool = false

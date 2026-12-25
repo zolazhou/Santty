@@ -479,6 +479,44 @@ final class MobileAgentPaneController {
         }
     }
 
+    func listWorkspaceFiles(query: String, limit: Int = 50) async -> [String] {
+        guard let client = hostController.client else { return [] }
+        let dir = workingDirectory.isEmpty ? "/" : workingDirectory
+        return (try? await client.listWorkspaceFiles(
+            workingDirectory: dir,
+            query: query,
+            limit: limit
+        )) ?? []
+    }
+
+    func listThreads(includeAllDirectories: Bool, query: String) async -> [AgentThreadSummary] {
+        guard let client = hostController.client else { return [] }
+        let dir: String? = includeAllDirectories ? nil : (workingDirectory.isEmpty ? nil : workingDirectory)
+        return (try? await client.listThreads(
+            workingDirectory: dir,
+            includeAllDirectories: includeAllDirectories,
+            query: query
+        )) ?? []
+    }
+
+    func togglePinThread(id: UUID) async {
+        guard let client = hostController.client else { return }
+        try? await client.togglePinThread(id: id)
+    }
+
+    func deleteThread(id: UUID) async {
+        guard let client = hostController.client else { return }
+        try? await client.deleteThread(id: id)
+        if id == threadID, !state.isBusy {
+            startNewThread(providerID: providerID, workingDirectory: workingDirectory)
+        }
+    }
+
+    func refreshSubscriptionUsage() async {
+        guard let client = hostController.client else { return }
+        try? await client.refreshSubscriptionUsage(threadID: threadID)
+    }
+
     func uploadImage(data: Data, filename: String) async throws -> AgentUploadedAttachment? {
         guard let client = hostController.client else {
             throw AgentTransportError("Disconnected from host.", kind: .closed)

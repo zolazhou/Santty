@@ -53,6 +53,7 @@ final class SanttyMobileAppStore {
     var pendingGlobalAction: MobileGlobalAction?
 
     let terminalSettings = MobileTerminalSettingsStore()
+    let composerSettings = MobileComposerSettingsStore()
     let bonjourBrowser = BonjourHostBrowser()
     let networkMonitor = MobileNetworkPathMonitor()
 

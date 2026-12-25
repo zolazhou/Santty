@@ -1,69 +1,6 @@
 import AppKit
 import Foundation
 
-/// Active inline trigger parsed from the Composer's text and caret position.
-enum AgentComposerTrigger: Equatable, Sendable {
-    case fileMention(tokenRange: NSRange, query: String)
-    case slashCommand(tokenRange: NSRange, query: String)
-    case skillCommand(tokenRange: NSRange, query: String)
-
-    var tokenRange: NSRange {
-        switch self {
-        case let .fileMention(range, _): range
-        case let .slashCommand(range, _): range
-        case let .skillCommand(range, _): range
-        }
-    }
-
-    static func detect(
-        in text: String,
-        cursorUTF16Location: Int,
-        editedRange: NSRange? = nil,
-        slashTrigger: ComposerSlashPaletteTrigger = .atStart
-    ) -> AgentComposerTrigger? {
-        let ns = text as NSString
-        // Only scan the current insertion. Continuing a literal after Escape must not reopen the palette.
-        let edit = editedRange ?? NSRange(location: 0, length: ns.length)
-        let caret = min(cursorUTF16Location, NSMaxRange(edit), ns.length)
-        guard edit.location >= 0, caret > edit.location else { return nil }
-        let inserted = NSRange(location: edit.location, length: caret - edit.location)
-        let separator = ns.rangeOfCharacter(from: .whitespacesAndNewlines, options: .backwards, range: inserted)
-        let start = separator.location == NSNotFound ? edit.location : NSMaxRange(separator)
-        guard start < caret else { return nil }
-
-        // A newly typed trigger wins over any earlier one, including the @ in a file path.
-        let allowsSlashAtLast = switch slashTrigger {
-        case .anywhere: true
-        case .atStart: caret == 1
-        case .manual: false
-        }
-        let lastTriggers = allowsSlashAtLast ? CharacterSet(charactersIn: "/@$") : CharacterSet(charactersIn: "@$")
-        let wordTriggers = slashTrigger == .anywhere ? CharacterSet(charactersIn: "/@$") : CharacterSet(charactersIn: "@$")
-        let last = NSRange(location: caret - 1, length: 1)
-        let word = NSRange(location: start, length: caret - start)
-        let marker: NSRange
-        if ns.rangeOfCharacter(from: lastTriggers, range: last).location != NSNotFound {
-            marker = last
-        } else if slashTrigger == .atStart, start == 0, ns.character(at: 0) == 0x2F {
-            marker = NSRange(location: 0, length: 1)
-        } else {
-            marker = ns.rangeOfCharacter(from: wordTriggers, range: word)
-        }
-        guard marker.location != NSNotFound else { return nil }
-        let range = NSRange(location: marker.location, length: caret - marker.location)
-        let query = ns.substring(with: NSRange(location: NSMaxRange(marker), length: range.length - 1))
-        switch ns.substring(with: marker) {
-        case "@":
-            if marker.location != start, query.contains(".") { return nil }
-            return .fileMention(tokenRange: range, query: query)
-        case "$": return .skillCommand(tokenRange: range, query: query)
-        default:
-            guard !query.contains("/") else { return nil }
-            return .slashCommand(tokenRange: range, query: query)
-        }
-    }
-}
-
 struct AgentCompletionItem: Equatable, Sendable {
     enum Action: Equatable, Sendable {
         case insertText(String)

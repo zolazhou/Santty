@@ -24,6 +24,13 @@ struct MobileAgentPaneView: View {
         let source: String
     }
 
+    private struct ActiveComposerPalette: Identifiable {
+        let id = UUID()
+        let page: MobileComposerPalettePage
+        let initialQuery: String
+        let trigger: AgentComposerTrigger?
+    }
+
     let hostController: HostConnectionController
     let initialThreadID: UUID
     let initialProviderID: NativeAgentProviderID
@@ -32,8 +39,11 @@ struct MobileAgentPaneView: View {
     let breadcrumb: String
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(SanttyMobileAppStore.self) private var store: SanttyMobileAppStore?
     @State private var controller: MobileAgentPaneController
     @State private var composerText = ""
+    @State private var composerTextController = MobileComposerTextController()
+    @State private var activeComposerPalette: ActiveComposerPalette?
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var pendingUploads: [(attachment: AgentUploadedAttachment, preview: UIImage)] = []
     @State private var isUploadingPhoto = false
@@ -41,13 +51,13 @@ struct MobileAgentPaneView: View {
     @State private var showThreadsSheet = false
     @State private var showModelPicker = false
     @State private var showContextUsage = false
+    @State private var showSubscriptionUsage = false
     @State private var activeDiffSheet: DiffSheetRequest?
     @State private var activeFilePreview: FilePreviewRequest?
     @State private var activeMermaidPreview: MermaidPreviewRequest?
     @State private var lightboxImage: UIImage?
     @State private var autoScroll = TimelineAutoScrollController()
     @State private var jumpToBottomNonce = 0
-    @FocusState private var isComposerFocused: Bool
 
     init(
         hostController: HostConnectionController,
@@ -134,13 +144,38 @@ struct MobileAgentPaneView: View {
         MobileLayoutMode.resolve(horizontalSizeClass: horizontalSizeClass) == .regular
     }
 
+    private var slashPaletteTrigger: ComposerSlashPaletteTrigger {
+        store?.composerSettings.slashPaletteTrigger ?? .atStart
+    }
+
+    private var showsPaletteButton: Bool {
+        store?.composerSettings.showsPaletteButton ?? true
+    }
+
+    private var composerPlaceholder: String {
+        if slashPaletteTrigger == .manual {
+            return "Ask \(providerDisplayName) anything, @ files, $ skills"
+        }
+        return "Ask \(providerDisplayName) anything, @ files, / actions, $ skills"
+    }
+
     var body: some View {
-        timelineScrollView
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .mobileUnifiedCanvasBackground()
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                floatingBottomOverlay
+        ZStack {
+            timelineScrollView
+
+            if activeComposerPalette != nil {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        dismissComposerPalette(restoreFocus: true)
+                    }
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .mobileUnifiedCanvasBackground()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            floatingBottomOverlay
+        }
         .mobilePaneNavigationHeader(
             title: navTitle,
             subtitle: breadcrumb,
@@ -149,6 +184,12 @@ struct MobileAgentPaneView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button {
+                        toggleComposerCommandsPalette()
+                    } label: {
+                        Label("Command Palette", systemImage: "command")
+                    }
+
                     Button {
                         showThreadsSheet = true
                     } label: {
@@ -160,6 +201,14 @@ struct MobileAgentPaneView: View {
                         Task { await controller.refreshProviderAvailability() }
                     } label: {
                         Label("Agent & Model…", systemImage: "cpu")
+                    }
+
+                    if controller.state.subscriptionUsage != nil {
+                        Button {
+                            showSubscriptionUsage = true
+                        } label: {
+                            Label("Subscription Quota", systemImage: "chart.bar.fill")
+                        }
                     }
 
                     if !controller.state.availablePermissionModes.isEmpty {
@@ -204,8 +253,12 @@ struct MobileAgentPaneView: View {
         .onChange(of: hostController.connectionGeneration) {
             controller.attachIfNeeded()
         }
+        .onChange(of: controller.threadID) {
+            activeComposerPalette = nil
+        }
         .onDisappear {
-            isComposerFocused = false
+            activeComposerPalette = nil
+            composerTextController.blur()
             controller.detach()
         }
         .sheet(isPresented: $showThreadsSheet) {
@@ -271,6 +324,16 @@ struct MobileAgentPaneView: View {
         .sheet(isPresented: $showContextUsage) {
             if let usage = controller.state.contextUsage {
                 MobileAgentContextUsageSheet(usage: usage)
+            }
+        }
+        .sheet(isPresented: $showSubscriptionUsage) {
+            if let usage = controller.state.subscriptionUsage {
+                MobileAgentSubscriptionUsageSheet(
+                    usage: usage,
+                    onRefresh: {
+                        await controller.refreshSubscriptionUsage()
+                    }
+                )
             }
         }
         .sheet(item: $activeDiffSheet) { req in
@@ -940,35 +1003,56 @@ struct MobileAgentPaneView: View {
 
     private var floatingBottomOverlay: some View {
         VStack(spacing: 8) {
-            if !controller.state.pendingApprovals.isEmpty {
-                ForEach(controller.state.pendingApprovals) { req in
-                    ApprovalBannerView(request: req) { decision in
-                        Task { await controller.respondApproval(requestID: req.id, decision: decision) }
+            if let palette = activeComposerPalette {
+                MobileComposerPaletteCardView(
+                    rootPage: palette.page,
+                    initialQuery: palette.initialQuery,
+                    isRegularLayout: isRegularLayout,
+                    onSelectItem: { item in
+                        handlePaletteItemSelection(item)
+                    },
+                    onEmptyRootBackspace: {
+                        handleEmptyRootBackspace()
+                    },
+                    onDismiss: { restoreFocus in
+                        dismissComposerPalette(restoreFocus: restoreFocus)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75)
-                    )
-                    .padding(.horizontal, 12)
+                )
+                .id(palette.id)
+                .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                if !controller.state.pendingApprovals.isEmpty {
+                    ForEach(controller.state.pendingApprovals) { req in
+                        ApprovalBannerView(request: req) { decision in
+                            Task { await controller.respondApproval(requestID: req.id, decision: decision) }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75)
+                        )
+                        .padding(.horizontal, 12)
+                    }
                 }
-            }
-            if !controller.state.pendingQuestions.isEmpty {
-                ForEach(controller.state.pendingQuestions) { req in
-                    QuestionBannerView(request: req) { resolution in
-                        Task { await controller.respondQuestion(requestID: req.id, resolution: resolution) }
+                if !controller.state.pendingQuestions.isEmpty {
+                    ForEach(controller.state.pendingQuestions) { req in
+                        QuestionBannerView(request: req) { resolution in
+                            Task { await controller.respondQuestion(requestID: req.id, resolution: resolution) }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.blue.opacity(0.35), lineWidth: 0.75)
+                        )
+                        .padding(.horizontal, 12)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.blue.opacity(0.35), lineWidth: 0.75)
-                    )
-                    .padding(.horizontal, 12)
                 }
             }
 
             floatingComposerCard
         }
+        .animation(.easeOut(duration: 0.16), value: activeComposerPalette?.id)
     }
 
     private var floatingComposerCard: some View {
@@ -1001,14 +1085,35 @@ struct MobileAgentPaneView: View {
             }
 
             VStack(spacing: 10) {
-                TextField("Ask \(providerDisplayName) anything…", text: $composerText, axis: .vertical)
-                    .lineLimit(1...5)
-                    .font(.body)
-                    .focused($isComposerFocused)
+                MobileComposerTextView(
+                    text: $composerText,
+                    placeholder: composerPlaceholder,
+                    controller: composerTextController,
+                    slashTrigger: slashPaletteTrigger,
+                    isPaletteVisible: activeComposerPalette != nil,
+                    onPaletteTrigger: { trigger in
+                        handleComposerPaletteTrigger(trigger)
+                    },
+                    onDidBeginEditing: {
+                        if activeComposerPalette != nil {
+                            dismissComposerPalette(restoreFocus: false)
+                        }
+                    },
+                    onToggleCommandPalette: {
+                        toggleComposerCommandsPalette()
+                    },
+                    onDismissCommandPalette: {
+                        dismissComposerPalette(restoreFocus: true)
+                    },
+                    onSubmitShortcut: {
+                        sendCurrentComposerMessage()
+                    }
+                )
 
                 HStack(spacing: 6) {
+                    let uploadingPhoto = isUploadingPhoto
                     PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
-                        if isUploadingPhoto {
+                        if uploadingPhoto {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "plus")
@@ -1021,6 +1126,10 @@ struct MobileAgentPaneView: View {
                     .onChange(of: selectedPhotoItems) { _, newItems in
                         guard !newItems.isEmpty else { return }
                         Task { await uploadSelectedPhotos(newItems) }
+                    }
+
+                    if showsPaletteButton {
+                        composerPaletteTriggerButton
                     }
 
                     // Unified Agent + Model + Thinking Level Pill (mirrors macOS AgentComposerView)
@@ -1101,12 +1210,7 @@ struct MobileAgentPaneView: View {
                         canSend: canSend,
                         diameter: 30,
                         onSend: {
-                            let text = composerText
-                            let uploads = pendingUploads.map(\.attachment)
-                            composerText = ""
-                            pendingUploads = []
-                            jumpToBottomNonce &+= 1
-                            Task { await controller.sendPrompt(text: text, uploadedAttachments: uploads) }
+                            sendCurrentComposerMessage()
                         },
                         onStop: {
                             Task { await controller.cancelTurn() }
@@ -1121,6 +1225,199 @@ struct MobileAgentPaneView: View {
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 8)
+    }
+
+    private var composerPaletteTriggerButton: some View {
+        let isPaletteOpen = activeComposerPalette != nil
+        return Button {
+            toggleComposerCommandsPalette()
+        } label: {
+            Image(systemName: "command")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isPaletteOpen ? Color.primary : Color.secondary)
+                .frame(width: 28, height: 28)
+                .background(
+                    isPaletteOpen ? Color.white.opacity(0.14) : Color(.tertiarySystemFill).opacity(0.75),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            isPaletteOpen ? Color.white.opacity(0.20) : Color.clear,
+                            lineWidth: 0.75
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isPaletteOpen ? "Close Composer Palette" : "Open Composer Palette")
+    }
+
+    private func sendCurrentComposerMessage() {
+        guard !controller.isSending else { return }
+        let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !pendingUploads.isEmpty else { return }
+        activeComposerPalette = nil
+        let text = composerText
+        let uploads = pendingUploads.map(\.attachment)
+        composerText = ""
+        pendingUploads = []
+        jumpToBottomNonce &+= 1
+        Task { await controller.sendPrompt(text: text, uploadedAttachments: uploads) }
+    }
+
+    // MARK: - Composer Command Palette
+
+    private func handleComposerPaletteTrigger(_ trigger: AgentComposerTrigger) {
+        switch trigger {
+        case let .slashCommand(_, query):
+            openComposerCommandsPalette(initialQuery: query, trigger: trigger)
+        case let .skillCommand(_, query):
+            openComposerSkillsPalette(initialQuery: query, trigger: trigger)
+        case let .fileMention(_, query):
+            openComposerFilesPalette(initialQuery: query, trigger: trigger)
+        }
+    }
+
+    private func toggleComposerCommandsPalette() {
+        if activeComposerPalette != nil {
+            dismissComposerPalette(restoreFocus: true)
+        } else {
+            openComposerCommandsPalette(initialQuery: "", trigger: nil)
+        }
+    }
+
+    private func openComposerCommandsPalette(initialQuery: String, trigger: AgentComposerTrigger?) {
+        let openUsageAction: (@MainActor () -> Void)? = controller.state.subscriptionUsage == nil
+            ? nil
+            : { @MainActor in showSubscriptionUsage = true }
+        let page = MobileComposerPaletteBuilder.makeCommandsPage(
+            providerName: providerDisplayName,
+            isBusy: controller.state.isBusy,
+            permissionMode: controller.state.permissionMode,
+            availablePermissionModes: controller.state.availablePermissionModes,
+            hasSubscriptionUsage: controller.state.subscriptionUsage != nil,
+            availableCommands: controller.state.availableCommands,
+            makeSessionsPage: {
+                makeSessionsPalettePage()
+            },
+            onOpenModelPicker: {
+                showModelPicker = true
+                Task { await controller.refreshProviderAvailability() }
+            },
+            onSelectPermissionMode: { mode in
+                Task { await controller.setPermissionMode(mode) }
+            },
+            onOpenUsage: openUsageAction,
+            onNewSession: {
+                expandedRowIDs.removeAll()
+                controller.startNewThread(
+                    providerID: controller.providerID,
+                    workingDirectory: controller.workingDirectory
+                )
+            },
+            onStopTurn: {
+                Task { await controller.cancelTurn() }
+            }
+        )
+        activeComposerPalette = ActiveComposerPalette(
+            page: page,
+            initialQuery: initialQuery,
+            trigger: trigger
+        )
+    }
+
+    private func openComposerSkillsPalette(initialQuery: String, trigger: AgentComposerTrigger?) {
+        let page = MobileComposerPaletteBuilder.makeSkillsPage(
+            providerName: providerDisplayName,
+            availableCommands: controller.state.availableCommands
+        )
+        activeComposerPalette = ActiveComposerPalette(
+            page: page,
+            initialQuery: initialQuery,
+            trigger: trigger
+        )
+    }
+
+    private func openComposerFilesPalette(initialQuery: String, trigger: AgentComposerTrigger?) {
+        let page = MobileComposerPaletteBuilder.makeFilesPage(
+            workingDirectory: controller.workingDirectory,
+            fetchFiles: { query, limit in
+                await controller.listWorkspaceFiles(query: query, limit: limit)
+            }
+        )
+        activeComposerPalette = ActiveComposerPalette(
+            page: page,
+            initialQuery: initialQuery,
+            trigger: trigger
+        )
+    }
+
+    private func makeSessionsPalettePage() -> MobileComposerPalettePage {
+        MobileComposerPaletteBuilder.makeSessionsPage(
+            workingDirectory: controller.workingDirectory,
+            activeThreadID: controller.threadID,
+            runtimeSessions: { hostController.runtimeSessions },
+            fetchThreads: { includeAll, query in
+                await controller.listThreads(includeAllDirectories: includeAll, query: query)
+            },
+            onSelectThread: { summary in
+                expandedRowIDs.removeAll()
+                controller.switchThread(to: summary)
+            },
+            onTogglePin: { threadID in
+                await controller.togglePinThread(id: threadID)
+            },
+            onDeleteThread: { threadID in
+                await controller.deleteThread(id: threadID)
+            }
+        )
+    }
+
+    private func dismissComposerPalette(restoreFocus: Bool) {
+        guard activeComposerPalette != nil else { return }
+        activeComposerPalette = nil
+        if restoreFocus {
+            DispatchQueue.main.async {
+                composerTextController.focus()
+            }
+        }
+    }
+
+    private func handleEmptyRootBackspace() {
+        let trigger = activeComposerPalette?.trigger
+        activeComposerPalette = nil
+        if let trigger {
+            composerTextController.deleteSlashTriggerIfIntact(trigger)
+        }
+        DispatchQueue.main.async {
+            composerTextController.focus()
+        }
+    }
+
+    private func handlePaletteItemSelection(_ item: MobileComposerPaletteItem) {
+        let trigger = activeComposerPalette?.trigger
+        activeComposerPalette = nil
+
+        switch item.kind {
+        case let .insertText(insertion):
+            if let trigger {
+                guard trigger.isValid(in: composerText) else { return }
+                composerTextController.insertPaletteResult(insertion, replacing: trigger.tokenRange)
+            } else {
+                composerTextController.insertPaletteResult(insertion)
+            }
+            DispatchQueue.main.async {
+                composerTextController.focus()
+            }
+        case let .action(handler):
+            if let trigger {
+                guard trigger.isValid(in: composerText) else { return }
+                composerTextController.insertPaletteResult("", replacing: trigger.tokenRange)
+            }
+            handler()
+        case .subpage:
+            break
+        }
     }
 
     private func permissionSymbol(for mode: NativeAgentPermissionMode) -> String {

@@ -2213,4 +2213,301 @@ final class SanttyiOSBootstrapTests: XCTestCase {
             "Workspaces composer must return to bottom instead of floating at stale keyboard height"
         )
     }
+
+    func testSharedComposerTriggerDetectionValidationAndReplacement() {
+        // Slash at start vs anywhere vs manual
+        let slashAtStart = AgentComposerTrigger.detect(
+            in: "/",
+            cursorUTF16Location: 1,
+            editedRange: NSRange(location: 0, length: 1),
+            slashTrigger: .atStart
+        )
+        XCTAssertEqual(slashAtStart, .slashCommand(tokenRange: NSRange(location: 0, length: 1), query: ""))
+        XCTAssertNil(
+            AgentComposerTrigger.detect(
+                in: "hello /",
+                cursorUTF16Location: 7,
+                editedRange: NSRange(location: 6, length: 1),
+                slashTrigger: .atStart
+            )
+        )
+        XCTAssertEqual(
+            AgentComposerTrigger.detect(
+                in: "hello /",
+                cursorUTF16Location: 7,
+                editedRange: NSRange(location: 6, length: 1),
+                slashTrigger: .anywhere
+            ),
+            .slashCommand(tokenRange: NSRange(location: 6, length: 1), query: "")
+        )
+        XCTAssertNil(
+            AgentComposerTrigger.detect(
+                in: "/",
+                cursorUTF16Location: 1,
+                editedRange: NSRange(location: 0, length: 1),
+                slashTrigger: .manual
+            )
+        )
+
+        // @ file mention & $ skill trigger with UTF-16 CJK/emoji prefix
+        let prefix = "检查😀 "
+        let text = prefix + "@src"
+        let prefixUTF16 = (prefix as NSString).length
+        let fileTrigger = AgentComposerTrigger.detect(
+            in: text,
+            cursorUTF16Location: (text as NSString).length,
+            editedRange: NSRange(location: prefixUTF16, length: 4),
+            slashTrigger: .manual
+        )
+        XCTAssertEqual(
+            fileTrigger,
+            .fileMention(tokenRange: NSRange(location: prefixUTF16, length: 4), query: "src")
+        )
+        let applied = fileTrigger?.applying(replacement: "@Sources/App.swift ", to: text)
+        XCTAssertEqual(applied?.text, "检查😀 @Sources/App.swift ")
+        XCTAssertEqual(applied?.cursorUTF16Location, prefixUTF16 + ("@Sources/App.swift " as NSString).length)
+
+        // Validation fails if text has changed under the trigger
+        XCTAssertTrue(fileTrigger?.isValid(in: text) == true)
+        XCTAssertFalse(fileTrigger?.isValid(in: "检查😀 plain") == true)
+
+        // Email address does not trigger @ mention
+        XCTAssertNil(AgentComposerTrigger.detect(in: "dev@example.com", cursorUTF16Location: 15))
+    }
+
+    @MainActor
+    func testMobileComposerSettingsPersistenceAndDefaults() {
+        let suiteName = "SanttyiOSTests.ComposerSettings.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store1 = MobileComposerSettingsStore(defaults: defaults)
+        XCTAssertEqual(store1.slashPaletteTrigger, .atStart)
+        XCTAssertTrue(store1.showsPaletteButton)
+
+        store1.slashPaletteTrigger = .anywhere
+        store1.showsPaletteButton = false
+
+        let store2 = MobileComposerSettingsStore(defaults: defaults)
+        XCTAssertEqual(store2.slashPaletteTrigger, .anywhere)
+        XCTAssertFalse(store2.showsPaletteButton)
+    }
+
+    @MainActor
+    func testMobileComposerPalettePagesFilteringAndActions() async {
+        var openedModel = false
+        var openedUsage = false
+        var startedNew = false
+        var stoppedTurn = false
+        var selectedPermission: NativeAgentPermissionMode?
+        var selectedThreadID: UUID?
+        var toggledPinID: UUID?
+        var deletedThreadID: UUID?
+
+        let commands: [AgentSlashCommand] = [
+            AgentSlashCommand(name: "usage", description: "Provider usage", inputHint: nil, kind: .command),
+            AgentSlashCommand(name: "compact", description: "Compact conversation", inputHint: nil, kind: .command),
+            AgentSlashCommand(name: "skill:diagnose", description: "Run diagnosis loop", inputHint: nil, kind: .skill, insertionText: "$diagnose "),
+        ]
+
+        let activeThreadID = UUID()
+        let otherThreadID = UUID()
+        let threads: [AgentThreadSummary] = [
+            AgentThreadSummary(
+                id: activeThreadID,
+                title: "Active Feature",
+                workingDirectory: "/Users/dev/Santty",
+                activeProviderID: .codex,
+                turnCount: 3,
+                lastPreview: "Planning palette",
+                createdAt: Date().addingTimeInterval(-600),
+                updatedAt: Date().addingTimeInterval(-60),
+                isPinned: true
+            ),
+            AgentThreadSummary(
+                id: otherThreadID,
+                title: "Background Fix",
+                workingDirectory: "/Users/dev/Other",
+                activeProviderID: .claudeCode,
+                turnCount: 1,
+                lastPreview: "Waiting for approval",
+                createdAt: Date().addingTimeInterval(-1200),
+                updatedAt: Date().addingTimeInterval(-300),
+                isPinned: false
+            ),
+        ]
+        let liveSessions: [AgentRuntimeSessionSummary] = [
+            AgentRuntimeSessionSummary(
+                threadID: otherThreadID,
+                providerID: .claudeCode,
+                providerDisplayName: "Claude Code",
+                title: "Background Fix",
+                workingDirectory: "/Users/dev/Other",
+                connectionState: .ready(sessionID: "s1"),
+                isBusy: true,
+                hasPendingApproval: true,
+                hasPendingQuestion: false,
+                statusMessage: nil,
+                lastAssistantSummary: nil,
+                lastNotableEvent: nil,
+                subscriberCount: 1,
+                epoch: 1,
+                latestSeq: 1,
+                updatedAt: Date()
+            )
+        ]
+
+        let commandsPage = MobileComposerPaletteBuilder.makeCommandsPage(
+            providerName: "Codex",
+            isBusy: true,
+            permissionMode: .ask,
+            availablePermissionModes: [.ask, .autoEdit, .auto],
+            hasSubscriptionUsage: true,
+            availableCommands: commands,
+            makeSessionsPage: {
+                MobileComposerPaletteBuilder.makeSessionsPage(
+                    workingDirectory: "/Users/dev/Santty",
+                    activeThreadID: activeThreadID,
+                    runtimeSessions: { liveSessions },
+                    fetchThreads: { includeAll, query in
+                        threads.filter { t in
+                            (includeAll || t.workingDirectory == "/Users/dev/Santty")
+                                && (query.isEmpty || t.title.localizedCaseInsensitiveContains(query))
+                        }
+                    },
+                    onSelectThread: { selectedThreadID = $0.id },
+                    onTogglePin: { toggledPinID = $0 },
+                    onDeleteThread: { deletedThreadID = $0 }
+                )
+            },
+            onOpenModelPicker: { openedModel = true },
+            onSelectPermissionMode: { selectedPermission = $0 },
+            onOpenUsage: { openedUsage = true },
+            onNewSession: { startedNew = true },
+            onStopTurn: { stoppedTurn = true }
+        )
+
+        let allCommandItems = await commandsPage.loadItems("", 0)
+        // Built-in usage deduplicates provider's non-skill "usage" command
+        XCTAssertEqual(allCommandItems.filter { $0.title == "usage" }.count, 1)
+        XCTAssertTrue(allCommandItems.contains { $0.id == "composer.stop" && $0.isDestructive })
+        XCTAssertTrue(allCommandItems.contains { $0.id == "composer.slash.compact" })
+        XCTAssertTrue(allCommandItems.contains { $0.id == "composer.skill.diagnose" && $0.badge == .skill })
+
+        // Verify built-in actions fire
+        for item in allCommandItems {
+            switch item.id {
+            case "composer.model", "composer.usage", "composer.new", "composer.stop":
+                if case let .action(run) = item.kind { run() }
+            default:
+                break
+            }
+        }
+        XCTAssertTrue(openedModel)
+        XCTAssertTrue(openedUsage)
+        XCTAssertTrue(startedNew)
+        XCTAssertTrue(stoppedTurn)
+
+        // Verify Permission Mode subpage
+        let modeItem = try? XCTUnwrap(allCommandItems.first { $0.id == "composer.mode" })
+        if case let .subpage(makeModePage) = modeItem?.kind {
+            let modePage = makeModePage()
+            let modeItems = await modePage.loadItems("", 0)
+            XCTAssertEqual(modeItems.count, 3)
+            XCTAssertTrue(modeItems.first { $0.id == "composer.permission.ask" }?.isSelected == true)
+            if case let .action(selectAuto) = modeItems.first(where: { $0.id == "composer.permission.auto" })?.kind {
+                selectAuto()
+            }
+        }
+        XCTAssertEqual(selectedPermission, .auto)
+
+        // Verify Sessions subpage (scope 0 = current folder, scope 1 = all folders + live status + context actions)
+        let sessionsItem = allCommandItems.first { $0.id == "composer.sessions" }
+        if case let .subpage(makeSessionsPage) = sessionsItem?.kind {
+            let sessionsPage = makeSessionsPage()
+            XCTAssertEqual(sessionsPage.scopeLabels, ["Santty", "All Folders"])
+            let localItems = await sessionsPage.loadItems("", 0)
+            XCTAssertEqual(localItems.count, 1)
+            XCTAssertTrue(localItems[0].title.hasPrefix("★ "))
+            XCTAssertTrue(localItems[0].isSelected)
+
+            let allItems = await sessionsPage.loadItems("", 1)
+            XCTAssertEqual(allItems.count, 2)
+            let bgItem = allItems.first { $0.id.contains(otherThreadID.uuidString) }
+            XCTAssertTrue(bgItem?.subtitle?.contains("Waiting for user") == true)
+            if case let .action(pick) = bgItem?.kind { pick() }
+            XCTAssertEqual(selectedThreadID, otherThreadID)
+
+            // Context actions: pin + delete
+            if let pinAction = bgItem?.contextActions.first(where: { $0.title == "Pin" }) {
+                let shouldReload = await pinAction.perform()
+                XCTAssertTrue(shouldReload)
+            }
+            if let delAction = bgItem?.contextActions.first(where: { $0.title == "Delete" }) {
+                let shouldReload = await delAction.perform()
+                XCTAssertTrue(shouldReload)
+            }
+            XCTAssertEqual(toggledPinID, otherThreadID)
+            XCTAssertEqual(deletedThreadID, otherThreadID)
+        } else {
+            XCTFail("Expected sessions subpage")
+        }
+
+        // Verify Skills page excludes non-skill commands
+        let skillsPage = MobileComposerPaletteBuilder.makeSkillsPage(
+            providerName: "Codex",
+            availableCommands: commands
+        )
+        let skillItems = await skillsPage.loadItems("", 0)
+        XCTAssertEqual(skillItems.map(\.title), ["diagnose"])
+        if case let .insertText(insertion) = skillItems.first?.kind {
+            XCTAssertEqual(insertion, "$diagnose ")
+        } else {
+            XCTFail("Expected skill insertion text")
+        }
+
+        // Verify Files page formatting (quotes paths with whitespace)
+        let filesPage = MobileComposerPaletteBuilder.makeFilesPage(
+            workingDirectory: "/Users/dev/Santty",
+            fetchFiles: { _, _ in
+                ["SanttyiOS/Sources/App.swift", "docs/my spec.md", "Sources/"]
+            }
+        )
+        let fileItems = await filesPage.loadItems("", 0)
+        XCTAssertEqual(fileItems.count, 3)
+        if case let .insertText(first) = fileItems[0].kind {
+            XCTAssertEqual(first, "@SanttyiOS/Sources/App.swift ")
+        } else {
+            XCTFail("Expected file mention insertion")
+        }
+        if case let .insertText(second) = fileItems[1].kind {
+            XCTAssertEqual(second, "@\"docs/my spec.md\" ")
+        } else {
+            XCTFail("Expected quoted file mention insertion")
+        }
+        XCTAssertEqual(fileItems[2].badge, .folder)
+    }
+
+    @MainActor
+    func testMobileComposerTextControllerRangeReplacementAndEmptySlashDelete() {
+        let controller = MobileComposerTextController()
+        let inputView = MobileComposerInputTextView()
+        var syncedText = "check @sr now"
+        inputView.text = syncedText
+        inputView.onProgrammaticTextApplied = { syncedText = $0 }
+        controller.textView = inputView
+
+        // Mid-string trigger replacement updates text & moves cursor after insertion
+        let ok = controller.insertPaletteResult("@Sources/App.swift ", replacing: NSRange(location: 6, length: 3))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(syncedText, "check @Sources/App.swift  now")
+        XCTAssertEqual(inputView.selectedRange, NSRange(location: 6 + 19, length: 0))
+
+        // Empty-backspace slash deletion removes intact leading `/`
+        inputView.applyProgrammaticText("/", cursorUTF16Location: 1)
+        let slashTrigger = AgentComposerTrigger.slashCommand(tokenRange: NSRange(location: 0, length: 1), query: "")
+        XCTAssertTrue(controller.deleteSlashTriggerIfIntact(slashTrigger))
+        XCTAssertEqual(syncedText, "")
+        XCTAssertEqual(inputView.selectedRange, NSRange(location: 0, length: 0))
+    }
 }

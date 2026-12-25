@@ -71,6 +71,7 @@ struct HostsAndSettingsView: View {
 
     private var settingsList: some View {
         @Bindable var terminalSettings = store.terminalSettings
+        @Bindable var composerSettings = store.composerSettings
 
         return List {
             Section("Paired Hosts") {
@@ -128,6 +129,24 @@ struct HostsAndSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Observe Mode by Default")
                         Text("Attach read-only without typing or resizing your desktop terminal until you switch to Interactive.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .listRowBackground(MobileSurfaceStyle.cardBackground)
+
+            Section("Composer") {
+                Picker("Open Palette", selection: $composerSettings.slashPaletteTrigger) {
+                    ForEach(ComposerSlashPaletteTrigger.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+
+                Toggle(isOn: $composerSettings.showsPaletteButton) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show Palette Button")
+                        Text("Keep a quick-access Command Palette button inside the Agent Composer.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
