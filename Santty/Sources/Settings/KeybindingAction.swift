@@ -31,7 +31,6 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
     case toggleFloatingPane
     case detachPane
     case attachDetachedPane
-    case openPromptEditor
     case enterScrollMode
     case autoResizePane
     case closePane
@@ -108,8 +107,6 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "pane.detach"
         case .attachDetachedPane:
             "pane.detached.attach"
-        case .openPromptEditor:
-            "pane.promptEditor"
         case .enterScrollMode:
             "pane.scrollMode.enter"
         case .autoResizePane:
@@ -191,8 +188,6 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Detach Pane"
         case .attachDetachedPane:
             "Attach Detached Pane"
-        case .openPromptEditor:
-            "Open Prompt Editor"
         case .enterScrollMode:
             "Enter Scroll Mode"
         case .autoResizePane:
@@ -224,7 +219,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .movePaneRight, .movePaneUp, .movePaneDown, .newAgentSessionPane,
             .openComposerPalette, .newBrowserPane, .focusBrowserLocation,
             .convertPaneToBrowser, .convertPaneToTerminal, .toggleFloatingPane, .detachPane,
-            .attachDetachedPane, .openPromptEditor, .enterScrollMode, .autoResizePane, .closePane:
+            .attachDetachedPane, .enterScrollMode, .autoResizePane, .closePane:
             "Panes"
         case .newTab, .renameTab, .closeTab, .focusPreviousTab, .focusNextTab:
             "Tabs"
@@ -282,8 +277,6 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
         case .toggleFloatingPane:
             .init(.f, modifiers: [.command, .shift])
         case .detachPane, .attachDetachedPane:
-            nil
-        case .openPromptEditor:
             nil
         case .enterScrollMode:
             .init(.s, modifiers: [.command, .shift])

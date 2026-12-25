@@ -56,9 +56,7 @@ final class NativeProductionIntegrationTests: XCTestCase {
             try await wait { f.owner.acceptsInput }
             f.pane.setTitleForTesting("metadata only")
             XCTAssertTrue(window.firstResponder === responder)
-            let lease = f.owner.output.userInputLease
             f.pane.isCurrent = { false }
-            XCTAssertFalse(f.pane.submitPrompt("must not run",expected:lease))
             XCTAssertThrowsError(try f.pane.sendForCLI(.init(command:"pane.send-text",text:"must not run")))
             XCTAssertTrue(window.firstResponder === responder)
             try await f.stop()

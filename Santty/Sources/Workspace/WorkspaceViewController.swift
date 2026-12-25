@@ -583,8 +583,6 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             } else {
                 false
             }
-        case #selector(openPromptEditor(_:)):
-            focusedTerminalPaneController?.isLive == true
         case #selector(enterScrollMode(_:)):
             focusedScrollModePane?.canEnterScrollMode == true
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)):
@@ -1045,19 +1043,6 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
 
         toggleDetachedPane(at: index, animated: true)
-    }
-
-    @objc func openPromptEditor(_: Any?) {
-        guard
-            let window = view.window,
-            let paneController = focusedTerminalPaneController,
-            paneController.isLive
-        else {
-            NSSound.beep()
-            return
-        }
-
-        paneController.showPromptEditor(relativeTo: window)
     }
 
     @objc func enterScrollMode(_: Any?) {
@@ -3786,13 +3771,6 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 shortcut: KeybindingSettings.displayShortcut(for: .attachDetachedPane),
                 isEnabled: canAttachFocusedDetachedPane(),
                 perform: { [weak self] in self?.attachDetachedPane(nil) }
-            ),
-            AppCommand(
-                id: "pane.promptEditor",
-                title: "Open Prompt Editor",
-                shortcut: KeybindingSettings.displayShortcut(for: .openPromptEditor),
-                isEnabled: focusedTerminalPaneController?.isLive == true,
-                perform: { [weak self] in self?.openPromptEditor(nil) }
             ),
             AppCommand(
                 id: "pane.scrollMode.enter",

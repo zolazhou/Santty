@@ -70,20 +70,6 @@ final class TerminalPaneInteractionTests: XCTestCase {
         XCTAssertTrue(text.contains("hidden-row-1\n")); XCTAssertTrue(text.contains("hidden-row-500"))
         XCTAssertFalse(view.canAutoscrollScrollMode)
     }
-    func testPromptSubmissionPastesTextThenSendsEnter() async throws {
-        let f = try PrivatePaneFixture()
-        do {
-            XCTAssertFalse(f.pane.submitPrompt("not running"))
-            f.pane.startIfNeeded(); f.pane.fitToSize()
-            try await wait { f.owner.acceptsInput }
-            let bytes = InteractionBytes()
-            f.owner.output.bindChecked { bytes.append($0); return true }
-            f.owner.output.receive(Data("\u{1b}[?2004h".utf8))
-            XCTAssertTrue(f.pane.submitPrompt("hello\nworld"))
-            XCTAssertEqual(bytes.data,Data("\u{1b}[200~hello\nworld\u{1b}[201~\r".utf8))
-            try await f.stop()
-        } catch { try? await f.stop(); throw error }
-    }
 
     func testScrollWordMotionsRespectPunctuationWhitespaceAndBufferBounds() {
         let lines = [Array("  foo_bar/path.txt  next"), [], Array(" final")]

@@ -370,29 +370,6 @@ final class TerminalPaneController: NSObject, ScrollModePane {
         }
         return nil
     }
-    @discardableResult func submitPrompt(_ prompt: String, expected: NativeUserInputLease? = nil) -> Bool {
-        guard isCurrent(), !closeHandle.hasBegun, !prompt.isEmpty, !isScrollModeActive, let session, session.acceptsInput,
-              terminalView?.renderer.hasMarkedText() == false,
-              expected == nil || session.output.userInputLease == expected else { return false }
-        terminalView?.window?.makeFirstResponder(terminalView?.renderer)
-        guard (try? session.output.paste(prompt)) == true else { return false }
-        return (try? session.output.sendKey(GHOSTTY_KEY_ENTER)) == true
-    }
-    func showPromptEditor(relativeTo window: NSWindow) {
-        guard let session, session.acceptsInput, let lease = session.output.userInputLease else { return }
-        let text = PromptEditorTextView(frame:.init(x:0,y:0,width:480,height:180))
-        text.font = .monospacedSystemFont(ofSize:13,weight:.regular); text.isRichText = false; text.allowsUndo = true
-        text.isAutomaticQuoteSubstitutionEnabled = false; text.isAutomaticDashSubstitutionEnabled = false
-        text.isAutomaticTextReplacementEnabled = false; text.isAutomaticSpellingCorrectionEnabled = false
-        let scroll = NSScrollView(frame:.init(x:0,y:0,width:500,height:200)); scroll.documentView = text; scroll.hasVerticalScroller = true
-        let alert = NSAlert(); alert.messageText = "Prompt Editor"; alert.accessoryView = scroll
-        alert.addButton(withTitle:"Send"); alert.addButton(withTitle:"Cancel"); alert.window.initialFirstResponder = text
-        text.onCancel = { [weak alert] in if let alert { alert.window.sheetParent?.endSheet(alert.window,returnCode:.alertSecondButtonReturn) } }
-        alert.beginSheetModal(for:window) { [weak self,text] result in
-            guard result == .alertFirstButtonReturn, !text.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-                  self?.submitPrompt(text.string,expected:lease) == true else { return }
-        }
-    }
     var debugBorderColor: NSColor { terminalHostView.debugBorderColor }
     var debugBorderWidth: CGFloat { terminalHostView.debugBorderWidth }
     var debugUsesHiddenWindowPresentation: Bool { terminalHostView.debugUsesHiddenWindowPresentation }
@@ -404,10 +381,4 @@ final class TerminalPaneController: NSObject, ScrollModePane {
     var debugNativeSettings: NativeTerminalSettings? { terminalView?.settings }
     var debugScrollModeIndicatorIsVisible: Bool { terminalHostView.debugScrollModeIndicatorIsVisible }
     var debugScrollModeIndicatorFrames: (background:NSRect,label:NSRect) { terminalHostView.debugScrollModeIndicatorFrames }
-}
-
-private final class PromptEditorTextView: NSTextView {
-    var onCancel: (() -> Void)?
-    override func cancelOperation(_ sender: Any?) { onCancel?() }
-    override func keyDown(with event: NSEvent) { if event.keyCode == 53 { onCancel?() } else { super.keyDown(with:event) } }
 }

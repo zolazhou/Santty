@@ -2365,7 +2365,6 @@ final class WorkspaceViewControllerTests: XCTestCase {
                         "pane.floating.toggle",
                         "pane.detach",
                         "pane.detached.attach",
-                        "pane.promptEditor",
                         "pane.scrollMode.enter",
                         "pane.close",
                         "tab.new",
@@ -2393,7 +2392,6 @@ final class WorkspaceViewControllerTests: XCTestCase {
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.floating.toggle" })?.title, "Toggle Floating Pane")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.detach" })?.title, "Detach Pane")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.detached.attach" })?.title, "Attach Detached Pane")
-                XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.promptEditor" })?.title, "Open Prompt Editor")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.scrollMode.enter" })?.title, "Enter Scroll Mode")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.scrollMode.enter" })?.shortcut, "⇧⌘S")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.close" })?.title, "Close Pane")
@@ -2415,7 +2413,6 @@ final class WorkspaceViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.floating.toggle" })?.isEnabled, true)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.detach" })?.isEnabled, true)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.detached.attach" })?.isEnabled, false)
-            XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.promptEditor" })?.isEnabled, true)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.scrollMode.enter" })?.isEnabled, true)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.new" })?.isEnabled, true)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.rename" })?.isEnabled, true)

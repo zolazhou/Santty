@@ -401,13 +401,6 @@ enum AppMenu {
 
         addKeybindingMenuItem(
             to: menu,
-            action: .openPromptEditor,
-            selector: #selector(WorkspaceViewController.openPromptEditor(_:)),
-            target: target
-        )
-
-        addKeybindingMenuItem(
-            to: menu,
             action: .enterScrollMode,
             selector: #selector(WorkspaceViewController.enterScrollMode(_:)),
             target: target
