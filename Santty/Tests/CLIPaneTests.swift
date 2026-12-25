@@ -398,11 +398,34 @@ final class CLIPaneTests: XCTestCase {
             let id = try XCTUnwrap(workspace.debugFocusedPaneID)
             workspace.debugToggleFloatingPane()
             let before = workspace.debugLayoutNode
-            var split = request("split", router: router, pane: id); split.direction = "right"
-            let denied = await router.handle(split, workspace: workspace)
+
+            // Non-split layout mutations still reject active floating overlays.
+            var move = request("move", router: router, pane: id); move.direction = "right"
+            let denied = await router.handle(move, workspace: workspace)
             XCTAssertEqual(denied.errorCode, "unsupported_layout")
             XCTAssertEqual(workspace.debugLayoutNode, before)
             XCTAssertNotNil(workspace.debugActiveFloatingPaneState)
+
+            // Splitting a floating pane splits at its docked slot while keeping the floating overlay intact.
+            var split = request("split", router: router, pane: id)
+            split.direction = "down"
+            let splitResult = await router.handle(split, workspace: workspace)
+            XCTAssertNil(splitResult.error)
+            XCTAssertEqual(splitResult.status, "created")
+            let createdID = try XCTUnwrap(splitResult.paneID)
+            XCTAssertEqual(workspace.debugActiveFloatingPaneState?.paneID, id)
+            XCTAssertEqual(workspace.debugFocusedPaneID, id)
+            XCTAssertEqual(workspace.debugLayoutNode?.paneIDsInTraversalOrder, [id, createdID])
+
+            // Explicit --focus dismisses the floating overlay and focuses the newly split pane.
+            var focusedSplit = request("split", router: router, pane: id)
+            focusedSplit.direction = "right"
+            focusedSplit.focus = true
+            let focusedResult = await router.handle(focusedSplit, workspace: workspace)
+            XCTAssertNil(focusedResult.error)
+            let focusedCreatedID = try XCTUnwrap(focusedResult.paneID)
+            XCTAssertNil(workspace.debugActiveFloatingPaneState)
+            XCTAssertEqual(workspace.debugFocusedPaneID, focusedCreatedID)
         }
     }
 

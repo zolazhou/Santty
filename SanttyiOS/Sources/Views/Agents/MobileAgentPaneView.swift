@@ -19,6 +19,11 @@ struct MobileAgentPaneView: View {
         let link: MarkdownFileLink
     }
 
+    struct MermaidPreviewRequest: Identifiable {
+        let id = UUID()
+        let source: String
+    }
+
     let hostController: HostConnectionController
     let initialThreadID: UUID
     let initialProviderID: NativeAgentProviderID
@@ -38,6 +43,7 @@ struct MobileAgentPaneView: View {
     @State private var showContextUsage = false
     @State private var activeDiffSheet: DiffSheetRequest?
     @State private var activeFilePreview: FilePreviewRequest?
+    @State private var activeMermaidPreview: MermaidPreviewRequest?
     @State private var lightboxImage: UIImage?
     @State private var autoScroll = TimelineAutoScrollController()
     @State private var jumpToBottomNonce = 0
@@ -277,6 +283,9 @@ struct MobileAgentPaneView: View {
                 link: req.link
             )
         }
+        .fullScreenCover(item: $activeMermaidPreview) { req in
+            MobileMermaidPreviewSheet(source: req.source)
+        }
         .fullScreenCover(isPresented: Binding(
             get: { lightboxImage != nil },
             set: { if !$0 { lightboxImage = nil } }
@@ -476,9 +485,21 @@ struct MobileAgentPaneView: View {
                 .padding(.leading, CGFloat(indentLevel) * 14)
             }
 
-        case let .codeBlock(_, language, code, _, indentLevel):
-            MobileMarkdownCodeBlockCardView(language: language, code: code)
+        case let .codeBlock(_, language, code, isFinal, indentLevel):
+            if MermaidBlockDetector.isMermaidLanguage(language) {
+                MobileMarkdownMermaidCardView(
+                    language: language,
+                    code: code,
+                    isFinal: isFinal,
+                    onExpand: { source in
+                        activeMermaidPreview = MermaidPreviewRequest(source: source)
+                    }
+                )
                 .padding(.leading, CGFloat(indentLevel) * 14)
+            } else {
+                MobileMarkdownCodeBlockCardView(language: language, code: code)
+                    .padding(.leading, CGFloat(indentLevel) * 14)
+            }
 
         case let .markdownTable(_, source, _, indentLevel):
             MobileMarkdownTableCardView(

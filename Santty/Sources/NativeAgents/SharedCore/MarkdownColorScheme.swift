@@ -84,6 +84,7 @@ struct MarkdownColorScheme: Sendable, Equatable {
             UserDefaults.standard.set(newValue.rawValue, forKey: schemeDefaultsKey)
             guard previous != newValue else { return }
             MarkdownAttributedRenderer.shared.invalidateCache()
+            MermaidDiagramRenderer.shared.invalidateCache()
             NotificationCenter.default.post(name: didChangeNotification, object: nil)
         }
     }

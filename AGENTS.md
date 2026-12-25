@@ -79,8 +79,10 @@ The project does not currently include a `.swift-format` configuration file, alt
   pending tasks and completed results; reject expired/conflicting IDs rather than
   replaying operations. Never evict a still-valid ID to make room in the journal.
 - Resolve panes across workspaces and the sidebar by UUID. Non-focus operations
-  must not select another workspace/tab or change first responder. Layout changes
-  reject unsupported overlays/folded states instead of silently resetting them.
+  must not select another workspace/tab or change first responder. `pane.split`
+  may split a floating pane at its docked layout slot while preserving the floating
+  overlay (unless `--focus` is requested); other layout changes reject unsupported
+  overlays/folded states instead of silently resetting them.
 - Herdr close must complete before removing bindings. External viewers only detach.
   Input is never replayed on reconnect; `accepted` is not proof of remote delivery
   or command execution. Reply before closing the final main window.

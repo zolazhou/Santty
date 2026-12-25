@@ -380,6 +380,504 @@ struct MobileMarkdownCodeBlockCardView: View {
     }
 }
 
+// MARK: - Native Mermaid Diagram Card (Powered by Shared MermaidDiagramRenderer)
+
+struct MobileMarkdownMermaidCardView: View {
+    let language: String?
+    let code: String
+    let isFinal: Bool
+    var onExpand: ((String) -> Void)?
+
+    @State private var outcome: MermaidRenderOutcome?
+    @State private var showCode = false
+    @State private var copied = false
+
+    private var renderScale: CGFloat {
+        max(2.0, UIScreen.main.scale)
+    }
+
+    private var effectiveOutcome: MermaidRenderOutcome? {
+        guard isFinal else { return nil }
+        if let outcome { return outcome }
+        return MermaidDiagramRenderer.shared.cachedOutcome(
+            for: code,
+            scheme: .current,
+            scale: renderScale,
+            transparentBackground: true
+        )
+    }
+
+    private var renderedDiagram: RenderedMermaidDiagram? {
+        effectiveOutcome?.renderedDiagram
+    }
+
+    private var fallbackReason: String? {
+        effectiveOutcome?.fallbackReason
+    }
+
+    private var renderTaskID: String {
+        "\(isFinal)|\(MarkdownColorScheme.currentID.rawValue)|\(code)"
+    }
+
+    var body: some View {
+        let scheme = MarkdownColorScheme.current
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text((language?.isEmpty == false ? language! : "mermaid").lowercased())
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    if !isFinal {
+                        Text("streaming…")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    } else if fallbackReason != nil {
+                        Text("source")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    } else if renderedDiagram == nil {
+                        Text("rendering…")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Spacer()
+
+                if renderedDiagram != nil {
+                    Button {
+                        showCode.toggle()
+                    } label: {
+                        Text(showCode ? "Diagram" : "Code")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    if let onExpand {
+                        Button {
+                            onExpand(code)
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand Mermaid diagram")
+                    }
+                }
+
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.2))
+                        copied = false
+                    }
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(copied ? .green : .secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(uiColor: scheme.codeCardHeaderBackground))
+
+            Divider()
+
+            if isFinal, !showCode, let diagram = renderedDiagram {
+                diagramBody(diagram)
+            } else {
+                sourceCodeBody(scheme: scheme)
+            }
+        }
+        .background(
+            Color(uiColor: scheme.codeCardBackground),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color(uiColor: scheme.codeCardBorder), lineWidth: 0.75)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .task(id: renderTaskID) {
+            guard isFinal else {
+                outcome = nil
+                return
+            }
+            if let cached = MermaidDiagramRenderer.shared.cachedOutcome(
+                for: code,
+                scheme: .current,
+                scale: renderScale,
+                transparentBackground: true
+            ) {
+                outcome = cached
+                return
+            }
+            outcome = await MermaidDiagramRenderer.shared.render(
+                source: code,
+                scheme: .current,
+                scale: renderScale,
+                transparentBackground: true
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func diagramBody(_ diagram: RenderedMermaidDiagram) -> some View {
+        let aspect = max(0.2, diagram.intrinsicSize.width / max(1, diagram.intrinsicSize.height))
+        Image(uiImage: diagram.image)
+            .resizable()
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: 420)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onExpand?(code)
+            }
+            .contextMenu {
+                if let onExpand {
+                    Button {
+                        onExpand(code)
+                    } label: {
+                        Label("Open Interactive Preview", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+                Button {
+                    showCode = true
+                } label: {
+                    Label("View Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                Button {
+                    copyRenderedPNG()
+                } label: {
+                    Label("Copy Image", systemImage: "photo")
+                }
+                Button {
+                    if let svg = MermaidDiagramRenderer.shared.renderSVG(
+                        source: code,
+                        scheme: .current,
+                        transparentBackground: false
+                    ) {
+                        UIPasteboard.general.string = svg
+                    }
+                } label: {
+                    Label("Copy SVG", systemImage: "doc.text")
+                }
+                Button {
+                    UIPasteboard.general.string = code
+                } label: {
+                    Label("Copy Mermaid Code", systemImage: "doc.on.doc")
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func sourceCodeBody(scheme: MarkdownColorScheme) -> some View {
+        let highlighted = LightweightCodeHighlighter.highlight(
+            code,
+            language: language,
+            fontSize: 13,
+            scheme: scheme
+        )
+        let swiftAttributed = (try? AttributedString(highlighted, including: \.uiKit)) ?? AttributedString(code)
+        ScrollView(.horizontal, showsIndicators: false) {
+            Text(swiftAttributed)
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func copyRenderedPNG() {
+        let rendered = MermaidDiagramRenderer.shared.renderSynchronously(
+            source: code,
+            scheme: .current,
+            scale: 3.0,
+            transparentBackground: false,
+            cacheable: false
+        )
+        if case let .rendered(diagram) = rendered {
+            UIPasteboard.general.image = diagram.image
+        }
+    }
+}
+
+// MARK: - Interactive Zoomable Mermaid Preview (Pinch/Scroll Zoom + Drag Pan)
+
+struct MobileMermaidPreviewSheet: View {
+    let source: String
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var renderedDiagram: RenderedMermaidDiagram?
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var resetNonce = 0
+    @State private var feedbackMessage: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let diagram = renderedDiagram {
+                ZoomableMermaidCanvasView(
+                    image: diagram.image,
+                    zoomScale: $zoomScale,
+                    resetNonce: resetNonce
+                )
+                .ignoresSafeArea()
+            } else {
+                ProgressView()
+                    .tint(.white)
+            }
+
+            VStack {
+                HStack(spacing: 8) {
+                    Button {
+                        resetNonce += 1
+                    } label: {
+                        Text("\(Int((zoomScale * 100).rounded()))%")
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Menu {
+                        Button {
+                            if let image = renderedDiagram?.image {
+                                UIPasteboard.general.image = image
+                                showFeedback("Image Copied")
+                            }
+                        } label: {
+                            Label("Copy Image", systemImage: "photo")
+                        }
+                        Button {
+                            if let svg = MermaidDiagramRenderer.shared.renderSVG(
+                                source: source,
+                                scheme: .current,
+                                transparentBackground: false
+                            ) {
+                                UIPasteboard.general.string = svg
+                                showFeedback("SVG Copied")
+                            }
+                        } label: {
+                            Label("Copy SVG", systemImage: "doc.text")
+                        }
+                        Button {
+                            UIPasteboard.general.string = source
+                            showFeedback("Code Copied")
+                        } label: {
+                            Label("Copy Mermaid Code", systemImage: "doc.on.doc")
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close diagram preview")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                if let feedbackMessage {
+                    Text(feedbackMessage)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 20)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .task(id: source) {
+            let outcome = await MermaidDiagramRenderer.shared.render(
+                source: source,
+                scheme: .current,
+                scale: max(3.0, UIScreen.main.scale),
+                transparentBackground: false
+            )
+            if case let .rendered(diagram) = outcome {
+                renderedDiagram = diagram
+            }
+        }
+    }
+
+    private func showFeedback(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            feedbackMessage = message
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            withAnimation(.easeInOut(duration: 0.2)) {
+                feedbackMessage = nil
+            }
+        }
+    }
+}
+
+private struct ZoomableMermaidCanvasView: UIViewRepresentable {
+    let image: UIImage
+    @Binding var zoomScale: CGFloat
+    let resetNonce: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(zoomScale: $zoomScale)
+    }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = UIScrollView()
+        scrollView.backgroundColor = .clear
+        scrollView.delegate = context.coordinator
+        scrollView.minimumZoomScale = 0.5
+        scrollView.maximumZoomScale = 6.0
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.bouncesZoom = true
+        scrollView.alwaysBounceVertical = true
+        scrollView.alwaysBounceHorizontal = true
+        scrollView.contentInsetAdjustmentBehavior = .never
+
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
+        scrollView.addSubview(imageView)
+
+        context.coordinator.scrollView = scrollView
+        context.coordinator.imageView = imageView
+        context.coordinator.lastResetNonce = resetNonce
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+
+        return scrollView
+    }
+
+    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        if context.coordinator.imageView?.image !== image {
+            context.coordinator.imageView?.image = image
+            context.coordinator.layoutImageToFit(in: scrollView, resetZoom: true)
+        } else if context.coordinator.lastBoundsSize != scrollView.bounds.size, scrollView.bounds.size != .zero {
+            context.coordinator.layoutImageToFit(in: scrollView, resetZoom: false)
+        }
+        if context.coordinator.lastResetNonce != resetNonce {
+            context.coordinator.lastResetNonce = resetNonce
+            scrollView.setZoomScale(1.0, animated: true)
+            context.coordinator.centerContent(in: scrollView)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        @Binding var zoomScale: CGFloat
+        weak var scrollView: UIScrollView?
+        weak var imageView: UIImageView?
+        var lastBoundsSize: CGSize = .zero
+        var lastResetNonce: Int = 0
+
+        init(zoomScale: Binding<CGFloat>) {
+            _zoomScale = zoomScale
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerContent(in: scrollView)
+            let nextScale = scrollView.zoomScale
+            DispatchQueue.main.async { [weak self] in
+                self?.zoomScale = nextScale
+            }
+        }
+
+        func layoutImageToFit(in scrollView: UIScrollView, resetZoom: Bool) {
+            guard let imageView, let image = imageView.image, scrollView.bounds.width > 1, scrollView.bounds.height > 1 else {
+                return
+            }
+            lastBoundsSize = scrollView.bounds.size
+            if resetZoom {
+                scrollView.zoomScale = 1.0
+            }
+            let insetW = max(40, scrollView.bounds.width - 32)
+            let insetH = max(40, scrollView.bounds.height - 120)
+            let imgSize = image.size
+            let fitScale = min(insetW / max(1, imgSize.width), insetH / max(1, imgSize.height))
+            let baseSize = CGSize(
+                width: max(40, floor(imgSize.width * fitScale)),
+                height: max(40, floor(imgSize.height * fitScale))
+            )
+            imageView.frame = CGRect(origin: .zero, size: baseSize)
+            scrollView.contentSize = baseSize
+            centerContent(in: scrollView)
+            if resetZoom {
+                DispatchQueue.main.async { [weak self] in
+                    self?.zoomScale = 1.0
+                }
+            }
+        }
+
+        func centerContent(in scrollView: UIScrollView) {
+            guard let imageView else { return }
+            let boundsSize = scrollView.bounds.size
+            let contentSize = imageView.frame.size
+            let horizontalInset = max(0, (boundsSize.width - contentSize.width) * 0.5)
+            let verticalInset = max(0, (boundsSize.height - contentSize.height) * 0.5)
+            scrollView.contentInset = UIEdgeInsets(
+                top: verticalInset,
+                left: horizontalInset,
+                bottom: verticalInset,
+                right: horizontalInset
+            )
+        }
+
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard let scrollView, let imageView else { return }
+            if abs(scrollView.zoomScale - 1.0) > 0.05 {
+                scrollView.setZoomScale(1.0, animated: true)
+            } else {
+                let point = recognizer.location(in: imageView)
+                let targetScale: CGFloat = 2.5
+                let width = scrollView.bounds.width / targetScale
+                let height = scrollView.bounds.height / targetScale
+                let zoomRect = CGRect(
+                    x: point.x - width * 0.5,
+                    y: point.y - height * 0.5,
+                    width: width,
+                    height: height
+                )
+                scrollView.zoom(to: zoomRect, animated: true)
+            }
+        }
+    }
+}
+
 // MARK: - GFM Table Card (Powered by Shared MarkdownAttributedRenderer.renderTableCells)
 
 struct MobileMarkdownTableCardView: View {

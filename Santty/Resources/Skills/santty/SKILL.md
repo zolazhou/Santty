@@ -116,8 +116,10 @@ santty pane send-key <pane-id> Enter --json
   does not mean the terminal is ready for input. Only `focus --activate` brings
   the app forward. Avoid focus changes unless requested or necessary for startup.
 - Resize expands toward the side, in AppKit points, clamped at minimum size.
-  Layout operations reject floating/detached overlays and folded layouts instead
-  of resetting them. Do not rearrange the user's layout just to bypass an error.
+  `pane split` can split a floating pane at its docked position (keeping the
+  floating overlay intact unless `--focus` is passed). Other layout operations
+  reject floating/detached overlays and folded layouts instead of resetting them.
+  Do not rearrange the user's layout just to bypass an error.
 - Close is destructive for local and ordinary Herdr terminals; `--force` is
   required for live sessions. Verify the exact target and user intent. External
   viewer-only panes only detach. Closing the final main pane closes the window.

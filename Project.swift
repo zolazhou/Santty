@@ -95,6 +95,10 @@ let project = Project(
             url: "https://github.com/swiftlang/swift-markdown",
             requirement: .upToNextMajor(from: "0.5.0")
         ),
+        .remote(
+            url: "https://github.com/lukilabs/beautiful-mermaid-swift",
+            requirement: .upToNextMajor(from: "1.0.4")
+        ),
     ],
     settings: .settings(
         base: [
@@ -146,6 +150,7 @@ let project = Project(
                 .package(product: "KeyboardShortcuts"),
                 .package(product: "Sparkle"),
                 .package(product: "Markdown"),
+                .package(product: "BeautifulMermaid"),
                 .sdk(name: "AppKit", type: .framework),
                 .sdk(name: "CoreGraphics", type: .framework),
                 .sdk(name: "CoreText", type: .framework),
@@ -274,6 +279,7 @@ let project = Project(
                 .package(product: "SwiftTerm"),
                 .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
                 .package(product: "Markdown"),
+                .package(product: "BeautifulMermaid"),
                 .sdk(name: "UIKit", type: .framework),
                 .sdk(name: "CoreGraphics", type: .framework),
                 .sdk(name: "CoreText", type: .framework),

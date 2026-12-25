@@ -1180,10 +1180,43 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
         if let idx = rows.firstIndex(where: { $0.id == rowID }),
            tableView.numberOfRows == rows.count {
             performWithoutAnimation {
+                tableView.reloadData(forRowIndexes: IndexSet(integer: idx), columnIndexes: IndexSet(integer: 0))
                 tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: idx))
             }
             relayoutVisibleRowViews()
         }
+    }
+
+    private func handleMermaidRenderCompleted(rowID: String) {
+        removeCachedHeights(forRowID: rowID)
+        guard let idx = rows.firstIndex(where: { $0.id == rowID }),
+              tableView.numberOfRows == rows.count else {
+            return
+        }
+
+        let wasPinned = followsOutput
+        let clipView = scrollView.contentView
+        let oldOriginY = clipView.bounds.origin.y
+        let oldRowRect = tableView.rect(ofRow: idx)
+        let isAboveViewport = !wasPinned && oldRowRect.maxY <= oldOriginY + topDockInset + 1
+
+        performWithoutAnimation {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: idx))
+        }
+        relayoutVisibleRowViews()
+
+        if wasPinned {
+            scrollToBottom(animated: false)
+        } else if isAboveViewport {
+            let newRowRect = tableView.rect(ofRow: idx)
+            let deltaH = newRowRect.height - oldRowRect.height
+            if abs(deltaH) > 0.5 {
+                let adjustedY = min(maxScrollY, max(minScrollY, oldOriginY + deltaH))
+                clipView.scroll(to: NSPoint(x: 0, y: adjustedY))
+                scrollView.reflectScrolledClipView(clipView)
+            }
+        }
+        updateBottomBlurOverlay()
     }
 
     private func collapseStickyActivityGroup(groupID: String) {
@@ -1623,8 +1656,20 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
                 typography: typography,
                 indentLevel: indentLevel
             )
-        case let .codeBlock(_, _, code, _, _):
-            height = AgentCodeBlockCellView.requiredHeight(code: code, typography: typography)
+        case let .codeBlock(_, language, code, isFinal, indentLevel):
+            if MermaidBlockDetector.isMermaidLanguage(language) {
+                height = AgentMermaidCellView.requiredHeight(
+                    code: code,
+                    isFinal: isFinal,
+                    isShowingRaw: isShowingRaw,
+                    width: width,
+                    typography: typography,
+                    indentLevel: indentLevel,
+                    renderScale: AgentMermaidCellView.renderScale(for: window)
+                )
+            } else {
+                height = AgentCodeBlockCellView.requiredHeight(code: code, typography: typography)
+            }
         case let .thinking(_, text, _, _, isExpanded, indentLevel):
             height = AgentThinkingCellView.requiredHeight(
                 text: text,
@@ -1805,7 +1850,41 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             )
             return cell
 
-        case let .codeBlock(_, language, code, _, indentLevel):
+        case let .codeBlock(id, language, code, isFinal, indentLevel):
+            if MermaidBlockDetector.isMermaidLanguage(language) {
+                let cell = (tableView.makeView(withIdentifier: AgentMermaidCellView.reuseID, owner: self) as? AgentMermaidCellView)
+                    ?? AgentMermaidCellView()
+                cell.identifier = AgentMermaidCellView.reuseID
+                cell.onFocusClick = onFocusRequest
+                cell.onReturnFocusToComposer = onReturnFocusToComposer
+                cell.onToggleRawMode = { [weak self] showingRaw in
+                    self?.setRawMode(rowID: id, isShowingRaw: showingRaw)
+                }
+                cell.onExpandDiagram = { [weak self] source, scheme, bodyFontFamily in
+                    guard let self else { return }
+                    AgentImagePreviewController.shared.presentMermaid(
+                        source: source,
+                        scheme: scheme,
+                        bodyFontFamily: bodyFontFamily,
+                        in: self.window,
+                        onDismiss: { [weak self] in self?.onReturnFocusToComposer?() }
+                    )
+                }
+                cell.onRenderCompleted = { [weak self] completedRowID in
+                    self?.handleMermaidRenderCompleted(rowID: completedRowID)
+                }
+                cell.configure(
+                    rowID: id,
+                    language: language,
+                    code: code,
+                    isFinal: isFinal,
+                    isShowingRaw: rawModeRowIDs.contains(id),
+                    typography: typography,
+                    indentLevel: indentLevel
+                )
+                return cell
+            }
+
             let cell = (tableView.makeView(withIdentifier: AgentCodeBlockCellView.reuseID, owner: self) as? AgentCodeBlockCellView)
                 ?? AgentCodeBlockCellView()
             cell.identifier = AgentCodeBlockCellView.reuseID

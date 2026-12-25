@@ -5913,9 +5913,15 @@ extension WorkspaceViewController {
         scheduleWorkspaceSave()
     }
 
-    private func cliLayout(in tab: WorkspaceTabState, paneID: PaneID) throws -> LayoutNode {
+    private func cliLayout(
+        in tab: WorkspaceTabState,
+        paneID: PaneID,
+        allowFloating: Bool = false
+    ) throws -> LayoutNode {
         let rendered = tab === sidebar.tab ? windowContentView.sidebarView : tab.id == selectedTabID ? tilingView : nil
-        guard tab.isPaneTiled(paneID), tab.activeFloatingPaneState == nil, tab.activeDetachedPaneID == nil,
+        guard tab.isPaneTiled(paneID),
+              (allowFloating || tab.activeFloatingPaneState == nil),
+              tab.activeDetachedPaneID == nil,
               tab.manualResizeLayout == nil, rendered?.collapsedPaneIDs.isEmpty != false,
               let layout = tab.layoutNode else {
             throw CLIError("Layout operations require tiled panes without floating, detached overlays or folded layouts. Restore the layout first.", code: "unsupported_layout")
@@ -5998,7 +6004,7 @@ extension WorkspaceViewController {
             }
             response.status = "closed"
         case "pane.split":
-            let layout = try cliLayout(in: tab, paneID: id)
+            let layout = try cliLayout(in: tab, paneID: id, allowFloating: true)
             guard (layout.path(to: id)?.count ?? 64) < 62 else { throw CLIError("Layout depth limit reached.", code: "limit_reached") }
             let inheritedCWD: String? = if request.paneType == "agent" {
                 workingDirectoryForNewAgentPane(from: pane, targetRemote: owner?.remote)
