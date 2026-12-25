@@ -15,8 +15,8 @@ extension CLIRequest {
         }
         let creates = command == "pane.new" || command == "pane.split"
         guard creates || (paneType == nil && focus == nil) else { throw CLIError("--type and --focus require new or split.") }
-        if let paneType, !["terminal", "browser", "agents", "workspaces"].contains(paneType) {
-            throw CLIError("--type must be terminal, browser, agents or workspaces.")
+        if let paneType, !["terminal", "agent", "browser", "agents", "workspaces"].contains(paneType) {
+            throw CLIError("--type must be terminal, agent, browser, agents or workspaces.")
         }
         _ = try initialBrowserURL()
         let directional = ["pane.split", "pane.move", "pane.resize"].contains(command)

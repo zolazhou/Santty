@@ -719,4 +719,59 @@ final class CLIPaneTests: XCTestCase {
 
         try await agentPane.closeHandle.finish(.terminate)
     }
+
+    func testCLISplitAndNewSupportNativeAgentPaneType() async throws {
+        let parsedSplit = try CLIInvocation.parse([
+            "pane", "split", UUID().uuidString, "--direction", "down", "--type", "agent", "--json",
+        ])
+        XCTAssertEqual(parsedSplit.request.command, "pane.split")
+        XCTAssertEqual(parsedSplit.request.paneType, "agent")
+        XCTAssertEqual(parsedSplit.request.direction, "down")
+
+        let parsedNew = try CLIInvocation.parse([
+            "pane", "new", "--workspace", UUID().uuidString, "--type", "agent", "--json",
+        ])
+        XCTAssertEqual(parsedNew.request.command, "pane.new")
+        XCTAssertEqual(parsedNew.request.paneType, "agent")
+
+        let workspace = WorkspaceViewController()
+        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.debugLoadForTesting()
+
+        let anchorID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        workspace.debugSetPaneWorkingDirectory("/tmp/cli-split-agent-cwd", for: anchorID)
+
+        try await withPermissions(control: true, input: false) { router in
+            var split = request("split", router: router, pane: anchorID)
+            split.direction = "down"
+            split.paneType = "agent"
+            let splitResponse = await router.handle(split, workspace: workspace)
+            XCTAssertNil(splitResponse.error)
+            XCTAssertEqual(splitResponse.status, "created")
+            let splitPaneID = try XCTUnwrap(splitResponse.paneID)
+            let splitThreadID = try XCTUnwrap(splitResponse.threadID)
+            XCTAssertEqual(workspace.debugFocusedPaneID, anchorID)
+
+            let list = await router.handle(CLIRequest(command: "list"), workspace: workspace)
+            let panes = list.tabs?.first?.panes ?? []
+            let created = try XCTUnwrap(panes.first(where: { $0.id == splitPaneID }))
+            XCTAssertEqual(created.kind, "agentSession")
+            XCTAssertEqual(created.threadID, splitThreadID)
+            XCTAssertEqual(created.cwd, "/tmp/cli-split-agent-cwd")
+
+            let workspaceID = try XCTUnwrap(list.tabs?.first?.workspaceID)
+            var newReq = CLIRequest(
+                command: "pane.new",
+                workspaceID: workspaceID,
+                paneType: "agent",
+                requestID: CLIRequestToken(instance: router.instanceID).rawValue
+            )
+            newReq.focus = false
+            let newResponse = await router.handle(newReq, workspace: workspace)
+            XCTAssertNil(newResponse.error)
+            XCTAssertEqual(newResponse.status, "created")
+            XCTAssertNotNil(newResponse.paneID)
+            XCTAssertNotNil(newResponse.threadID)
+        }
+    }
 }

@@ -5853,6 +5853,22 @@ extension WorkspaceViewController {
 
     private func cliMakePane(type: String?, owner: LocalWorkspaceState?, cwd: String? = nil) -> any PaneControlling {
         switch type ?? "terminal" {
+        case "agent":
+            let targetRemote = owner?.remote
+            let providerID = SanttyAgentServiceRegistry.shared.preferredProviderID(
+                for: targetRemote,
+                fallback: nativeAgentSettingsStore.resolvedDefaultProviderID()
+            )
+            let rememberedModel = targetRemote == nil
+                ? nativeAgentSettingsStore.lastUsedModelSelection(for: providerID)
+                : nil
+            return makeAgentSessionPaneController(
+                providerID: providerID,
+                workingDirectory: cwd,
+                remote: targetRemote,
+                modelID: rememberedModel?.modelID,
+                reasoningEffort: rememberedModel?.reasoningEffort
+            )
         case "browser": return makeBrowserPaneController()
         case "agents": return makeAgentsPaneController()
         case "workspaces": return makeWorkspacesPaneController()
@@ -5935,7 +5951,13 @@ extension WorkspaceViewController {
             }
             if request.focus == true { cliFocus(pane.id, tab: tab, owner: owner, activate: false) }
             else { cliRefresh(tab) }
-            return CLIResponse(paneID: pane.id, tabID: tab.id, workspaceID: owner.id, status: "created")
+            return CLIResponse(
+                paneID: pane.id,
+                tabID: tab.id,
+                workspaceID: owner.id,
+                status: "created",
+                threadID: (pane as? AgentSessionPaneController)?.state.threadID
+            )
         }
         guard let id = request.paneID, let tab = paneOwnerTabs.first(where: { $0.containsPane(withID: id) }),
               let pane = tab.paneControllers[id] else {
@@ -5978,10 +6000,15 @@ extension WorkspaceViewController {
         case "pane.split":
             let layout = try cliLayout(in: tab, paneID: id)
             guard (layout.path(to: id)?.count ?? 64) < 62 else { throw CLIError("Layout depth limit reached.", code: "limit_reached") }
+            let inheritedCWD: String? = if request.paneType == "agent" {
+                workingDirectoryForNewAgentPane(from: pane, targetRemote: owner?.remote)
+            } else {
+                inheritedWorkingDirectoryForNewTerminalPane(from: pane, targetRemote: owner?.remote)
+            }
             let newPane = cliMakePane(
                 type: request.paneType,
                 owner: owner,
-                cwd: inheritedWorkingDirectoryForNewTerminalPane(from: pane, targetRemote: owner?.remote)
+                cwd: inheritedCWD
             )
             let horizontal = request.direction == "left" || request.direction == "right"
             tab.activeAutoZoomState = nil
@@ -5994,7 +6021,9 @@ extension WorkspaceViewController {
                 browser.loadURL(browserURL, focus: false)
             }
             if request.focus == true { cliFocus(newPane.id, tab: tab, owner: owner, activate: false) }
-            response.paneID = newPane.id; response.status = "created"
+            response.paneID = newPane.id
+            response.threadID = (newPane as? AgentSessionPaneController)?.state.threadID
+            response.status = "created"
         case "pane.move", "pane.resize", "pane.equalize":
             let layout = try cliLayout(in: tab, paneID: id)
             view.layoutSubtreeIfNeeded()

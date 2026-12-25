@@ -7,7 +7,7 @@ struct CLIInvocation {
       santty read <pane-id> [--tail N | --start-line N --end-line M] [--json]
       santty search <pane-id> <text> [--ignore-case] [--limit N] [--json]
       santty capabilities [--json]
-      santty pane new --workspace <workspace-id> [--type terminal|browser|agents|workspaces] [--url URL] [--focus]
+      santty pane new --workspace <workspace-id> [--type terminal|agent|browser|agents|workspaces] [--url URL] [--focus]
       santty pane split <pane-id> --direction left|right|up|down [--type TYPE] [--url URL] [--focus]
       santty pane close <pane-id> [--force]
       santty pane focus <pane-id> [--activate]

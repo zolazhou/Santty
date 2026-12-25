@@ -109,8 +109,9 @@ santty pane send-text <pane-id> --text "text" --json
 santty pane send-key <pane-id> Enter --json
 ```
 
-- Creation returns new pane/tab/workspace UUIDs. Types: terminal, browser, agents,
-  workspaces. `new` creates a new tab; `split` uses a target pane. Neither focuses
+- Creation returns new pane/tab/workspace UUIDs (plus `threadID` for `agent`).
+  Types: terminal, agent, browser, agents, workspaces. `new` creates a new tab;
+  `split` uses a target pane. Neither focuses
   by default; `--focus` opts in. Inactive panes start when presented, so `created`
   does not mean the terminal is ready for input. Only `focus --activate` brings
   the app forward. Avoid focus changes unless requested or necessary for startup.
