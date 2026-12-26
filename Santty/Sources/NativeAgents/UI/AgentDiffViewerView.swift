@@ -893,6 +893,35 @@ final class AgentDiffViewerView: NSView {
 
     var reviewButtons: [NSButton] { [rawToggleButton, copyButton] }
 
+    var verticalScrollOffset: CGFloat {
+        let scrollView = isShowingRaw ? rawScrollView : codeScrollView
+        return scrollView.contentView.bounds.origin.y
+    }
+
+    func scrollToTop() {
+        let scrollView = isShowingRaw ? rawScrollView : codeScrollView
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        if !isShowingRaw {
+            gutterView.updateScrollOffsetY(0)
+        }
+    }
+
+    func scrollVertically(byLines lineDelta: CGFloat) {
+        let scrollView = isShowingRaw ? rawScrollView : codeScrollView
+        guard let docView = scrollView.documentView else { return }
+        let lineH = Self.lineHeight(for: typography, style: presentationStyle)
+        let currentOrigin = scrollView.contentView.bounds.origin
+        let visibleH = scrollView.contentView.bounds.height
+        let maxY = max(0, docView.bounds.height - visibleH)
+        let targetY = min(maxY, max(0, currentOrigin.y + lineDelta * lineH))
+        scrollView.contentView.scroll(to: NSPoint(x: currentOrigin.x, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        if !isShowingRaw {
+            gutterView.updateScrollOffsetY(targetY)
+        }
+    }
+
     private func updateRawButtonAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if isShowingRaw {

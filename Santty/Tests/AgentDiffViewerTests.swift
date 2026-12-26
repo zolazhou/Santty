@@ -424,4 +424,191 @@ final class AgentDiffViewerTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(headerLeftEdge.1 - headerMiddle.1), 4, "Header left edge \(headerLeftEdge) should match header \(headerMiddle)")
         XCTAssertLessThanOrEqual(abs(headerLeftEdge.2 - headerMiddle.2), 4, "Header left edge \(headerLeftEdge) should match header \(headerMiddle)")
     }
+
+    // MARK: - Review Panel Folder Tree, Filter, Resizable Sidebar, Fullscreen & Lazygit Keys
+
+    func testReviewFileTreeBuildsLazygitHierarchyWithPathCompressionAndCollapse() {
+        let files: [AgentTurnFileChange] = [
+            .init(path: "pixcall_server/src/remote_auth/store.rs", kind: .modified, addedLines: 2, removedLines: 1),
+            .init(path: "pixcall_server/src/remote_auth/migrations.rs", kind: .modified, addedLines: 10, removedLines: 4),
+            .init(path: "pixcall_server/Cargo.toml", kind: .modified, addedLines: 1, removedLines: 0),
+            .init(path: "docs/plans/remote-network-access.md", kind: .added, addedLines: 20, removedLines: 0),
+            .init(path: "docs/plans/remote-browser-and-acl.md", kind: .modified, addedLines: 5, removedLines: 2),
+            .init(path: "pixcall_server/src/routes/mod.rs", kind: .modified, addedLines: 3, removedLines: 1),
+        ]
+
+        let rows = AgentReviewFileTree.buildRows(files: files)
+        let summaryLines = rows.map { row -> String in
+            switch row {
+            case let .folder(_, name, depth, collapsed, count):
+                return "\(String(repeating: "  ", count: depth))\(collapsed ? ">" : "v") \(name) (\(count))"
+            case let .file(_, _, name, depth):
+                return "\(String(repeating: "  ", count: depth))\(name)"
+            }
+        }
+
+        XCTAssertEqual(summaryLines, [
+            "v docs/plans (2)",
+            "  remote-browser-and-acl.md",
+            "  remote-network-access.md",
+            "v pixcall_server (4)",
+            "  Cargo.toml",
+            "  v src (3)",
+            "    v remote_auth (2)",
+            "      migrations.rs",
+            "      store.rs",
+            "    v routes (1)",
+            "      mod.rs",
+        ])
+
+        // Collapsing pixcall_server hides all nested descendants while keeping its file count.
+        let collapsedRows = AgentReviewFileTree.buildRows(files: files, collapsedFolderPaths: ["pixcall_server"])
+        XCTAssertEqual(collapsedRows.count, 4) // docs/plans + 2 files + collapsed pixcall_server
+        if case let .folder(path, name, depth, isCollapsed, fileCount) = collapsedRows.last {
+            XCTAssertEqual(path, "pixcall_server")
+            XCTAssertEqual(name, "pixcall_server")
+            XCTAssertEqual(depth, 0)
+            XCTAssertTrue(isCollapsed)
+            XCTAssertEqual(fileCount, 4)
+        } else {
+            XCTFail("Expected collapsed pixcall_server folder row")
+        }
+
+        // Active filter auto-expands collapsed folders and compresses single-child folders.
+        let filteredRows = AgentReviewFileTree.buildRows(
+            files: files,
+            filterQuery: "remote_auth store",
+            collapsedFolderPaths: ["pixcall_server"]
+        )
+        XCTAssertEqual(filteredRows.count, 2)
+        if case let .folder(_, name, depth, isCollapsed, fileCount) = filteredRows[0] {
+            XCTAssertEqual(name, "pixcall_server/src/remote_auth")
+            XCTAssertEqual(depth, 0)
+            XCTAssertFalse(isCollapsed)
+            XCTAssertEqual(fileCount, 1)
+        } else {
+            XCTFail("Expected compressed folder row for filtered result")
+        }
+        if case let .file(fileIndex, _, name, depth) = filteredRows[1] {
+            XCTAssertEqual(fileIndex, 0)
+            XCTAssertEqual(name, "store.rs")
+            XCTAssertEqual(depth, 1)
+        } else {
+            XCTFail("Expected store.rs file row")
+        }
+    }
+
+    @MainActor
+    func testReviewControllerFullscreenResizeFilterAndLazygitKeyboardNavigation() throws {
+        let longPatch = ([
+            "--- a/src/long.swift",
+            "+++ b/src/long.swift",
+            "@@ -1,45 +1,45 @@",
+        ] + (1...45).map { idx in
+            idx % 2 == 0 ? "+let line\(idx) = \(idx * 2)" : " let line\(idx) = \(idx)"
+        }).joined(separator: "\n")
+
+        let summary = AgentTurnChangesSummary(files: [
+            AgentTurnFileChange(path: "src/long.swift", kind: .modified, addedLines: 22, removedLines: 0, unifiedPatch: longPatch),
+            AgentTurnFileChange(path: "src/other.swift", kind: .modified, addedLines: 1, removedLines: 1, unifiedPatch: "@@ -1 +1 @@\n-old\n+new"),
+            AgentTurnFileChange(path: "docs/readme.md", kind: .added, addedLines: 1, removedLines: 0, unifiedPatch: "@@ -0,0 +1 @@\n+# Hello"),
+        ])
+
+        let parentWindow = NSWindow(
+            contentRect: NSRect(x: 120, y: 140, width: 1200, height: 760),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+
+        var openedFile: AgentTurnFileChange?
+        let controller = AgentTurnDiffReviewController(
+            summary: summary,
+            initialFileIndex: 0,
+            typography: .default,
+            previousFirstResponder: nil,
+            onOpenFile: { openedFile = $0 }
+        )
+        defer { controller.close(restoreFocus: false) }
+
+        controller.show(in: parentWindow)
+        controller.contentView.layoutSubtreeIfNeeded()
+
+        // 1. Fullscreen over parent window frame (like image viewer)
+        XCTAssertEqual(controller.panelFrameForTesting, parentWindow.frame)
+
+        // 2. Resizable sidebar clamps cleanly within bounds
+        controller.contentView.setSidebarWidth(420)
+        XCTAssertEqual(controller.contentView.currentSidebarWidth, 420)
+        controller.contentView.setSidebarWidth(40)
+        XCTAssertEqual(controller.contentView.currentSidebarWidth, 180)
+        controller.contentView.setSidebarWidth(2000)
+        XCTAssertLessThanOrEqual(controller.contentView.currentSidebarWidth, floor(parentWindow.frame.width * 0.55))
+
+        // 3. Lazygit keyboard navigation: j/k switch files in tree order
+        // Tree order: docs/readme.md (2), src/long.swift (0), src/other.swift (1)
+        func makeKeyEvent(_ chars: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        // Shift+J scrolls down, Shift+K scrolls back up on src/long.swift
+        XCTAssertEqual(controller.selectedFileIndex, 0)
+        XCTAssertEqual(controller.contentView.diffVerticalScrollOffset, 0)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("J", keyCode: 38, modifiers: [.shift])))
+        let afterScrollDown = controller.contentView.diffVerticalScrollOffset
+        XCTAssertGreaterThan(afterScrollDown, 0)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("K", keyCode: 40, modifiers: [.shift])))
+        XCTAssertLessThan(controller.contentView.diffVerticalScrollOffset, afterScrollDown)
+
+        // j moves down from src/long.swift (0) -> src/other.swift (1), k moves back to 0, k again -> docs/readme.md (2)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("j", keyCode: 38)))
+        XCTAssertEqual(controller.selectedFileIndex, 1)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("k", keyCode: 40)))
+        XCTAssertEqual(controller.selectedFileIndex, 0)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("k", keyCode: 40)))
+        XCTAssertEqual(controller.selectedFileIndex, 2)
+
+        // 4. Filter narrows list and auto-selects matching file
+        controller.setFilterQuery("other")
+        XCTAssertEqual(controller.selectedFileIndex, 1)
+        XCTAssertEqual(controller.contentView.sidebarRows.count, 2) // src folder + other.swift
+
+        // Empty filter result hides diff viewer cleanly
+        controller.setFilterQuery("does-not-exist")
+        XCTAssertTrue(controller.contentView.sidebarRows.isEmpty)
+        XCTAssertTrue(controller.contentView.isEmptyPlaceholderVisible)
+        XCTAssertFalse(controller.openSelectedFile())
+
+        // Clearing filter via Esc in navigation mode restores files without closing
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("\u{1b}", keyCode: 53)))
+        XCTAssertTrue(controller.isShown)
+        XCTAssertEqual(controller.contentView.filterQuery, "")
+        XCTAssertEqual(controller.contentView.sidebarRows.count, 5) // docs + readme.md + src + long.swift + other.swift
+
+        // Focusing filter with '/' lets 'j'/'k' pass through to text input, Enter exits filter focus
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("/", keyCode: 44)))
+        if controller.contentView.isFilterFocused {
+            XCTAssertFalse(controller.handleKeyDown(try makeKeyEvent("j", keyCode: 38)))
+            XCTAssertFalse(controller.handleKeyDown(try makeKeyEvent("J", keyCode: 38, modifiers: [.shift])))
+            XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("\r", keyCode: 36)))
+            XCTAssertFalse(controller.contentView.isFilterFocused)
+        }
+
+        // 5. Enter opens the currently selected file
+        controller.selectFile(at: 1)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("\r", keyCode: 36)))
+        XCTAssertEqual(openedFile?.path, "src/other.swift")
+        XCTAssertFalse(controller.isShown)
+    }
 }

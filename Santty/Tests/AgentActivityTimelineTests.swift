@@ -1688,18 +1688,23 @@ final class AgentActivityTimelineTests: XCTestCase {
         summaryCell.triggerReview(fileIndex: 1)
         let review = try XCTUnwrap(controller.activeDiffReviewController)
         XCTAssertTrue(review.isShown)
+        XCTAssertEqual(review.panelFrameForTesting, hostWindow.frame)
         XCTAssertEqual(review.selectedFileIndex, 1)
         XCTAssertTrue(review.contentView.isDiffViewerVisible)
         XCTAssertFalse(review.contentView.isEmptyPlaceholderVisible)
 
-        // Step to binary file (index 2) -> shows placeholder cleanly
+        // Step down in folder-tree order: Beta.swift (1) -> C.swift (3) inside Santty/Sources
         review.stepSelection(by: 1)
+        XCTAssertEqual(review.selectedFileIndex, 3)
+
+        // Select binary file (index 2, Santty/Resources/logo.png) -> shows placeholder cleanly
+        review.selectFile(at: 2)
         XCTAssertEqual(review.selectedFileIndex, 2)
         XCTAssertFalse(review.contentView.isDiffViewerVisible)
         XCTAssertTrue(review.contentView.isEmptyPlaceholderVisible)
 
-        // Step back to modified file (index 0) -> shows diff viewer
-        review.selectFile(at: 0)
+        // Step down from Santty/Resources/logo.png (2) -> Santty/Sources/Alpha.swift (0)
+        review.stepSelection(by: 1)
         XCTAssertEqual(review.selectedFileIndex, 0)
         XCTAssertTrue(review.contentView.isDiffViewerVisible)
 
