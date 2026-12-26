@@ -608,7 +608,99 @@ struct MobileMarkdownMermaidCardView: View {
     }
 }
 
-// MARK: - Interactive Zoomable Mermaid Preview (Pinch/Scroll Zoom + Drag Pan)
+// MARK: - Interactive Zoomable Media Previews (Pinch Zoom + Pan + Centered Fit)
+
+struct MobileImagePreviewSheet: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var resetNonce = 0
+    @State private var feedbackMessage: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            ZoomableImageCanvasView(
+                image: image,
+                zoomScale: $zoomScale,
+                resetNonce: resetNonce
+            )
+            .ignoresSafeArea()
+
+            VStack {
+                HStack(spacing: 8) {
+                    Button {
+                        resetNonce += 1
+                    } label: {
+                        Text("\(Int((zoomScale * 100).rounded()))%")
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        UIPasteboard.general.image = image
+                        showFeedback("Image Copied")
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy image")
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close image preview")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                if let feedbackMessage {
+                    Text(feedbackMessage)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 20)
+                        .transition(.opacity)
+                }
+            }
+        }
+    }
+
+    private func showFeedback(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            feedbackMessage = message
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            withAnimation(.easeInOut(duration: 0.2)) {
+                feedbackMessage = nil
+            }
+        }
+    }
+}
 
 struct MobileMermaidPreviewSheet: View {
     let source: String
@@ -624,7 +716,7 @@ struct MobileMermaidPreviewSheet: View {
             Color.black.ignoresSafeArea()
 
             if let diagram = renderedDiagram {
-                ZoomableMermaidCanvasView(
+                ZoomableImageCanvasView(
                     image: diagram.image,
                     zoomScale: $zoomScale,
                     resetNonce: resetNonce
@@ -741,138 +833,261 @@ struct MobileMermaidPreviewSheet: View {
     }
 }
 
-private struct ZoomableMermaidCanvasView: UIViewRepresentable {
+/// Layout-aware `UIScrollView` that fits and centers its image whenever bounds or safe area change,
+/// keeping the image centered on initial presentation (before any SwiftUI `updateUIView` retry),
+/// across orientation changes, and during pinch/double-tap zoom.
+@MainActor
+final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
+    let imageView: UIImageView
+    var onZoomScaleChange: ((CGFloat) -> Void)?
+
+    private var lastLaidOutBoundsSize: CGSize = .zero
+    private var lastLaidOutSafeAreaInsets: UIEdgeInsets = .zero
+    private var hasCompletedInitialLayout = false
+
+    init(image: UIImage) {
+        self.imageView = UIImageView(image: image)
+        super.init(frame: .zero)
+
+        backgroundColor = .clear
+        delegate = self
+        minimumZoomScale = 0.5
+        maximumZoomScale = 6.0
+        showsVerticalScrollIndicator = false
+        showsHorizontalScrollIndicator = false
+        bouncesZoom = true
+        alwaysBounceVertical = true
+        alwaysBounceHorizontal = true
+        contentInsetAdjustmentBehavior = .never
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
+        addSubview(imageView)
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        addGestureRecognizer(doubleTap)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private var effectiveSafeAreaInsets: UIEdgeInsets {
+        let local = safeAreaInsets
+        if local != .zero {
+            return local
+        }
+        return window?.safeAreaInsets ?? .zero
+    }
+
+    func setImage(_ newImage: UIImage) {
+        guard imageView.image !== newImage else { return }
+        imageView.image = newImage
+        hasCompletedInitialLayout = false
+        if bounds.width > 1, bounds.height > 1 {
+            layoutImageToFit(resetZoom: true)
+        } else {
+            setNeedsLayout()
+        }
+    }
+
+    func resetZoom(animated: Bool) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        if !hasCompletedInitialLayout {
+            layoutImageToFit(resetZoom: true)
+            return
+        }
+        if abs(zoomScale - 1.0) > 0.001 {
+            setZoomScale(1.0, animated: animated)
+            if !animated {
+                updateCenteringInsets(resetOffset: true)
+                onZoomScaleChange?(1.0)
+            }
+        } else {
+            let insets = centeringInsets(for: imageView.frame.size)
+            if contentInset != insets {
+                contentInset = insets
+            }
+            setContentOffset(CGPoint(x: -insets.left, y: -insets.top), animated: animated)
+            onZoomScaleChange?(1.0)
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            setNeedsLayout()
+        }
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+
+        let currentSafeArea = effectiveSafeAreaInsets
+        let boundsChanged = lastLaidOutBoundsSize != bounds.size
+        let safeAreaChanged = lastLaidOutSafeAreaInsets != currentSafeArea
+        if !hasCompletedInitialLayout || boundsChanged || safeAreaChanged {
+            let shouldResetZoom = !hasCompletedInitialLayout || abs(zoomScale - 1.0) < 0.01
+            layoutImageToFit(resetZoom: shouldResetZoom)
+        }
+    }
+
+    func layoutImageToFit(resetZoom: Bool) {
+        guard let image = imageView.image, bounds.width > 1, bounds.height > 1 else { return }
+        let currentSafeArea = effectiveSafeAreaInsets
+        lastLaidOutBoundsSize = bounds.size
+        lastLaidOutSafeAreaInsets = currentSafeArea
+        hasCompletedInitialLayout = true
+
+        let targetScale = resetZoom ? 1.0 : zoomScale
+        // Reset zoomScale to 1.0 before updating imageView.frame so imageView.transform is identity.
+        if zoomScale != 1.0 {
+            zoomScale = 1.0
+        }
+
+        let horizontalClearance = max(currentSafeArea.left, currentSafeArea.right) + 16
+        let verticalClearance = max(currentSafeArea.top + 56, currentSafeArea.bottom + 24, 60)
+        let insetW = max(40, bounds.width - horizontalClearance * 2)
+        let insetH = max(40, bounds.height - verticalClearance * 2)
+        let imgSize = image.size
+        let fitScale = min(insetW / max(1, imgSize.width), insetH / max(1, imgSize.height))
+        let baseSize = CGSize(
+            width: max(40, floor(imgSize.width * fitScale)),
+            height: max(40, floor(imgSize.height * fitScale))
+        )
+
+        imageView.frame = CGRect(origin: .zero, size: baseSize)
+        contentSize = baseSize
+
+        let clampedTarget = min(maximumZoomScale, max(minimumZoomScale, targetScale))
+        if abs(clampedTarget - 1.0) > 0.001 {
+            zoomScale = clampedTarget
+        }
+        updateCenteringInsets(resetOffset: abs(clampedTarget - 1.0) < 0.01)
+        onZoomScaleChange?(zoomScale)
+    }
+
+    /// Visible frame of `imageView` in this scroll view's viewport coordinate space (0...bounds.size).
+    var visibleImageFrameInViewport: CGRect {
+        CGRect(
+            x: imageView.frame.origin.x - contentOffset.x,
+            y: imageView.frame.origin.y - contentOffset.y,
+            width: imageView.frame.width,
+            height: imageView.frame.height
+        )
+    }
+
+    private func centeringInsets(for contentFrameSize: CGSize) -> UIEdgeInsets {
+        let boundsSize = bounds.size
+        let horizontalInset = max(0, (boundsSize.width - contentFrameSize.width) * 0.5)
+        let verticalInset = max(0, (boundsSize.height - contentFrameSize.height) * 0.5)
+        return UIEdgeInsets(
+            top: verticalInset,
+            left: horizontalInset,
+            bottom: verticalInset,
+            right: horizontalInset
+        )
+    }
+
+    private func updateCenteringInsets(resetOffset: Bool) {
+        let targetInsets = centeringInsets(for: imageView.frame.size)
+        if contentInset != targetInsets {
+            contentInset = targetInsets
+        }
+        if resetOffset {
+            let centeredOffset = CGPoint(x: -targetInsets.left, y: -targetInsets.top)
+            if contentOffset != centeredOffset {
+                contentOffset = centeredOffset
+            }
+        }
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        imageView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        updateCenteringInsets(resetOffset: false)
+        onZoomScaleChange?(scrollView.zoomScale)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        updateCenteringInsets(resetOffset: false)
+        onZoomScaleChange?(scale)
+    }
+
+    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        if abs(zoomScale - 1.0) > 0.05 {
+            resetZoom(animated: true)
+        } else {
+            let point = recognizer.location(in: imageView)
+            let targetScale: CGFloat = 2.5
+            let width = bounds.width / targetScale
+            let height = bounds.height / targetScale
+            let zoomRect = CGRect(
+                x: point.x - width * 0.5,
+                y: point.y - height * 0.5,
+                width: width,
+                height: height
+            )
+            zoom(to: zoomRect, animated: true)
+        }
+    }
+}
+
+private struct ZoomableImageCanvasView: UIViewRepresentable {
     let image: UIImage
     @Binding var zoomScale: CGFloat
     let resetNonce: Int
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(zoomScale: $zoomScale)
+        Coordinator(zoomScale: $zoomScale, initialResetNonce: resetNonce)
     }
 
-    func makeUIView(context: Context) -> UIScrollView {
-        let scrollView = UIScrollView()
-        scrollView.backgroundColor = .clear
-        scrollView.delegate = context.coordinator
-        scrollView.minimumZoomScale = 0.5
-        scrollView.maximumZoomScale = 6.0
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.bouncesZoom = true
-        scrollView.alwaysBounceVertical = true
-        scrollView.alwaysBounceHorizontal = true
-        scrollView.contentInsetAdjustmentBehavior = .never
-
-        let imageView = UIImageView(image: image)
-        imageView.contentMode = .scaleAspectFit
-        imageView.isUserInteractionEnabled = true
-        scrollView.addSubview(imageView)
-
-        context.coordinator.scrollView = scrollView
-        context.coordinator.imageView = imageView
-        context.coordinator.lastResetNonce = resetNonce
-
-        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        scrollView.addGestureRecognizer(doubleTap)
-
+    func makeUIView(context: Context) -> ZoomableImageScrollView {
+        let scrollView = ZoomableImageScrollView(image: image)
+        scrollView.onZoomScaleChange = { [weak coordinator = context.coordinator] nextScale in
+            coordinator?.publishZoomScale(nextScale)
+        }
         return scrollView
     }
 
-    func updateUIView(_ scrollView: UIScrollView, context: Context) {
-        if context.coordinator.imageView?.image !== image {
-            context.coordinator.imageView?.image = image
-            context.coordinator.layoutImageToFit(in: scrollView, resetZoom: true)
-        } else if context.coordinator.lastBoundsSize != scrollView.bounds.size, scrollView.bounds.size != .zero {
-            context.coordinator.layoutImageToFit(in: scrollView, resetZoom: false)
-        }
+    func updateUIView(_ scrollView: ZoomableImageScrollView, context: Context) {
+        scrollView.setImage(image)
         if context.coordinator.lastResetNonce != resetNonce {
             context.coordinator.lastResetNonce = resetNonce
-            scrollView.setZoomScale(1.0, animated: true)
-            context.coordinator.centerContent(in: scrollView)
+            scrollView.resetZoom(animated: true)
         }
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator {
         @Binding var zoomScale: CGFloat
-        weak var scrollView: UIScrollView?
-        weak var imageView: UIImageView?
-        var lastBoundsSize: CGSize = .zero
-        var lastResetNonce: Int = 0
+        var lastResetNonce: Int
+        private var lastReportedZoomScale: CGFloat = 1.0
 
-        init(zoomScale: Binding<CGFloat>) {
+        init(zoomScale: Binding<CGFloat>, initialResetNonce: Int) {
             _zoomScale = zoomScale
+            self.lastResetNonce = initialResetNonce
         }
 
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-            imageView
-        }
-
-        func scrollViewDidZoom(_ scrollView: UIScrollView) {
-            centerContent(in: scrollView)
-            let nextScale = scrollView.zoomScale
+        func publishZoomScale(_ scale: CGFloat) {
+            let rounded = (scale * 1000).rounded() / 1000
+            guard abs(lastReportedZoomScale - rounded) > 0.001 else { return }
+            lastReportedZoomScale = rounded
             DispatchQueue.main.async { [weak self] in
-                self?.zoomScale = nextScale
-            }
-        }
-
-        func layoutImageToFit(in scrollView: UIScrollView, resetZoom: Bool) {
-            guard let imageView, let image = imageView.image, scrollView.bounds.width > 1, scrollView.bounds.height > 1 else {
-                return
-            }
-            lastBoundsSize = scrollView.bounds.size
-            if resetZoom {
-                scrollView.zoomScale = 1.0
-            }
-            let insetW = max(40, scrollView.bounds.width - 32)
-            let insetH = max(40, scrollView.bounds.height - 120)
-            let imgSize = image.size
-            let fitScale = min(insetW / max(1, imgSize.width), insetH / max(1, imgSize.height))
-            let baseSize = CGSize(
-                width: max(40, floor(imgSize.width * fitScale)),
-                height: max(40, floor(imgSize.height * fitScale))
-            )
-            imageView.frame = CGRect(origin: .zero, size: baseSize)
-            scrollView.contentSize = baseSize
-            centerContent(in: scrollView)
-            if resetZoom {
-                DispatchQueue.main.async { [weak self] in
-                    self?.zoomScale = 1.0
+                guard let self else { return }
+                if abs(self.zoomScale - rounded) > 0.001 {
+                    self.zoomScale = rounded
                 }
-            }
-        }
-
-        func centerContent(in scrollView: UIScrollView) {
-            guard let imageView else { return }
-            let boundsSize = scrollView.bounds.size
-            let contentSize = imageView.frame.size
-            let horizontalInset = max(0, (boundsSize.width - contentSize.width) * 0.5)
-            let verticalInset = max(0, (boundsSize.height - contentSize.height) * 0.5)
-            scrollView.contentInset = UIEdgeInsets(
-                top: verticalInset,
-                left: horizontalInset,
-                bottom: verticalInset,
-                right: horizontalInset
-            )
-        }
-
-        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-            guard let scrollView, let imageView else { return }
-            if abs(scrollView.zoomScale - 1.0) > 0.05 {
-                scrollView.setZoomScale(1.0, animated: true)
-            } else {
-                let point = recognizer.location(in: imageView)
-                let targetScale: CGFloat = 2.5
-                let width = scrollView.bounds.width / targetScale
-                let height = scrollView.bounds.height / targetScale
-                let zoomRect = CGRect(
-                    x: point.x - width * 0.5,
-                    y: point.y - height * 0.5,
-                    width: width,
-                    height: height
-                )
-                scrollView.zoom(to: zoomRect, animated: true)
             }
         }
     }

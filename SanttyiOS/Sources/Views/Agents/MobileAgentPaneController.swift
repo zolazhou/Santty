@@ -539,5 +539,9 @@ final class MobileAgentPaneController {
         self.providerAvailability = availability
         recordRememberedSelectionFromState()
     }
+
+    func setCachedImageForTesting(_ image: UIImage, for pathOrID: String) {
+        imageCache[pathOrID] = image
+    }
     #endif
 }

@@ -24,6 +24,11 @@ struct MobileAgentPaneView: View {
         let source: String
     }
 
+    struct ImagePreviewRequest: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
+
     private struct ActiveComposerPalette: Identifiable {
         let id = UUID()
         let page: MobileComposerPalettePage
@@ -55,7 +60,7 @@ struct MobileAgentPaneView: View {
     @State private var activeDiffSheet: DiffSheetRequest?
     @State private var activeFilePreview: FilePreviewRequest?
     @State private var activeMermaidPreview: MermaidPreviewRequest?
-    @State private var lightboxImage: UIImage?
+    @State private var activeImagePreview: ImagePreviewRequest?
     @State private var autoScroll = TimelineAutoScrollController()
     @State private var jumpToBottomNonce = 0
 
@@ -349,27 +354,8 @@ struct MobileAgentPaneView: View {
         .fullScreenCover(item: $activeMermaidPreview) { req in
             MobileMermaidPreviewSheet(source: req.source)
         }
-        .fullScreenCover(isPresented: Binding(
-            get: { lightboxImage != nil },
-            set: { if !$0 { lightboxImage = nil } }
-        )) {
-            if let img = lightboxImage {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.ignoresSafeArea()
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .ignoresSafeArea()
-                    Button {
-                        lightboxImage = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title)
-                            .foregroundStyle(.white)
-                            .padding()
-                    }
-                }
-            }
+        .fullScreenCover(item: $activeImagePreview) { req in
+            MobileImagePreviewSheet(image: req.image)
         }
     }
 
@@ -664,26 +650,10 @@ struct MobileAgentPaneView: View {
     private func userMessageRow(text: String, imagePaths: [String], timestamp: Date) -> some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !imagePaths.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(imagePaths, id: \.self) { pathOrID in
-                            Group {
-                                if let img = controller.imageCache[pathOrID] {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 72, height: 72)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                        .onTapGesture { lightboxImage = img }
-                                } else {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color(.tertiarySystemBackground))
-                                        .frame(width: 72, height: 72)
-                                        .overlay { ProgressView().controlSize(.small) }
-                                        .task { await controller.loadThumbnail(for: pathOrID) }
-                                }
-                            }
-                        }
+                ViewThatFits(in: .horizontal) {
+                    userMessageThumbnailsStrip(imagePaths: imagePaths)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        userMessageThumbnailsStrip(imagePaths: imagePaths)
                     }
                 }
             }
@@ -711,6 +681,27 @@ struct MobileAgentPaneView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func userMessageThumbnailsStrip(imagePaths: [String]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(imagePaths, id: \.self) { pathOrID in
+                if let img = controller.imageCache[pathOrID] {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .onTapGesture { activeImagePreview = ImagePreviewRequest(image: img) }
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.tertiarySystemBackground))
+                        .frame(width: 72, height: 72)
+                        .overlay { ProgressView().controlSize(.small) }
+                        .task { await controller.loadThumbnail(for: pathOrID) }
+                }
+            }
+        }
     }
 
     private func quietDisclosureHeader(
