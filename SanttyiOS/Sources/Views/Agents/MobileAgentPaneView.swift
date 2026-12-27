@@ -8,12 +8,6 @@ import UIKit
 /// markdown/code/table/Q&A/plan/handoff/footer/changes cards) and unified
 /// Agent + Model + Thinking Level switcher in the composer.
 struct MobileAgentPaneView: View {
-    struct DiffSheetRequest: Identifiable {
-        let id = UUID()
-        let summary: AgentTurnChangesSummary
-        let initialFilePath: String?
-    }
-
     struct FilePreviewRequest: Identifiable {
         let id = UUID()
         let link: MarkdownFileLink
@@ -57,7 +51,7 @@ struct MobileAgentPaneView: View {
     @State private var showModelPicker = false
     @State private var showContextUsage = false
     @State private var showSubscriptionUsage = false
-    @State private var activeDiffSheet: DiffSheetRequest?
+    @State private var activeDiffDestination: MobileTurnDiffDestination?
     @State private var activeFilePreview: FilePreviewRequest?
     @State private var activeMermaidPreview: MermaidPreviewRequest?
     @State private var activeImagePreview: ImagePreviewRequest?
@@ -93,7 +87,8 @@ struct MobileAgentPaneView: View {
         controller: MobileAgentPaneController,
         displayTitle: String? = nil,
         breadcrumb: String = "",
-        initialExpandedRowIDs: Set<String> = []
+        initialExpandedRowIDs: Set<String> = [],
+        autoScroll: TimelineAutoScrollController = TimelineAutoScrollController()
     ) {
         self.hostController = controller.hostController
         self.initialThreadID = controller.threadID
@@ -103,6 +98,7 @@ struct MobileAgentPaneView: View {
         self.breadcrumb = breadcrumb
         self._controller = State(initialValue: controller)
         self._expandedRowIDs = State(initialValue: initialExpandedRowIDs)
+        self._autoScroll = State(initialValue: autoScroll)
     }
     #endif
 
@@ -341,8 +337,8 @@ struct MobileAgentPaneView: View {
                 )
             }
         }
-        .sheet(item: $activeDiffSheet) { req in
-            TurnDiffSheetView(summary: req.summary, initialFilePath: req.initialFilePath)
+        .navigationDestination(item: $activeDiffDestination) { req in
+            MobileTurnDiffView(summary: req.summary, initialFilePath: req.initialFilePath)
         }
         .sheet(item: $activeFilePreview) { req in
             MobileRemoteFilePreviewSheet(
@@ -626,10 +622,10 @@ struct MobileAgentPaneView: View {
             TurnChangesSummaryCardView(
                 summary: summary,
                 onReviewAll: {
-                    activeDiffSheet = DiffSheetRequest(summary: summary, initialFilePath: nil)
+                    activeDiffDestination = MobileTurnDiffDestination(summary: summary, initialFilePath: nil)
                 },
                 onSelectFile: { path in
-                    activeDiffSheet = DiffSheetRequest(summary: summary, initialFilePath: path)
+                    activeDiffDestination = MobileTurnDiffDestination(summary: summary, initialFilePath: path)
                 }
             )
         }
@@ -1827,55 +1823,6 @@ private struct UnifiedDiffBlockView: View {
     }
 }
 
-private struct TurnDiffSheetView: View {
-    let summary: AgentTurnChangesSummary
-    let initialFilePath: String?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                List {
-                    ForEach(summary.files, id: \.path) { file in
-                        Section {
-                            if let patch = file.unifiedPatch, !patch.isEmpty {
-                                UnifiedDiffBlockView(path: file.path, patch: patch)
-                            } else {
-                                Text(file.isBinary ? "Binary file changed" : "No unified diff available")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } header: {
-                            HStack {
-                                Text(file.kind.shortBadge)
-                                    .font(.caption2.monospaced().weight(.bold))
-                                Text(file.path)
-                                    .font(.caption.monospaced())
-                                Spacer()
-                                Text("+\(file.addedLines) -\(file.removedLines)")
-                                    .font(.caption2.monospaced())
-                            }
-                        }
-                        .id(file.path)
-                    }
-                }
-                .onAppear {
-                    if let target = initialFilePath {
-                        proxy.scrollTo(target, anchor: .top)
-                    }
-                }
-            }
-            .navigationTitle("Turn Changes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
 private struct ApprovalBannerView: View {
     let request: AgentApprovalRequest
     let onDecide: (AgentApprovalDecision) -> Void
@@ -2083,15 +2030,23 @@ struct TimelineAutoScrollState: Equatable {
         isUserDecelerating = isDecelerating
     }
 
+    /// Evaluates scroll geometry from SwiftUI's `onScrollGeometryChange`.
+    ///
+    /// On iOS, `ScrollGeometry.containerSize` already excludes `contentInsets` (safe area and
+    /// `.safeAreaInset` overlays), whereas `ScrollGeometry.visibleRect.height` matches
+    /// `UIScrollView.bounds.height`. Pass `geo.visibleRect.height` as `visibleHeight` so
+    /// `maxOffsetY` matches UIKit's true bottom scroll limit.
     mutating func handleScrollMetrics(
         offsetY: CGFloat,
         contentHeight: CGFloat,
-        containerHeight: CGFloat,
+        visibleHeight: CGFloat,
         topInset: CGFloat,
         bottomInset: CGFloat
     ) {
-        let maxOffsetY = max(-topInset, contentHeight + bottomInset - containerHeight)
-        let distanceFromBottom = max(0, maxOffsetY - offsetY)
+        guard visibleHeight > 0 else { return }
+        let maxOffsetY = max(-topInset, contentHeight + bottomInset - visibleHeight)
+        let clampedOffsetY = max(-topInset, offsetY)
+        let distanceFromBottom = max(0, maxOffsetY - clampedOffsetY)
         let movedUpward = lastOffsetY.map { offsetY < $0 - 2 } ?? false
         lastOffsetY = offsetY
 
@@ -2120,7 +2075,7 @@ struct TimelineAutoScrollState: Equatable {
 /// publishing only `showJumpToBottomButton` transitions.
 @MainActor
 @Observable
-private final class TimelineAutoScrollController {
+final class TimelineAutoScrollController {
     @ObservationIgnored private var state = TimelineAutoScrollState()
     private(set) var showJumpToBottomButton: Bool = false
 
@@ -2136,14 +2091,14 @@ private final class TimelineAutoScrollController {
     func handleScrollMetrics(
         offsetY: CGFloat,
         contentHeight: CGFloat,
-        containerHeight: CGFloat,
+        visibleHeight: CGFloat,
         topInset: CGFloat,
         bottomInset: CGFloat
     ) {
         state.handleScrollMetrics(
             offsetY: offsetY,
             contentHeight: contentHeight,
-            containerHeight: containerHeight,
+            visibleHeight: visibleHeight,
             topInset: topInset,
             bottomInset: bottomInset
         )
@@ -2171,7 +2126,7 @@ private final class TimelineAutoScrollController {
 private struct TimelineScrollMetrics: Equatable {
     let offsetY: CGFloat
     let contentHeight: CGFloat
-    let containerHeight: CGFloat
+    let visibleHeight: CGFloat
     let topInset: CGFloat
     let bottomInset: CGFloat
 }
@@ -2192,7 +2147,7 @@ private struct TimelineScrollTrackerModifier: ViewModifier {
                     TimelineScrollMetrics(
                         offsetY: geo.contentOffset.y,
                         contentHeight: geo.contentSize.height,
-                        containerHeight: geo.containerSize.height,
+                        visibleHeight: geo.visibleRect.height,
                         topInset: geo.contentInsets.top,
                         bottomInset: geo.contentInsets.bottom
                     )
@@ -2200,7 +2155,7 @@ private struct TimelineScrollTrackerModifier: ViewModifier {
                     autoScroll.handleScrollMetrics(
                         offsetY: metrics.offsetY,
                         contentHeight: metrics.contentHeight,
-                        containerHeight: metrics.containerHeight,
+                        visibleHeight: metrics.visibleHeight,
                         topInset: metrics.topInset,
                         bottomInset: metrics.bottomInset
                     )

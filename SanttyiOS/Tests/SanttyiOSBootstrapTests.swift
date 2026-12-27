@@ -1094,7 +1094,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         state.handleScrollMetrics(
             offsetY: 1320,
             contentHeight: 2000,
-            containerHeight: 800,
+            visibleHeight: 800,
             topInset: 0,
             bottomInset: 120
         )
@@ -1107,7 +1107,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         state.handleScrollMetrics(
             offsetY: 1320,
             contentHeight: 2300,
-            containerHeight: 800,
+            visibleHeight: 800,
             topInset: 0,
             bottomInset: 120
         )
@@ -1123,7 +1123,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         state.handleScrollMetrics(
             offsetY: 700,
             contentHeight: 2300,
-            containerHeight: 800,
+            visibleHeight: 800,
             topInset: 0,
             bottomInset: 120
         )
@@ -1137,7 +1137,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         state.handleScrollMetrics(
             offsetY: 700,
             contentHeight: 2600,
-            containerHeight: 800,
+            visibleHeight: 800,
             topInset: 0,
             bottomInset: 120
         )
@@ -1150,7 +1150,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         state.handleScrollMetrics(
             offsetY: 1905,
             contentHeight: 2600,
-            containerHeight: 800,
+            visibleHeight: 800,
             topInset: 0,
             bottomInset: 120
         )
@@ -1164,7 +1164,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         state.handleScrollMetrics(
             offsetY: 600,
             contentHeight: 2600,
-            containerHeight: 800,
+            visibleHeight: 800,
             topInset: 0,
             bottomInset: 120
         )
@@ -1176,6 +1176,19 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         XCTAssertTrue(state.isPinnedToBottom)
         XCTAssertTrue(state.shouldAutoScrollOnContentUpdate)
         XCTAssertFalse(state.shouldShowJumpToBottomButton)
+
+        // Short timeline (fits in viewport) never shows jump button even during top rubber-band overscroll.
+        var shortState = TimelineAutoScrollState()
+        shortState.updateScrollPhase(isDragging: true, isDecelerating: false)
+        shortState.handleScrollMetrics(
+            offsetY: -150,
+            contentHeight: 400,
+            visibleHeight: 678,
+            topInset: 82,
+            bottomInset: 144
+        )
+        XCTAssertTrue(shortState.isPinnedToBottom)
+        XCTAssertFalse(shortState.shouldShowJumpToBottomButton)
     }
 
     @MainActor
@@ -2509,5 +2522,338 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         XCTAssertTrue(controller.deleteSlashTriggerIfIntact(slashTrigger))
         XCTAssertEqual(syncedText, "")
         XCTAssertEqual(inputView.selectedRange, NSRange(location: 0, length: 0))
+    }
+
+    @MainActor
+    func testMobileAgentPaneTimelineHidesJumpToBottomButtonWhenScrolledToBottom() async throws {
+        guard #available(iOS 18.0, *) else { return }
+
+        let host = SavedMobileHost(name: "MacBook Pro", daemonID: "d1", deviceID: "dev1", host: "127.0.0.1")
+        let hostCtrl = HostConnectionController(host: host)
+        hostCtrl.applyPreviewStateForTesting(state: .connected)
+        let store = SanttyMobileAppStore.makeForTesting(hosts: [(host, hostCtrl)])
+
+        let threadID = UUID()
+        let agentCtrl = MobileAgentPaneController(
+            hostController: hostCtrl,
+            threadID: threadID,
+            providerID: .codex,
+            workingDirectory: "~/dev/Santty"
+        )
+        var core = AgentThreadCoreState(
+            threadID: threadID,
+            providerID: .codex,
+            workingDirectory: "~/dev/Santty"
+        )
+        core.connectionState = .ready(sessionID: "sess-scroll")
+        var turns: [AgentTurn] = []
+        for idx in 0..<18 {
+            let started = Date(timeIntervalSince1970: TimeInterval(1000 + idx * 10))
+            let finished = started.addingTimeInterval(5)
+            turns.append(
+                AgentTurn(
+                    id: "turn-\(idx)",
+                    providerID: .codex,
+                    modelID: "gpt-5.4",
+                    userText: "Question \(idx): verify timeline scroll geometry and bottom reattachment behavior.",
+                    status: .completed(.endTurn),
+                    items: [
+                        .assistantText(
+                            id: "msg-\(idx)",
+                            text: "Detailed response \(idx) explaining how SwiftUI ScrollGeometry reports visibleRect versus inset-adjusted containerSize on iOS so the jump-to-bottom button disappears as soon as the user scrolls to the end.",
+                            isStreaming: false
+                        ),
+                    ],
+                    startedAt: started,
+                    finishedAt: finished
+                )
+            )
+        }
+        core.turns = turns
+        agentCtrl.applyPreviewStateForTesting(core)
+
+        let autoScroll = TimelineAutoScrollController()
+        let rootView = TabView {
+            NavigationStack {
+                MobileAgentPaneView(
+                    controller: agentCtrl,
+                    displayTitle: "Codex",
+                    breadcrumb: "Santty · Dev",
+                    autoScroll: autoScroll
+                )
+            }
+            .tabItem { Label("Workspaces", systemImage: "square.grid.2x2") }
+        }
+        .environment(store)
+        .preferredColorScheme(.dark)
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let originalRoot = scene?.windows.first?.rootViewController
+        defer { scene?.windows.first?.rootViewController = originalRoot }
+
+        let window = scene?.windows.first ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let hosting = UIHostingController(rootView: rootView)
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(400))
+
+        func findTimelineScrollView(in view: UIView) -> UIScrollView? {
+            var candidates: [UIScrollView] = []
+            func collect(_ v: UIView) {
+                if let sv = v as? UIScrollView, !(sv is UITextView) {
+                    candidates.append(sv)
+                }
+                for sub in v.subviews { collect(sub) }
+            }
+            collect(view)
+            return candidates.max(by: { $0.contentSize.height < $1.contentSize.height })
+        }
+
+        let scrollView = try XCTUnwrap(findTimelineScrollView(in: window))
+        XCTAssertGreaterThan(scrollView.contentSize.height, scrollView.bounds.height)
+
+        func maxOffsetY(for sv: UIScrollView) -> CGFloat {
+            max(-sv.adjustedContentInset.top, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+        }
+
+        // Scroll to the bottom first, then scroll up away from bottom -> jump button must appear.
+        scrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY(for: scrollView)), animated: false)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        let midY = max(-scrollView.adjustedContentInset.top, maxOffsetY(for: scrollView) * 0.4)
+        scrollView.setContentOffset(CGPoint(x: 0, y: midY), animated: false)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(
+            autoScroll.showJumpToBottomButton,
+            "Jump-to-bottom button should appear after scrolling upward away from the bottom"
+        )
+
+        // Manually scroll all the way back to the bottom (without tapping the button).
+        // Repeat once in case LazyVStack refines contentSize after materializing tail rows.
+        for _ in 0..<2 {
+            let bottomY = maxOffsetY(for: scrollView)
+            scrollView.setContentOffset(CGPoint(x: 0, y: bottomY), animated: false)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(250))
+        }
+
+        XCTAssertFalse(
+            autoScroll.showJumpToBottomButton,
+            "Jump-to-bottom button must disappear once the timeline is scrolled to the bottom"
+        )
+        XCTAssertTrue(
+            autoScroll.shouldAutoScrollOnContentUpdate,
+            "Auto-scroll should re-pin once the user scrolls back to the bottom"
+        )
+    }
+
+    @MainActor
+    func testMobileTurnDiffModelParsingViewingAndHorizontalScrollSync() {
+        let swiftPatch = """
+        diff --git a/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift b/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift
+        index 0aba8c0..5fc4d91 100644
+        --- a/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift
+        +++ b/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift
+        @@ -1,6 +1,11 @@
+         import AppKit
+         
+        -// MARK: - Review Panel Window
+        +// MARK: - Sidebar Folder Tree Model (Lazy)
+        +
+        +enum AgentReviewSidebarRow: Equatable {
+        +    case folder(path: String, displayName: String)
+        +    case file(fileIndex: Int, file: AgentTurnFileChange)
+        +}
+         
+         private func updateRawButtonAppearance() {
+        """
+        let cargoPatch = """
+        diff --git a/Cargo.toml b/Cargo.toml
+        index cd8dcc8..bb5cfad 100644
+        --- a/Cargo.toml
+        +++ b/Cargo.toml
+        @@ -44,6 +44,8 @@ members = [
+           "crates/waveform",
+        +  "crates/pixcall_service",
+        +  "crates/pixcall_tray",
+         ]
+        """
+        let summary = AgentTurnChangesSummary(files: [
+            AgentTurnFileChange(
+                path: "Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift",
+                kind: .modified,
+                addedLines: 6,
+                removedLines: 1,
+                unifiedPatch: swiftPatch
+            ),
+            AgentTurnFileChange(
+                path: "Cargo.toml",
+                kind: .modified,
+                addedLines: 2,
+                removedLines: 0,
+                unifiedPatch: cargoPatch
+            ),
+            AgentTurnFileChange(
+                path: "Assets/icon.png",
+                kind: .added,
+                addedLines: 0,
+                removedLines: 0,
+                isBinary: true
+            ),
+        ])
+
+        let model = MobileTurnDiffViewModel(summary: summary)
+        XCTAssertEqual(model.preparedFiles.count, 3)
+        XCTAssertEqual(model.formattedStatsSubtitle, "+8 · −1")
+
+        // First file strips git header boilerplate and keeps the leading @@ hunk header.
+        let first = model.preparedFiles[0]
+        XCTAssertEqual(first.language, "swift")
+        XCTAssertTrue(first.hasRenderableDiff)
+        XCTAssertEqual(first.lines.first?.kind, .hunkSeparator)
+        XCTAssertEqual(first.lines.first?.text, "@@ -1,6 +1,11 @@")
+        XCTAssertFalse(first.lines.contains { $0.text.hasPrefix("diff --git") || $0.text.hasPrefix("index ") })
+        XCTAssertGreaterThan(first.gutterWidth, 30)
+        XCTAssertGreaterThan(first.maxCodeWidth, 100)
+
+        // Binary file has no textual diff lines.
+        XCTAssertFalse(model.preparedFiles[2].hasRenderableDiff)
+
+        // Marking a file viewed automatically collapses it; unmarking expands it.
+        model.toggleViewed(first.id)
+        XCTAssertTrue(model.isViewed(first.id))
+        XCTAssertTrue(model.isCollapsed(first.id))
+        model.toggleViewed(first.id)
+        XCTAssertFalse(model.isViewed(first.id))
+        XCTAssertFalse(model.isCollapsed(first.id))
+
+        // Collapse all / expand all.
+        model.toggleCollapseAll()
+        XCTAssertTrue(model.allCollapsed)
+        model.toggleCollapseAll()
+        XCTAssertFalse(model.allCollapsed)
+
+        // Horizontal scroll sync keeps multiple chunks in lockstep.
+        let group = model.scrollGroup(for: first.id)
+        let sv1 = UIScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        sv1.contentSize = CGSize(width: 900, height: 200)
+        let sv2 = UIScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        sv2.contentSize = CGSize(width: 900, height: 200)
+        group.register(sv1)
+        group.register(sv2)
+        sv1.contentOffset.x = 140
+        group.didScroll(sv1)
+        XCTAssertEqual(sv2.contentOffset.x, 140, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testRenderMobileTurnDiffViewPushedInNavigationStack() async throws {
+        let patch1 = """
+        diff --git a/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift b/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift
+        index 0aba8c0..5fc4d91 100644
+        --- a/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift
+        +++ b/Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift
+        @@ -919,9 +919,13 @@ private final class AgentDiffContentView {
+                 if !isShowingRaw {
+        +            gutterView.updateScrollOffsetY(scrollView.contentOffset.y)
+        +            gutterView.setNeedsDisplay()
+                 }
+             }
+        +
+             private func updateRawButtonAppearance() {
+                 effectiveAppearance.performAsCurrentDrawingAppearance {
+                     if isShowingRaw {
+        """
+        let patch2 = """
+        diff --git a/Santty/Sources/NativeAgents/UI/AgentTurnDiffReviewController.swift b/Santty/Sources/NativeAgents/UI/AgentTurnDiffReviewController.swift
+        index 1122334..5566778 100644
+        --- a/Santty/Sources/NativeAgents/UI/AgentTurnDiffReviewController.swift
+        +++ b/Santty/Sources/NativeAgents/UI/AgentTurnDiffReviewController.swift
+        @@ -1,6 +1,22 @@
+         import AppKit
+         
+        -// MARK: - Review Panel Window
+        +// MARK: - Sidebar Folder Tree Model (Lazy)
+        +
+        +enum AgentReviewSidebarRow: Equatable {
+        +    case folder(path: String, displayName: String)
+        +    case file(fileIndex: Int, file: AgentTurnFileChange)
+        +}
+        +
+        +enum AgentReviewFileTree {
+        +    private final class DirNode {
+        +        var name: String
+        +        var displayName: String
+        +        var fullPath: String
+        +        var dirs: [String: DirNode] = [:]
+        +        var files: [(fileIndex: Int, file: AgentTurnFileChange)] = []
+        +    }
+        +}
+        """
+        let summary = AgentTurnChangesSummary(
+            files: [
+                AgentTurnFileChange(
+                    path: "Santty/Sources/NativeAgents/UI/AgentDiffViewerView.swift",
+                    kind: .modified,
+                    addedLines: 29,
+                    removedLines: 0,
+                    unifiedPatch: patch1
+                ),
+                AgentTurnFileChange(
+                    path: "Santty/Sources/NativeAgents/UI/AgentTurnDiffReviewController.swift",
+                    kind: .modified,
+                    addedLines: 1230,
+                    removedLines: 185,
+                    unifiedPatch: patch2
+                ),
+            ],
+            totalAddedLines: 1620,
+            totalRemovedLines: 204
+        )
+
+        struct PushHostView: View {
+            let summary: AgentTurnChangesSummary
+            @State private var path: [Int] = [1]
+
+            var body: some View {
+                NavigationStack(path: $path) {
+                    Text("Agent Timeline")
+                        .navigationTitle("Codex")
+                        .navigationDestination(for: Int.self) { _ in
+                            MobileTurnDiffView(summary: summary)
+                        }
+                }
+            }
+        }
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let originalRoot = scene?.windows.first?.rootViewController
+        defer { scene?.windows.first?.rootViewController = originalRoot }
+
+        let window = scene?.windows.first ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let hosting = UIHostingController(rootView: PushHostView(summary: summary).preferredColorScheme(.dark))
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(450))
+        window.layoutIfNeeded()
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = window.screen.scale
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
+        let image = renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let png = try XCTUnwrap(image.pngData())
+        XCTAssertGreaterThan(png.count, 1024)
+
+        if let outPath = ProcessInfo.processInfo.environment["SANTTY_SAVE_DIFF_SHOT"], !outPath.isEmpty {
+            try png.write(to: URL(fileURLWithPath: outPath))
+        }
     }
 }
