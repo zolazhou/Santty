@@ -6,8 +6,9 @@
 
 ### 当前实现与验收范围
 
-**2026-12-28 Linux Phase 5**。已实现 54/54 RPC、7/7 通知，CI 不再使用路由豁免。Linux `cargo test --locked --workspace` 共 32 通过、0 失败、0 忽略，指定三包 Clippy 和 rustfmt 通过。一次并行运行遇到系统盘 I/O 等待，三个隔离 daemon 启动超时。Linux 进程测试现遵循 TMPDIR，独立临时卷全量复跑通过，未放宽断言或启动时限。
+**2026-12-28 Linux Phase 5**。已实现 54/54 RPC、7/7 通知，CI 不再使用路由豁免。Linux `cargo test --locked --workspace` 共 33 通过、0 失败、0 忽略，指定三包 Clippy 和 rustfmt 通过。一次并行运行遇到系统盘 I/O 等待，三个隔离 daemon 启动超时。Linux 进程测试现遵循 TMPDIR，独立临时卷全量复跑通过，原 32 项也在系统盘串行通过，未放宽断言或启动时限。
 
+- 追加托管 ACP、技能识别、ACP 和 Codex 计划事件、三种协议上下文和回合 token 用量的进程验证。测试还在回合中强制终止独立测试 daemon，验证重新启动后旧游标退回快照、中断标记和相同 turnID 去重。Phase 5 两种 musl 架构均已验证静态链接与独立 hello、drain、清理，aarch64 使用 QEMU。
 - Git 状态通过真实 UDS 对照 `git_status_fixture.json`，仅替换动态仓库根路径，零差异。真实临时仓库覆盖首次提交、重命名、二进制、冲突、分离 HEAD、分支前置条件、部分提交、失败钩子、取消、并发操作和失败重试。写作上下文和回合前后快照使用私有索引及对象目录，测试比较真实索引字节和对象清单。
 - 本地裸仓库接收测试 push，Claude、Codex、Pi、gh、glab 使用离线子进程，覆盖生成、分支重名、PR 创建和复用、MR 创建、进度与取消。没有向托管平台发送测试请求。推送失败后保留已创建的提交，可从干净工作区重试。路由扫描和以上用例不能证明所有外部 CLI 版本、网络或设备行为一致。
 - [第二次 macOS 里程碑交接](santtyd-macos-milestone-2.md) 包含全量外部二进制与 Swift 对照命令，以及跨主机真机清单。CI 的 macOS 子集扩展到 20 项，增加外部 ACP 会话回放和 Git 进度。完整 macOS 回归和 iPhone 门禁仍待执行，生产服务端保持 Swift，不进入 Phase 6。

@@ -69,3 +69,26 @@ with Daemon() as d:
     assert not a.call("daemon.drain")["drainedImmediately"]
     a.call("session.unsubscribe", d.id)
     assert d.proc.wait(timeout=5) == 0
+
+# Kill only this isolated child while a prompt is in flight. On restart the
+# previous epoch is stale and the submitted turn must not be sent a second time.
+with Daemon() as d:
+    a = d.start()
+    initial = a.call("session.ensure", d.ensure())
+    a.call("session.subscribe", d.id)
+    a.call("turn.send", d.turn("hold"))
+    begun = a.event("turnStarted")
+    d.proc.kill()
+    assert d.proc.wait(timeout=5) < 0
+    d.stop()
+    b = d.start()
+    restored = b.call("session.ensure", d.ensure())
+    assert restored["epoch"] > initial["epoch"]
+    sub = b.call("session.subscribe", dict(**d.id, epoch=begun["epoch"], afterSeq=begun["seq"]))
+    assert "failed" in sub["snapshot"]["turns"][0]["status"]
+    assert not b.call("session.list")[0]["isBusy"]
+    b.call("turn.send", d.turn("hold"))
+    assert not b.call("session.list")[0]["isBusy"]
+    b.call("turn.send", d.turn("after-restart"))
+    b.event("turnCompleted")
+    assert [t["id"] for t in b.call("thread.get", d.id)["turns"]] == ["hold", "after-restart"]

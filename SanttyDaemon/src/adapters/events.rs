@@ -128,3 +128,96 @@ pub fn pi_diffs(
         _ => vec![],
     }
 }
+
+pub(super) fn plan(turn: &str, rows: &Value) -> Event {
+    let entries = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let content = string(&row["content"])
+                .or_else(|| string(&row["step"]))
+                .filter(|s| !s.is_empty())?;
+            let status = match row["status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "completed" | "done" => AgentPlanStatus::Completed,
+                "in_progress" | "inprogress" => AgentPlanStatus::InProgress,
+                _ => AgentPlanStatus::Pending,
+            };
+            Some(AgentPlanEntry {
+                content,
+                status,
+                priority: string(&row["priority"]),
+            })
+        })
+        .collect();
+    Event::PlanUpdated {
+        turnID: Some(turn.into()),
+        entries,
+    }
+}
+pub(super) fn tokens(usage: &Value) -> Option<AgentTokenUsage> {
+    let number = |keys: &[&str]| keys.iter().find_map(|key| usage[*key].as_i64());
+    let input = number(&["inputTokens", "input_tokens", "input"]);
+    let output = number(&["outputTokens", "output_tokens", "output"]);
+    let cache = number(&[
+        "cachedInputTokens",
+        "cachedReadTokens",
+        "cached_read_tokens",
+        "cached_tokens",
+        "cacheRead",
+        "cachedTokens",
+    ]);
+    let cost = ["costUSD", "costUsd", "cost_usd"]
+        .iter()
+        .find_map(|k| usage[*k].as_f64())
+        .or_else(|| usage["cost"]["total"].as_f64());
+    if input.is_none() && output.is_none() && cache.is_none() && cost.is_none() {
+        return None;
+    }
+    Some(AgentTokenUsage {
+        inputTokens: input,
+        outputTokens: output,
+        cachedTokens: cache,
+        costUSD: cost,
+    })
+}
+pub(super) fn context(used: Option<i64>, size: Option<i64>, cost: Option<f64>) -> Option<Event> {
+    let used = used.unwrap_or_default();
+    let size = size.unwrap_or_default();
+    (used > 0 || size > 0 || cost.is_some()).then_some(Event::ContextUsageUpdated {
+        _0: AgentContextUsage {
+            usedTokens: used,
+            contextWindow: size,
+            costUSD: cost,
+        },
+    })
+}
+pub(super) fn acp_context(update: &Value) -> Option<Event> {
+    let used = ["used", "usedTokens", "used_tokens"]
+        .iter()
+        .find_map(|k| update[*k].as_i64());
+    let size = ["size", "contextWindow", "context_window", "limit"]
+        .iter()
+        .find_map(|k| update[*k].as_i64());
+    let cost = if update["cost"].is_object() {
+        let obj = &update["cost"];
+        if obj["currency"]
+            .as_str()
+            .is_none_or(|c| c.trim().eq_ignore_ascii_case("USD"))
+        {
+            obj["amount"].as_f64()
+        } else {
+            None
+        }
+    } else {
+        update["costUsd"]
+            .as_f64()
+            .or_else(|| update["cost_usd"].as_f64())
+    };
+    context(used, size, cost)
+}

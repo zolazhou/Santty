@@ -30,3 +30,7 @@ fn git_writers_and_remotes() {
 fn turn_net_changes() {
     run("turn_changes.py")
 }
+#[test]
+fn managed_skills_plans_and_token_usage() {
+    run("usage.py")
+}

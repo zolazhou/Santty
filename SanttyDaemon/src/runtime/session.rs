@@ -163,6 +163,12 @@ impl Session {
         );
         self.record(event).await?;
         if finished
+            && matches!(self.spec.protocolKind, NativeAgentProtocolKind::PiRPC)
+            && let Some(provider) = &mut self.provider
+        {
+            let _ = provider.adapter.refresh_usage().await;
+        }
+        if finished
             && let Some(baseline) = self.baseline.take()
             && let Some(turn) = self.core.turns.last()
         {

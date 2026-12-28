@@ -77,6 +77,7 @@ impl Adapter {
         let id = self.send(method, params).await?;
         if !steering {
             self.turn = Some(turn.to_owned());
+            self.latest_usage = None;
             self.request_id = id;
             self.remote = None
         }
@@ -167,6 +168,15 @@ impl Adapter {
         }
         if self.usage_id.as_ref() == Some(&msg["id"]) {
             self.usage_id = None;
+            if matches!(self.kind, Kind::PiRPC) {
+                let data = &msg["data"];
+                let context = &data["contextUsage"];
+                return Ok(events::context(
+                    context["tokens"].as_i64(),
+                    context["contextWindow"].as_i64(),
+                    data["cost"].as_f64(),
+                ));
+            }
             return Ok(subscription_monitor::usage(&msg["result"]));
         }
         if matches!(
@@ -176,6 +186,9 @@ impl Adapter {
             return Ok(subscription_monitor::usage(p));
         }
         let update = &p["update"];
+        if update["sessionUpdate"] == "usage_update" {
+            return Ok(events::acp_context(update));
+        }
         if update["sessionUpdate"] == "available_commands_update" {
             let commands = update["availableCommands"]
                 .as_array()
@@ -205,7 +218,7 @@ impl Adapter {
             return Ok(None);
         };
         let id_matches = msg["id"] == self.request_id;
-        let e = if id_matches && (msg.get("error").is_some() || msg["success"] == false) {
+        let mut e = if id_matches && (msg.get("error").is_some() || msg["success"] == false) {
             Some(Event::Error {
                 message: string(&msg["error"]["message"])
                     .or_else(|| string(&msg["error"]))
@@ -218,6 +231,9 @@ impl Adapter {
                     &turn,
                     msg["result"]["stopReason"].as_str(),
                 )),
+                Kind::Acp if method == "session/update" && update["sessionUpdate"] == "plan" => {
+                    Some(events::plan(&turn, &update["entries"]))
+                }
                 Kind::Acp if method == "session/update" => events::acp(&turn, update)?,
                 Kind::CodexAppServer if id_matches => {
                     self.remote = string(&msg["result"]["turn"]["id"]);
@@ -229,10 +245,46 @@ impl Adapter {
                         self.remote = remote.map(str::to_owned);
                         return Ok(None);
                     }
+                    if remote.is_some() && remote != self.remote.as_deref() {
+                        return Ok(None);
+                    }
+                    if method == "thread/tokenUsage/updated" {
+                        let usage = &p["tokenUsage"];
+                        let last = usage.get("last").unwrap_or(&p["usage"]);
+                        self.latest_usage =
+                            events::tokens(last).or_else(|| events::tokens(&usage["total"]));
+                        let window = usage["modelContextWindow"]
+                            .as_i64()
+                            .or_else(|| p["modelContextWindow"].as_i64());
+                        let used = last["totalTokens"].as_i64().unwrap_or_else(|| {
+                            last["inputTokens"]
+                                .as_i64()
+                                .unwrap_or_default()
+                                .saturating_add(last["outputTokens"].as_i64().unwrap_or_default())
+                        });
+                        return Ok(events::context(Some(used), window, None));
+                    }
                     if self.remote.is_none() || remote != self.remote.as_deref() {
                         return Ok(None);
                     }
                     match method {
+                        "turn/plan/updated" => {
+                            Some(events::plan(&turn, p.get("plan").unwrap_or(&p["steps"])))
+                        }
+                        "error" => string(&p["error"]["message"])
+                            .or_else(|| string(&p["message"]))
+                            .map(|message| {
+                                if p["willRetry"] == true {
+                                    Event::Notice {
+                                        _0: format!("Retrying: {message}"),
+                                    }
+                                } else {
+                                    Event::Error {
+                                        message,
+                                        recoverable: true,
+                                    }
+                                }
+                            }),
                         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                             events::delta(&turn, true, p)
                         }
@@ -268,6 +320,16 @@ impl Adapter {
                 _ => None,
             }
         };
+        if let Some(Event::TurnCompleted { usage, .. }) = &mut e {
+            *usage = match self.kind {
+                Kind::Acp => events::tokens(&msg["result"]["usage"]),
+                Kind::CodexAppServer => self.latest_usage.take(),
+                Kind::PiRPC => msg["messages"]
+                    .as_array()
+                    .and_then(|items| items.iter().rev().find(|v| v["role"] == "assistant"))
+                    .and_then(|item| events::tokens(&item["usage"])),
+            }
+        }
         if matches!(e, Some(Event::TurnCompleted { .. } | Event::Error { .. })) {
             self.turn = None;
             self.pending.clear()

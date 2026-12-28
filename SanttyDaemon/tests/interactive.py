@@ -46,6 +46,8 @@ for line in sys.stdin:
         reply({})
     elif method == "get_state":
         reply({"sessionFile": "pi.jsonl"})
+    elif method == "get_session_stats":
+        reply({"contextUsage": {"tokens": 17, "contextWindow": 200}, "cost": 0.125})
     elif method in ("account/rateLimits/read", "quota/status"):
         reply({"rateLimits": {"primary": {"usedPercent": 12, "windowDurationMins": 300}}})
     elif method in ("session/prompt", "turn/start", "prompt"):
@@ -58,6 +60,26 @@ for line in sys.stdin:
         else:
             text = req["message"]
             reply({})
+        if text == "meters":
+            if kind == "acp":
+                assert os.environ["MANAGED_OFFLINE"] == "yes"
+                for update in [
+                    {"sessionUpdate": "available_commands_update",
+                     "availableCommands": [{"name": "offline-skill"}]},
+                    {"sessionUpdate": "plan", "entries": [{"content": "demo", "status": "in_progress"}]},
+                    {"sessionUpdate": "usage_update", "used": 17, "size": 200}
+                ]:
+                    send(method="session/update", params={"sessionId": "sid", "update": update})
+                reply({"stopReason": "end_turn", "usage": {"input_tokens": 11, "outputTokens": 6}})
+            elif kind == "piRPC":
+                send(type="agent_end", messages=[{"role": "assistant", "usage": {"input": 11, "output": 6}}])
+            else:
+                send(method="turn/plan/updated", params={"threadId": "thread", "turnId": "remote",
+                     "plan": [{"step": "demo", "status": "inProgress"}]})
+                send(method="thread/tokenUsage/updated", params={"threadId": "thread", "turnId": "remote",
+                     "tokenUsage": {"modelContextWindow": 200, "last": {"inputTokens": 11, "outputTokens": 6}}})
+                finish()
+            continue
         if text == "edit":
             os.rename("old", "new")
             with open("changed", "a") as f:

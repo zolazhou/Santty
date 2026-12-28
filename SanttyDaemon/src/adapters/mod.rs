@@ -35,6 +35,7 @@ pub struct Adapter {
     request_id: Value,
     remote: Option<String>,
     usage_id: Option<Value>,
+    latest_usage: Option<AgentTokenUsage>,
     skills: HashSet<String>,
 }
 
@@ -68,6 +69,7 @@ impl Adapter {
             request_id: Value::Null,
             remote: None,
             usage_id: None,
+            latest_usage: None,
             skills: HashSet::new(),
         })
     }
@@ -136,7 +138,12 @@ impl Adapter {
                 .take());
             }
             // A control reply can be interleaved with provider-initiated RPCs and events.
-            if !self.session.is_null() {
+            if !self.session.is_null()
+                || matches!(
+                    msg["params"]["update"]["sessionUpdate"].as_str(),
+                    Some("available_commands_update" | "usage_update")
+                )
+            {
                 ensure!(
                     self.deferred.len() < 256,
                     "Too many pending provider messages"
