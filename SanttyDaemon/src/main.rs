@@ -1,3 +1,4 @@
+mod git;
 mod runtime;
 mod server;
 mod storage;

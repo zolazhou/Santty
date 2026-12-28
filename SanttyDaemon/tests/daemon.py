@@ -60,11 +60,15 @@ class Client:
 
 class Daemon:
     def __init__(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="sd-", dir="/tmp")
+        # Keep macOS socket paths short. Linux runners can isolate the test
+        # database and the Git worktrees on their own temporary volume.
+        tmp = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
+        self.tmp = tempfile.TemporaryDirectory(prefix="sd-", dir=tmp)
         self.home = Path(self.tmp.name)
         self.env = dict(HOME=str(self.home), SANTTY_HOME=str(self.home),
                         PATH=f"{self.home}:/usr/bin:/bin", LANG="C", GIT_CONFIG_NOSYSTEM="1",
                         GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
+        self.env["TMPDIR"] = tmp
         self.env["PATH"] = str(self.home) + ":/usr/bin:/bin:" + str(Path(sys.executable).parent)
         self.id = dict(threadID=str(uuid.uuid4()).upper())
         self.clients = []

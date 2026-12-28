@@ -6,9 +6,15 @@
 
 ### 当前实现与验收范围
 
+**2026-12-28 Linux Phase 5**。已实现 54/54 RPC、7/7 通知，CI 不再使用路由豁免。Linux `cargo test --locked --workspace` 共 32 通过、0 失败、0 忽略，指定三包 Clippy 和 rustfmt 通过。一次并行运行遇到系统盘 I/O 等待，三个隔离 daemon 启动超时。Linux 进程测试现遵循 TMPDIR，独立临时卷全量复跑通过，未放宽断言或启动时限。
+
+- Git 状态通过真实 UDS 对照 `git_status_fixture.json`，仅替换动态仓库根路径，零差异。真实临时仓库覆盖首次提交、重命名、二进制、冲突、分离 HEAD、分支前置条件、部分提交、失败钩子、取消、并发操作和失败重试。写作上下文和回合前后快照使用私有索引及对象目录，测试比较真实索引字节和对象清单。
+- 本地裸仓库接收测试 push，Claude、Codex、Pi、gh、glab 使用离线子进程，覆盖生成、分支重名、PR 创建和复用、MR 创建、进度与取消。没有向托管平台发送测试请求。推送失败后保留已创建的提交，可从干净工作区重试。路由扫描和以上用例不能证明所有外部 CLI 版本、网络或设备行为一致。
+- [第二次 macOS 里程碑交接](santtyd-macos-milestone-2.md) 包含全量外部二进制与 Swift 对照命令，以及跨主机真机清单。CI 的 macOS 子集扩展到 20 项，增加外部 ACP 会话回放和 Git 进度。完整 macOS 回归和 iPhone 门禁仍待执行，生产服务端保持 Swift，不进入 Phase 6。
+
 **2026-12-28 Linux Phase 4**。从 macOS 提交 `e0f0f73` 快进同步。修复 ACP 路径表达式编译超时，CI 改用 macOS 26 工具链，保留严格并发检查。[修复后的基线](https://github.com/zolazhou/Santty/actions/runs/52252503664) 三项通过。Linux 基线 Cargo 25 项，两个 musl 目标均验证静态链接、独立启动、hello、drain 和清理，aarch64 使用 QEMU。
 
-本阶段 Cargo workspace 28 项通过，0 失败，0 忽略。每个线程由一个任务串行处理，连接持有订阅，SQLite v5 保留历史和增量事件。新增独立 daemon 和三类模拟子进程，覆盖并发 ensure、重复订阅、断线重放、审批、提问、模型和权限、切换与恢复、取消、进程故障、空闲回收和 drain。录制回放零差异，未调用付费服务。CI 仅保留 Git 豁免。以下首次 macOS 记录和命令保留作历史基线。
+本阶段 Cargo workspace 28 项通过，0 失败，0 忽略。每个线程由一个任务串行处理，连接持有订阅，SQLite v5 保留历史和增量事件。新增独立 daemon 和三类模拟子进程，覆盖并发 ensure、重复订阅、断线重放、审批、提问、模型和权限、切换与恢复、取消、进程故障、空闲回收和 drain。录制回放零差异，未调用付费服务。[Phase 4 CI](https://github.com/zolazhou/Santty/actions/runs/52254216279) 三项通过，当时仅保留 Git 豁免。以下首次 macOS 记录和命令保留作历史基线。
 
 **2026-12-28 首次 macOS 回归，基线 `origin/main@179b9e1`。Phase 3 退出门禁仍未通过。** macOS 自动化已通过，缺少 iPhone 发现 Linux、扫码并经蜂窝网络切到 Relay 的实测。Rust 仅用于迁移验证。应用继续使用 Swift 服务端，未改生产 target、版本或发布流程。
 
@@ -18,7 +24,8 @@
 | 2 | Swift 写库 → Rust 修改 → Swift 只读及读写重开。Rust 新建 v5 库 → Swift 只读。FTS5、Fork、附件、模型目录、v10 只读观测、Neovim、模型探测 | 本轮所列双向样本全部通过 |
 | 3 | Linux 既有集成测试，macOS 真实 Swift 客户端、Bonjour 回环、配对与撤销、设备持久化、本机 Relay 多路复用与重连、独立真实 `hc connect` | 真机跨主机发现、扫码、Wi-Fi → 蜂窝公网 WSS |
 | 4 | Linux 三协议回放、会话运行时和事件订阅，50/54 RPC、6/7 通知 | macOS 全量外部测试 |
-| 5–6 | 保留 Swift 实现 | Git 工作流、最终一致性验证和发布切换 |
+| 5 | Linux Git 工作流、回合差异和完整路由 | macOS 第二次里程碑终验 |
+| 6 | 未开始 | 发布切换及退役 |
 
 移动端仅授权已接入的方法。管理和 drain 限同 UID 本机连接。更新命令支持本地文件、HTTPS 和回环 HTTP，使用 curl 下载并执行暂存文件检查版本，只能使用可信来源。
 
@@ -47,7 +54,7 @@ macOS 27.3 arm64，Swift 6.4.4、Cargo 1.98.0、hc 0.1.23、Neovim 0.13.0。全�
 - [Apple CryptoKit](https://developer.apple.com/documentation/cryptokit/curve25519/signing/privatekey/signature%28for%3A%29) 明确说明 Ed25519 签名带随机性。固定种子和消息，CryptoKit 对挑战和握手摘要各签两次，两组内部字节均不同。CryptoKit 验证冻结签名、新签名及 dalek 签名，并拒绝篡改消息。Rust 保留 `verify_strict`，另测错误公钥、令牌和重放。随机签名可互验，无法由固定输入复现历史签名字节。未改黄金样本或放宽原门禁。
 - [Apple Compression](https://developer.apple.com/documentation/compression/compression_zlib) 使用 RFC 1951 raw DEFLATE，压缩块没有唯一编码。冻结样本中 zlib-rs 级别 1–4 输出 78 字节，5–6 输出 79，7–9 均与 Apple 的 77 字节完全相同。Rust 选 7，新增压缩密文逐字节断言，保留解密与防篡改检查。签名消息、握手摘要、派生密钥、压缩及未压缩帧均吻合。此结论只覆盖固定向量，不保证任意输入或未来库版本的压缩输出相同。
 
-#### 复跑
+#### 首次 macOS 回归复跑（历史筛选）
 
 仓库根目录需 Rust、Python 3 和 Neovim。macOS 全集另需 Swift 和 hc。每次用新目录，保持 `SANTTY_VERIFY_RUST_ROUNDTRIP_DIR` 贯穿 Cargo 导出和 Swift 校验。仅执行 Cargo 时可不设置此变量。
 
@@ -139,7 +146,7 @@ test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 25
 
 - 本轮用 `cargo zigbuild --locked -p santtyd --target x86_64-unknown-linux-musl` 构建静态调试产物，在禁用网络的 Alpine 3.23 amd64 容器通过 version、start/status、stdio hello v2、Mobile 回环、restart、drain。此前 Linux 两架构静态构建见原记录。本轮未重跑原生 Linux 全套、aarch64 或远端 CI。合入后按 `.github/workflows/rust-contracts.yml` 重跑两架构 Cargo、musl release 和 `SanttyRelay/build.sh`。
 - Phase 4 已移除五个会话相关豁免。运行 `python3 Scripts/check-protocol-parity.py --require-rust --allow-rust-missing git.` 通过 50 个 RPC 和 6 个通知。
-- Phase 5 补 `git.status`、`git.generateCommitMessage`、`git.runStackedAction`、`git.cancelAction` 和 `git.progress`，移除最后一个豁免，跑 Git 工作流差分与全量路由检查。保留真机待验项和签名字节差异，不进入 Phase 6。
+- Phase 5 已实现四个 Git RPC 和 `git.progress`。运行 `python3 Scripts/check-protocol-parity.py --require-rust` 通过全部 54 个 RPC 和 7 个通知。保留真机待验项和签名字节差异。
 
 ## 1. 核心架构决策
 

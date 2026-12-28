@@ -28,6 +28,7 @@ struct Server {
     info: AgentDaemonInfo,
     stop: watch::Sender<bool>,
     store: Arc<Mutex<storage::Store>>,
+    git: Arc<git::Workflow>,
     runtime: Arc<runtime::Manager>,
 }
 struct Socket(PathBuf);
@@ -101,6 +102,7 @@ pub async fn run(p: Paths) -> Result<()> {
         probes: Default::default(),
         info,
         stop,
+        git: Default::default(),
         runtime: runtime::Manager::new(store.clone(), p.socket.clone(), p.idle),
         store,
         mobile: Mutex::new(gateway),
@@ -129,7 +131,7 @@ pub async fn run(p: Paths) -> Result<()> {
     let mut work = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            _ = draining.tick()=>if server.runtime.drained(){break},
+            _ = draining.tick()=>if server.runtime.drained() && server.git.idle().await {break},
             _ = term.recv() => break,
             _ = interrupt.recv() => break,
             _ = shutdown.changed() => break,
@@ -159,6 +161,7 @@ pub async fn run(p: Paths) -> Result<()> {
 }
 #[derive(Default)]
 struct Subscriptions {
+    git: git::Peer,
     runtime: runtime::Peer,
     herdr: herdr::Peer,
     models: Option<watch::Receiver<AgentModelCatalogSnapshot>>,
@@ -180,17 +183,19 @@ impl Server {
         let mut subs = Subscriptions {
             models: None,
             workspace: None,
+            git: Default::default(),
             runtime: Default::default(),
             herdr: Default::default(),
         };
         loop {
             let mut drain = false;
             let response = tokio::select! {
+                Some(v)=subs.git.next()=>v,
                 result=subs.runtime.next()=>result?,
                 push=subs.herdr.next()=>match push?{herdr::Push::Event(v)=>v,herdr::Push::Binary(_)=>continue},
                 line=stream.next()=>{
                     let Some(line)=line else{return Ok(())};
-                    self.request(&line?,&mut subs,&mut drain,true).await?
+                    let Some(v)=self.request(&line?,&mut subs,&mut drain,true).await? else{continue};v
                 }
                 _=heartbeat.tick()=>json!({"jsonrpc":"2.0","method":"daemon.heartbeat","params":{"ts":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()}}),
                 Some(next)=changed(&mut subs.models)=>json!({"jsonrpc":"2.0","method":"models.updated","params":next}),
@@ -214,13 +219,13 @@ impl Server {
         subs: &mut Subscriptions,
         drain: &mut bool,
         local: bool,
-    ) -> Result<Value> {
+    ) -> Result<Option<Value>> {
         let req = match serde_json::from_str::<SanttyDaemonRPCRequest>(line) {
             Ok(req) if req.jsonrpc == "2.0" => req,
             _ => {
-                return Ok(
+                return Ok(Some(
                     json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}),
-                );
+                ));
             }
         };
         let id = req.id;
@@ -230,6 +235,7 @@ impl Server {
         );
         if !local
             && !is_runtime
+            && !req.method.starts_with("git.")
             && !req.method.starts_with("herdr.")
             && !matches!(
                 req.method.as_str(),
@@ -251,11 +257,22 @@ impl Server {
                     | "providers.list"
             )
         {
-            return Ok(
+            return Ok(Some(
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"kind":"unauthorized","message":"Local access required"}}),
-            );
+            ));
         }
         let result = match req.method.as_str() {
+            "git.cancelAction" => self.git.cancel(req.params.unwrap_or_default()).await,
+            "git.status" | "git.generateCommitMessage" | "git.runStackedAction" => {
+                match self
+                    .git
+                    .start(&subs.git, self.store.clone(), req, local)
+                    .await
+                {
+                    Ok(()) => return Ok(None),
+                    Err(e) => Err(e),
+                }
+            }
             "thread.delete" => {
                 let v = req.params.unwrap_or(Value::Null);
                 match self
@@ -296,7 +313,8 @@ impl Server {
             }
             "daemon.hello" => Ok(json!(self.runtime.info(self.info.clone()))),
             "daemon.drain" => {
-                *drain = self.runtime.drain();
+                let git_idle = self.git.drain().await;
+                *drain = self.runtime.drain() && git_idle;
                 Ok(json!(DaemonDrainResult {
                     drainedImmediately: *drain
                 }))
@@ -330,7 +348,7 @@ impl Server {
                 .await?
             }
         };
-        Ok(match result {
+        Ok(Some(match result {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
             Err(e) => {
                 let code = match e.to_string().as_str() {
@@ -343,6 +361,6 @@ impl Server {
                 };
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":e.to_string()}})
             }
-        })
+        }))
     }
 }

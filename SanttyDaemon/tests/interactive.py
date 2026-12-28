@@ -58,6 +58,12 @@ for line in sys.stdin:
         else:
             text = req["message"]
             reply({})
+        if text == "edit":
+            os.rename("old", "new")
+            with open("changed", "a") as f:
+                f.write("added by turn\\n")
+            with open("untracked", "w") as f:
+                f.write("new file\\n")
         if text == "crash":
             sys.exit(2)
         elif text == "hold":

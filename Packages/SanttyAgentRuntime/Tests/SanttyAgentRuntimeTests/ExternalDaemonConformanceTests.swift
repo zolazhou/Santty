@@ -381,7 +381,85 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         }
     }
 
-    // MARK: - 4. Git Workflow RPC + Streaming Progress
+    // MARK: - 4. Offline session and Git workflow RPCs
+
+    func testExternalDaemonSessionReplayWithOfflineACP() async throws {
+        let script = tempDir.appendingPathComponent("offline.py")
+        let source = #"""
+        import json, sys
+        for line in sys.stdin:
+            req = json.loads(line)
+            if "id" not in req:
+                continue
+            method = req.get("method")
+            result = {}
+            if method == "initialize":
+                result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+            elif method in ("session/new", "session/load"):
+                result = {"sessionId": "offline"}
+            elif method == "session/prompt":
+                update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "offline reply"}}
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": "offline", "update": update}}), flush=True)
+                result = {"stopReason": "end_turn"}
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+        """#
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let daemon = try await startExternalDaemon(label: "session")
+        defer { daemon.stop() }
+        let client = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        let observer = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        defer {
+            Task {
+                await client.disconnect()
+                await observer.disconnect()
+            }
+        }
+        let spec = AgentProviderLaunchSpec(
+            providerID: NativeAgentProviderID(rawValue: "offline"), displayName: "Offline",
+            protocolKind: .acp, executableName: "python3", defaultArguments: ["-I", script.path],
+            executableOverridePath: "/usr/bin/python3"
+        )
+        let id = UUID()
+        let ensured = try await client.ensureSession(AgentSessionEnsureRequest(
+            threadID: id, launchSpec: spec, workingDirectory: tempDir.path, permissionMode: .ask
+        ))
+        XCTAssertEqual(ensured.threadID, id)
+        let cursor = try await client.subscribeSession(threadID: id, epoch: nil, afterSeq: nil)
+        XCTAssertNotNil(cursor.initial.snapshot)
+        let request = AgentSessionSendTurnRequest(
+            threadID: id, turnID: "turn-offline", displayText: "test", wireText: "test"
+        )
+        try await client.sendTurn(request)
+        try await client.sendTurn(request)
+        var completed = false
+        for _ in 0..<100 {
+            let replay = try await observer.subscribeSession(
+                threadID: id, epoch: cursor.initial.epoch, afterSeq: cursor.initial.latestSeq
+            )
+            await replay.unsubscribe()
+            XCTAssertNil(replay.initial.snapshot)
+            let events = replay.initial.replayedEvents
+            if events.contains(where: { envelope in
+                if case .turnCompleted = envelope.event { return true }
+                return false
+            }) {
+                let chunks = events.compactMap { envelope -> String? in
+                    if case let .textDelta(_, _, text) = envelope.event { return text }
+                    return nil
+                }
+                XCTAssertEqual(chunks, ["offline reply"])
+                completed = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(completed)
+        await cursor.unsubscribe()
+        try await client.stopSession(threadID: id)
+        let stored = try await observer.loadThread(id: id)
+        XCTAssertEqual(stored?.turns.map(\.id), ["turn-offline"])
+    }
 
     func testExternalDaemonGitStatusAndStackedCommit() async throws {
         let repo = tempDir.appendingPathComponent("git-repo", isDirectory: true)

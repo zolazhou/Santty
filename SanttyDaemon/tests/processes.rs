@@ -18,3 +18,15 @@ fn runtime_lifecycle() {
 fn interactive_providers() {
     run("interactions.py")
 }
+#[test]
+fn git_status_and_commits() {
+    run("git_workflow.py")
+}
+#[test]
+fn git_writers_and_remotes() {
+    run("git_writers.py")
+}
+#[test]
+fn turn_net_changes() {
+    run("turn_changes.py")
+}

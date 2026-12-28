@@ -13,6 +13,7 @@ pub(super) struct Session {
     core: AgentThreadCoreState,
     spec: AgentProviderLaunchSpec,
     provider: Option<Provider>,
+    baseline: Option<git::turn_tracker::Baseline>,
     epoch: u64,
     seq: u64,
     ring: VecDeque<AgentSessionEventEnvelope>,
@@ -49,6 +50,7 @@ impl Session {
             core,
             spec: req.launchSpec,
             provider: None,
+            baseline: None,
             epoch,
             seq: 0,
             ring: VecDeque::new(),
@@ -80,7 +82,7 @@ impl Session {
                         None=>std::future::pending().await,
                     }
                 }=>{
-                    let result=match event{Ok(Some(e))=>self.record(e).await,Ok(None)=>continue,Err(e)=>Err(e)};
+                    let result=match event{Ok(Some(e))=>self.provider_event(e).await,Ok(None)=>continue,Err(e)=>Err(e)};
                     if let Err(e)=result{
                         self.close().await;
                         let _=self.record(Event::Disconnected{reason:Some(e.to_string())}).await;
@@ -153,6 +155,28 @@ impl Session {
                     .then(a.threadID.cmp(&b.threadID))
             })
         })
+    }
+    async fn provider_event(&mut self, event: Event) -> Result<()> {
+        let finished = matches!(
+            event,
+            Event::TurnCompleted { .. } | Event::Error { .. } | Event::Disconnected { .. }
+        );
+        self.record(event).await?;
+        if finished
+            && let Some(baseline) = self.baseline.take()
+            && let Some(turn) = self.core.turns.last()
+        {
+            let turn_id = turn.id.clone();
+            if let Ok(Ok(Some(summary))) = timeout(Duration::from_secs(12), baseline.finish()).await
+            {
+                self.record(Event::TurnChangesSummaryUpdated {
+                    turnID: turn_id,
+                    summary: Some(summary),
+                })
+                .await?;
+            }
+        }
+        Ok(())
     }
     async fn record(&mut self, mut event: Event) -> Result<()> {
         use AgentRuntimeNotableKind as Notable;
@@ -816,6 +840,13 @@ impl Session {
                     &context[offset..]
                 );
             }
+            self.baseline = timeout(
+                Duration::from_secs(12),
+                git::turn_tracker::Baseline::capture(&self.core.workingDirectory),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
             self.record(Event::UserTurnSubmitted {
                 turnID: p.turnID.clone(),
                 text: p.displayText,

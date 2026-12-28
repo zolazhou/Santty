@@ -24,8 +24,8 @@ jobs:
       TARGET: ${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
-      - name: Check implemented routes through Phase 4
-        run: python3 Scripts/check-protocol-parity.py --require-rust --allow-rust-missing git.
+      - name: Check all daemon routes and notifications
+        run: python3 Scripts/check-protocol-parity.py --require-rust
       - run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools neovim
@@ -61,10 +61,10 @@ jobs:
           export SANTTYD_BIN="$PWD/target/debug/santtyd"
           # Hosted runners have no hc. The full milestone also requires a private real hc session.
           swift test --package-path Packages/SanttyAgentRuntime \
-            --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)' \
+            --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay|GitStatus|SessionReplay)' \
             --filter 'MobileGatewayTests.test(Authenticated|BonjourDiscovery|ServerManaged|WebSocketGateway)' \
             --filter 'RelayTunnelTests|ProtocolCorpusExporterTests.testVerifyCommittedProtocolCorpus' \
             --filter 'SanttyDaemonRuntimeTests.test(UploadFetch|StdioConnect|ProvidersList|DaemonCLI|ReadWorkspaceFile)' \
             2>&1 | tee "$root/swift.log"
-          test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 18
+          test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 20
           ! grep -q '^Test Case .* skipped' "$root/swift.log"

@@ -312,6 +312,7 @@ impl Stream {
         let mut subs = Subscriptions {
             models: None,
             workspace: None,
+            git: Default::default(),
             runtime: Default::default(),
             herdr: Default::default(),
         };
@@ -322,6 +323,7 @@ impl Stream {
                     if status.is_err() { break }
                     continue
                 }
+                Some(v)=subs.git.next()=>v,
                 result=subs.runtime.next()=>result?,
                 push = subs.herdr.next() => match push? {
                     herdr::Push::Event(event) => event,
@@ -333,7 +335,7 @@ impl Stream {
                 raw = self.receive() => {
                     let (kind, data) = cipher.open(&raw?).map_err(anyhow::Error::msg)?;
                     match kind {
-                        16 => s.request(std::str::from_utf8(&data)?, &mut subs, &mut false, false).await?,
+                        16 => match s.request(std::str::from_utf8(&data)?, &mut subs, &mut false, false).await?{Some(v)=>v,None=>continue},
                         17 => { subs.herdr.forward(&data).await?; continue }
                         18 => {
                             self.send(cipher.seal(19, &data).map_err(anyhow::Error::msg)?).await?;
