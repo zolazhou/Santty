@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use ed25519_dalek::SigningKey;
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use rand::{Rng, rngs::OsRng};
 use santty_daemon_proto::UnixMsI64;
 use santty_relay_proto::{decode_base64url, derive_relay_host_id, encode_base64url};
@@ -87,6 +87,23 @@ fn address_priority(ip: std::net::Ipv4Addr, name: &str) -> Option<u8> {
         },
     )
 }
+// A gateway bound to the Wi-Fi address must be discoverable there without
+// advertising other addresses (especially a simultaneous VPN or tailnet).
+fn mdns_interface(
+    host: &str,
+    mut interfaces: impl Iterator<Item = (std::net::IpAddr, String)>,
+) -> Option<IfKind> {
+    match host {
+        "0.0.0.0" => Some(IfKind::All),
+        "127.0.0.1" => Some(IfKind::LoopbackV4),
+        _ => {
+            let ip = host.parse::<std::net::Ipv4Addr>().ok()?;
+            let (addr, name) = interfaces.find(|(addr, _)| *addr == ip)?;
+            (address_priority(ip, &name) == Some(0)).then_some(IfKind::Addr(addr))
+        }
+    }
+}
+
 struct Pairing {
     code: String,
     expires: UnixMsI64,
@@ -256,10 +273,17 @@ impl Gateway {
         }
     }
     fn advertise(&self) -> Result<ServiceDaemon> {
+        let interfaces = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|iface| iface.is_oper_up())
+            .map(|iface| (iface.ip(), iface.name));
+        let scope = mdns_interface(&self.config.bind_host, interfaces)
+            .context("Not a local discovery interface")?;
         let service = ServiceDaemon::new()?;
-        if self.config.bind_host == "127.0.0.1" {
-            service.disable_interface(mdns_sd::IfKind::All)?;
-            service.enable_interface(mdns_sd::IfKind::LoopbackV4)?;
+        if !matches!(scope, IfKind::All) {
+            service.disable_interface(IfKind::All)?;
+            service.enable_interface(scope)?;
         }
         let host = format!("santty-{}.local.", self.config.id);
         let properties = [("hid", self.config.id.as_str()), ("v", "2")];
@@ -359,9 +383,7 @@ impl Gateway {
                     .map(|d| d.summary.id.clone())
                     .collect(),
             );
-            if matches!(self.config.bind_host.as_str(), "0.0.0.0" | "127.0.0.1") {
-                self.mdns = self.advertise().ok()
-            }
+            self.mdns = self.advertise().ok();
             let app = routes(server);
             self.task = Some(tokio::spawn(async move {
                 let _ = axum::serve(listener, app).await;
@@ -627,6 +649,29 @@ mod tests {
             assert_eq!(priority(ip, name), Some(rank as u8));
         }
     }
+    #[test]
+    fn discover_bound_lan_only() {
+        let wifi = "10.3.0.19".parse::<std::net::IpAddr>().unwrap();
+        let scope = |host: &str| {
+            mdns_interface(
+                host,
+                [
+                    (wifi, "en0".to_owned()),
+                    ("100.98.75.80".parse().unwrap(), "tailscale0".to_owned()),
+                    ("10.0.0.2".parse().unwrap(), "utun2".to_owned()),
+                    ("172.17.0.1".parse().unwrap(), "docker0".to_owned()),
+                ]
+                .into_iter(),
+            )
+        };
+        assert!(matches!(scope("10.3.0.19"), Some(IfKind::Addr(ip)) if ip == wifi));
+        for host in ["100.98.75.80", "10.0.0.2", "172.17.0.1", "10.3.0.21"] {
+            assert!(scope(host).is_none(), "{host}");
+        }
+        assert!(matches!(scope("0.0.0.0"), Some(IfKind::All)));
+        assert!(matches!(scope("127.0.0.1"), Some(IfKind::LoopbackV4)));
+    }
+
     #[test]
     fn discover_loopback() -> Result<()> {
         use mdns_sd::{IfKind, ServiceEvent};
