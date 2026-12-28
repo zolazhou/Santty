@@ -2353,6 +2353,8 @@ final class WorkspaceViewControllerTests: XCTestCase {
                         "pane.resize.right",
                         "pane.focus.previous",
                         "pane.focus.next",
+                        "pane.history.previous",
+                        "pane.history.next",
                         "pane.focus.left",
                         "pane.focus.right",
                         "pane.focus.above",
@@ -2372,11 +2374,17 @@ final class WorkspaceViewControllerTests: XCTestCase {
                         "tab.rename",
                         "tab.focus.previous",
                         "tab.focus.next",
+                        "tab.history.previous",
+                        "tab.history.next",
                     ]
                 )
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.new" })?.shortcut, "⌘T")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.previous" })?.shortcut, "⌘[")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.next" })?.shortcut, "⌘]")
+                XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.history.previous" })?.shortcut, "⌘O")
+                XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.history.next" })?.shortcut, "⌘I")
+                XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.history.previous" })?.shortcut, "⇧⌘O")
+                XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.history.next" })?.shortcut, "⇧⌘I")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.left" })?.shortcut, "⌃H")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.right" })?.shortcut, "⌃L")
                 XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.above" })?.shortcut, "⌃K")
@@ -2404,6 +2412,10 @@ final class WorkspaceViewControllerTests: XCTestCase {
             let controller = Self.makeController()
 
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.next" })?.isEnabled, false)
+            XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.history.previous" })?.isEnabled, false)
+            XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.history.next" })?.isEnabled, false)
+            XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.history.previous" })?.isEnabled, false)
+            XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "tab.history.next" })?.isEnabled, false)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.focus.left" })?.isEnabled, false)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.resize.equalize" })?.isEnabled, false)
             XCTAssertEqual(controller.debugCommandSnapshots.first(where: { $0.id == "pane.resize.left" })?.isEnabled, false)

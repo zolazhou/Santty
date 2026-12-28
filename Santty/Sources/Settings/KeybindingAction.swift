@@ -14,6 +14,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
     case movePaneDividerRight
     case focusPreviousPane
     case focusNextPane
+    case navigatePreviousPane
+    case navigateNextPane
     case focusLeftPane
     case focusRightPane
     case focusAbovePane
@@ -42,6 +44,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
     case closeTab
     case focusPreviousTab
     case focusNextTab
+    case navigatePreviousTab
+    case navigateNextTab
 
     var id: String { rawValue }
 
@@ -73,6 +77,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "pane.focus.previous"
         case .focusNextPane:
             "pane.focus.next"
+        case .navigatePreviousPane:
+            "pane.history.previous"
+        case .navigateNextPane:
+            "pane.history.next"
         case .focusLeftPane:
             "pane.focus.left"
         case .focusRightPane:
@@ -123,6 +131,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "tab.focus.previous"
         case .focusNextTab:
             "tab.focus.next"
+        case .navigatePreviousTab:
+            "tab.history.previous"
+        case .navigateNextTab:
+            "tab.history.next"
         }
     }
 
@@ -154,6 +166,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Focus Previous Pane"
         case .focusNextPane:
             "Focus Next Pane"
+        case .navigatePreviousPane:
+            "Go to Previous Pane"
+        case .navigateNextPane:
+            "Go to Next Pane"
         case .focusLeftPane:
             "Focus Left Pane"
         case .focusRightPane:
@@ -204,6 +220,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Previous Tab"
         case .focusNextTab:
             "Next Tab"
+        case .navigatePreviousTab:
+            "Go to Previous Tab"
+        case .navigateNextTab:
+            "Go to Next Tab"
         }
     }
 
@@ -214,14 +234,16 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Application"
         case .splitPaneHorizontally, .splitPaneVertically, .equalizePaneSplits,
             .movePaneDividerUp, .movePaneDividerDown, .movePaneDividerLeft,
-            .movePaneDividerRight, .focusPreviousPane, .focusNextPane, .focusLeftPane,
+            .movePaneDividerRight, .focusPreviousPane, .focusNextPane,
+            .navigatePreviousPane, .navigateNextPane, .focusLeftPane,
             .focusRightPane, .focusAbovePane, .focusBelowPane, .movePaneLeft,
             .movePaneRight, .movePaneUp, .movePaneDown, .newAgentSessionPane,
             .openComposerPalette, .newBrowserPane, .focusBrowserLocation,
             .convertPaneToBrowser, .convertPaneToTerminal, .toggleFloatingPane, .detachPane,
             .attachDetachedPane, .enterScrollMode, .autoResizePane, .closePane:
             "Panes"
-        case .newTab, .renameTab, .closeTab, .focusPreviousTab, .focusNextTab:
+        case .newTab, .renameTab, .closeTab, .focusPreviousTab, .focusNextTab,
+            .navigatePreviousTab, .navigateNextTab:
             "Tabs"
         }
     }
@@ -252,6 +274,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .init(.leftBracket, modifiers: [.command])
         case .focusNextPane:
             .init(.rightBracket, modifiers: [.command])
+        case .navigatePreviousPane:
+            .init(.o, modifiers: [.command])
+        case .navigateNextPane:
+            .init(.i, modifiers: [.command])
         case .focusLeftPane:
             .init(.h, modifiers: [.control])
         case .focusRightPane:
@@ -292,6 +318,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .init(.leftBracket, modifiers: [.command, .shift])
         case .focusNextTab:
             .init(.rightBracket, modifiers: [.command, .shift])
+        case .navigatePreviousTab:
+            .init(.o, modifiers: [.command, .shift])
+        case .navigateNextTab:
+            .init(.i, modifiers: [.command, .shift])
         }
     }
 

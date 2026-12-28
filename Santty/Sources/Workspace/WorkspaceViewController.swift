@@ -152,6 +152,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private let sidebar = WindowSidebarState()
     private var sidebarIsFocused = false
     private var windowFocusHistory: [PaneID] = []
+    private var paneNavigationHistory = NavigationHistory<PaneID>()
+    private var tabNavigationHistory = NavigationHistory<UUID>()
+    private var paneNavigationHistorySuppressionDepth = 0
+    private var tabNavigationHistorySuppressionDepth = 0
     private var sidebarMouseMonitor: Any?
     private var visibleTiledPaneCount: Int {
         (selectedTabState?.tiledPaneIDsInTraversalOrder.count ?? 0) + (sidebar.isVisible ? sidebar.tab.tiledPaneIDsInTraversalOrder.count : 0)
@@ -587,6 +591,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             focusedScrollModePane?.canEnterScrollMode == true
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)):
             focusedPaneIsTiled && (activePaneTab?.tiledPaneIDsInTraversalOrder.count ?? 0) > 1
+        case #selector(navigatePreviousPane(_:)):
+            canNavigatePreviousPane
+        case #selector(navigateNextPane(_:)):
+            canNavigateNextPane
         case #selector(focusLeftPane(_:)), #selector(focusRightPane(_:)),
             #selector(focusAbovePane(_:)), #selector(focusBelowPane(_:)):
             focusedPaneIsTiled && visibleTiledPaneCount > 1
@@ -601,6 +609,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             selectedTabState != nil
         case #selector(focusNextTab(_:)), #selector(focusPreviousTab(_:)):
             tabs.count > 1
+        case #selector(navigatePreviousTab(_:)):
+            canNavigatePreviousTab
+        case #selector(navigateNextTab(_:)):
+            canNavigateNextTab
         case #selector(focusTabAtIndex(_:)):
             tabs.indices.contains(menuItem.tag)
         default:
@@ -1141,6 +1153,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         focusPane(withID: previousPaneID)
     }
 
+    @objc func navigatePreviousPane(_: Any?) {
+        navigatePaneHistory(forward: false)
+    }
+
+    @objc func navigateNextPane(_: Any?) {
+        navigatePaneHistory(forward: true)
+    }
+
     @objc func focusLeftPane(_: Any?) {
         focusPane(in: .left)
     }
@@ -1257,6 +1277,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         selectTab(withID: tabs[previousIndex].id)
     }
 
+    @objc func navigatePreviousTab(_: Any?) {
+        navigateTabHistory(forward: false)
+    }
+
+    @objc func navigateNextTab(_: Any?) {
+        navigateTabHistory(forward: true)
+    }
+
     @objc func focusTabAtIndex(_ sender: Any?) {
         let index: Int
         if let menuItem = sender as? NSMenuItem {
@@ -1275,6 +1303,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         tabs = [initialTabState]
         selectedTabID = initialTabState.id
         workspacePersistenceActivated = true
+        recordCurrentNavigationState()
         rebuildWorkspaceLayout()
         scheduleWorkspaceSave()
     }
@@ -2019,6 +2048,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
         if tabState === sidebar.tab {
             guard let result = tabState.layoutNode?.closingPane(paneID) else { return }
+            let wasSidebarFocused = sidebarIsFocused
             leaveFloatingPane(in: tabState, animated: false, reapplyAutoZoom: false)
             removePaneControllerState(for: paneID, in: tabState)
             tabState.layoutNode = result.root
@@ -2026,6 +2056,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 tabState.focusedPaneID = result.promotedPaneID ?? result.root?.firstPaneID
             }
             if result.root == nil { sidebar.isVisible = false; sidebarIsFocused = false }
+            pruneNavigationHistory()
+            if wasSidebarFocused {
+                recordFocusedPaneNavigation()
+            }
             rebuildSidebar()
             applyFocusedPaneResponder()
             return
@@ -2045,6 +2079,11 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 if forCLI { cliRemoveEmptyTab(tabState) }
                 else { closeTab(withID: tabState.id, bypassTabConfirmation: true) }
                 return
+            }
+
+            pruneNavigationHistory()
+            if tabState.id == selectedTabID && !sidebarIsFocused {
+                recordFocusedPaneNavigation()
             }
 
             if tabState.id == selectedTabID {
@@ -2073,6 +2112,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             }
             if let focusedPaneID = tabState.focusedPaneID {
                 tabState.markPaneFocused(focusedPaneID)
+            }
+            pruneNavigationHistory()
+            if tabState.id == selectedTabID && !sidebarIsFocused {
+                recordFocusedPaneNavigation()
             }
             if tabState.id == selectedTabID {
                 rebuildWorkspaceLayout(applyAutoZoomAnimated: true)
@@ -2472,6 +2515,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         cancelPaneNameReveal()
 
         if tabID == selectedTabID {
+            recordCurrentNavigationState()
             if let selectedTabState {
                 startPaneControllersIfNeeded(in: selectedTabState)
             }
@@ -2490,6 +2534,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
 
         selectedTabID = tabID
+        recordCurrentNavigationState()
         rebuildWorkspaceLayout()
 
         if let selectedTabState {
@@ -2566,10 +2611,12 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         }
 
         tabs.remove(at: index)
+        pruneNavigationHistory()
 
         if wasSelected {
             let nextIndex = min(index, tabs.count - 1)
             selectedTabID = tabs[nextIndex].id
+            recordCurrentNavigationState()
             rebuildWorkspaceLayout()
             if let selectedTabState {
                 startPaneControllersIfNeeded(in: selectedTabState)
@@ -2688,6 +2735,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         tabState.detachedPaneIDs.append(paneID)
         tabState.focusedPaneID = closePaneResult.promotedPaneID.flatMap { tabState.isPaneTiled($0) ? $0 : nil } ?? tabState.lastFocusedTiledPaneID
         tabState.removePaneFromFocusHistory(paneID)
+        recordFocusedPaneNavigation()
         if animated {
             animatingDetachedPaneIDs.insert(paneID)
         }
@@ -2764,6 +2812,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
         tabState.focusedPaneID = paneID
         tabState.markPaneFocused(paneID)
+        recordFocusedPaneNavigation(paneID)
         rebuildWorkspaceLayout(applyAutoZoomAnimated: true)
     }
 
@@ -2814,6 +2863,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         restoreActiveAutoZoom(in: tabState, animated: animated)
         tabState.activeDetachedPaneID = paneID
         tabState.focusedPaneID = paneID
+        recordFocusedPaneNavigation(paneID)
 
         if animated {
             animatingDetachedPaneIDs.insert(paneID)
@@ -2924,6 +2974,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
         tabState.activeDetachedPaneID = nil
         tabState.focusedPaneID = tabState.lastFocusedTiledPaneID
+        recordFocusedPaneNavigation()
         rootView.removeFloatingPaneView()
         rootView.setCustomFloatingPaneSize(nil)
         if reapplyAutoZoom {
@@ -3689,6 +3740,20 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 perform: { [weak self] in self?.focusNextPane(nil) }
             ),
             AppCommand(
+                id: "pane.history.previous",
+                title: "Go to Previous Pane",
+                shortcut: KeybindingSettings.displayShortcut(for: .navigatePreviousPane),
+                isEnabled: canNavigatePreviousPane,
+                perform: { [weak self] in self?.navigatePreviousPane(nil) }
+            ),
+            AppCommand(
+                id: "pane.history.next",
+                title: "Go to Next Pane",
+                shortcut: KeybindingSettings.displayShortcut(for: .navigateNextPane),
+                isEnabled: canNavigateNextPane,
+                perform: { [weak self] in self?.navigateNextPane(nil) }
+            ),
+            AppCommand(
                 id: "pane.focus.left",
                 title: "Focus Left Pane",
                 shortcut: KeybindingSettings.displayShortcut(for: .focusLeftPane),
@@ -3820,6 +3885,20 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 shortcut: KeybindingSettings.displayShortcut(for: .focusNextTab),
                 isEnabled: tabs.count > 1,
                 perform: { [weak self] in self?.focusNextTab(nil) }
+            ),
+            AppCommand(
+                id: "tab.history.previous",
+                title: "Go to Previous Tab",
+                shortcut: KeybindingSettings.displayShortcut(for: .navigatePreviousTab),
+                isEnabled: canNavigatePreviousTab,
+                perform: { [weak self] in self?.navigatePreviousTab(nil) }
+            ),
+            AppCommand(
+                id: "tab.history.next",
+                title: "Go to Next Tab",
+                shortcut: KeybindingSettings.displayShortcut(for: .navigateNextTab),
+                isEnabled: canNavigateNextTab,
+                perform: { [weak self] in self?.navigateNextTab(nil) }
             ),
         ]
     }
@@ -4446,7 +4525,9 @@ extension WorkspaceViewController {
                     } else { remote = nil }
                     if let workspace = localWorkspaceStates.first(where: { $0.kind == .herdr && $0.remote?.id == remote?.id }) {
                         guard allWorkspaceTabs.count < 64 else { throw CLIError("Workspace tab limit reached") }
-                        selectLocalWorkspace(workspace.id)
+                        withSuppressedNavigationHistory(pane: true, tab: true) {
+                            selectLocalWorkspace(workspace.id)
+                        }
                         let pane = makeTerminalPaneController(workingDirectory: terminal.cwd, binding: binding, viewerOnly: true)
                         let tab = makeTabState(startImmediately: false, terminal: pane)
                         tabs.append(tab); selectedTabID = tab.id
@@ -5249,8 +5330,10 @@ extension WorkspaceViewController {
             otherLocalWorkspaces.removeFirst()
             localWorkspaceID = next.id; localWorkspaceName = next.name; workspaceKind = next.kind; workspaceRemote = next.remote
             tabs = next.tabs; selectedTabID = next.selectedTabID
+            pruneNavigationHistory()
         } else {
             localWorkspaceID = UUID(); localWorkspaceName = "Default"; workspaceKind = .local; workspaceRemote = nil
+            pruneNavigationHistory()
             createInitialTab()
         }
         finishLocalWorkspaceSwitch()
@@ -5260,10 +5343,16 @@ extension WorkspaceViewController {
         guard !isClosingWindow else { return }
         guard closingHerdrPaneIDs.isEmpty else { return }
         guard id == localWorkspaceID || otherLocalWorkspaces.contains(where: { $0.id == id }) else { return }
+        let changedRegion = sidebarIsFocused
         sidebarIsFocused = false
         updatePanePresentation(in: sidebar.tab)
         guard id != localWorkspaceID,
-              let index = otherLocalWorkspaces.firstIndex(where: { $0.id == id }) else { return }
+              let index = otherLocalWorkspaces.firstIndex(where: { $0.id == id }) else {
+            if changedRegion {
+                recordFocusedPaneNavigation()
+            }
+            return
+        }
         suspendLocalWorkspacePresentation()
         let next = otherLocalWorkspaces.remove(at: index)
         otherLocalWorkspaces.append(.init(id: localWorkspaceID, name: localWorkspaceName, kind: workspaceKind, remote: workspaceRemote, tabs: tabs, selectedTabID: selectedTabID))
@@ -5285,6 +5374,7 @@ extension WorkspaceViewController {
 
     private func finishLocalWorkspaceSwitch() {
         cancelPaneNameReveal()
+        recordCurrentNavigationState()
         refreshWorkspacePicker()
         rebuildWorkspaceLayout()
         if hasAppeared, let tab = selectedTabState { startPaneControllersIfNeeded(in: tab) }
@@ -5529,6 +5619,8 @@ extension WorkspaceViewController {
         workspacePersistenceActivated = !tabs.isEmpty
         if tabs.isEmpty { createInitialTab() }
         else { rebuildWorkspaceLayout() }
+        tabNavigationHistory.reset(to: selectedTabID)
+        paneNavigationHistory.reset(to: activePaneTab?.focusedPaneID)
         refreshWorkspacePicker()
         reconcileNativeAgents()
         updateAgentPresentation()
@@ -5663,10 +5755,199 @@ extension WorkspaceViewController {
             rootView.toolbarView.showNavigationStatus("The selected tab or pane no longer exists")
             return
         }
-        selectLocalWorkspace(workspaceID)
-        if let tabID { selectTab(withID: tabID) }
-        if let paneID { handlePaneFocusRequest(withID: paneID) }
+        withSuppressedNavigationHistory(pane: true, tab: true) {
+            selectLocalWorkspace(workspaceID)
+            if let tabID { selectTab(withID: tabID) }
+            if let paneID { handlePaneFocusRequest(withID: paneID) }
+        }
+        recordCurrentNavigationState()
         rootView.toolbarView.showNavigationStatus(nil)
+    }
+
+    // MARK: Focus & tab navigation history
+
+    private func withSuppressedNavigationHistory<T>(
+        pane: Bool = false,
+        tab: Bool = false,
+        _ body: () -> T
+    ) -> T {
+        if pane { paneNavigationHistorySuppressionDepth += 1 }
+        if tab { tabNavigationHistorySuppressionDepth += 1 }
+        defer {
+            if pane { paneNavigationHistorySuppressionDepth -= 1 }
+            if tab { tabNavigationHistorySuppressionDepth -= 1 }
+        }
+        return body()
+    }
+
+    private func paneLocation(for paneID: PaneID) -> (workspaceID: UUID?, tab: WorkspaceTabState)? {
+        if sidebar.tab.containsPane(withID: paneID) {
+            return (nil, sidebar.tab)
+        }
+        if let tab = tabs.first(where: { $0.containsPane(withID: paneID) }) {
+            return (localWorkspaceID, tab)
+        }
+        for workspace in otherLocalWorkspaces {
+            if let tab = workspace.tabs.first(where: { $0.containsPane(withID: paneID) }) {
+                return (workspace.id, tab)
+            }
+        }
+        return nil
+    }
+
+    private func tabLocation(for tabID: UUID) -> (workspaceID: UUID, tab: WorkspaceTabState)? {
+        if let tab = tabs.first(where: { $0.id == tabID }) {
+            return (localWorkspaceID, tab)
+        }
+        for workspace in otherLocalWorkspaces {
+            if let tab = workspace.tabs.first(where: { $0.id == tabID }) {
+                return (workspace.id, tab)
+            }
+        }
+        return nil
+    }
+
+    private func paneExists(_ paneID: PaneID) -> Bool {
+        paneLocation(for: paneID) != nil
+    }
+
+    private func tabExists(_ tabID: UUID) -> Bool {
+        tabLocation(for: tabID) != nil
+    }
+
+    private func recordFocusedPaneNavigation(_ paneID: PaneID? = nil) {
+        guard paneNavigationHistorySuppressionDepth == 0 else { return }
+        guard let id = paneID ?? activePaneTab?.focusedPaneID, paneExists(id) else { return }
+        paneNavigationHistory.record(id)
+    }
+
+    private func recordSelectedTabNavigation(_ tabID: UUID? = nil) {
+        guard tabNavigationHistorySuppressionDepth == 0 else { return }
+        guard let id = tabID ?? selectedTabID, tabExists(id) else { return }
+        tabNavigationHistory.record(id)
+    }
+
+    private func recordCurrentNavigationState() {
+        recordSelectedTabNavigation()
+        recordFocusedPaneNavigation()
+    }
+
+    private func pruneNavigationHistory() {
+        paneNavigationHistory.prune(isValid: paneExists)
+        tabNavigationHistory.prune(isValid: tabExists)
+    }
+
+    private var canNavigatePreviousPane: Bool {
+        guard !isClosingWindow, view.window?.attachedSheet == nil,
+            let targetID = paneNavigationHistory.peekBack(isValid: paneExists),
+            let location = paneLocation(for: targetID)
+        else { return false }
+        if let workspaceID = location.workspaceID, workspaceID != localWorkspaceID, !closingHerdrPaneIDs.isEmpty {
+            return false
+        }
+        return true
+    }
+
+    private var canNavigateNextPane: Bool {
+        guard !isClosingWindow, view.window?.attachedSheet == nil,
+            let targetID = paneNavigationHistory.peekForward(isValid: paneExists),
+            let location = paneLocation(for: targetID)
+        else { return false }
+        if let workspaceID = location.workspaceID, workspaceID != localWorkspaceID, !closingHerdrPaneIDs.isEmpty {
+            return false
+        }
+        return true
+    }
+
+    private var canNavigatePreviousTab: Bool {
+        guard !isClosingWindow, view.window?.attachedSheet == nil,
+            let targetID = tabNavigationHistory.peekBack(isValid: tabExists),
+            let location = tabLocation(for: targetID)
+        else { return false }
+        if location.workspaceID != localWorkspaceID, !closingHerdrPaneIDs.isEmpty {
+            return false
+        }
+        return true
+    }
+
+    private var canNavigateNextTab: Bool {
+        guard !isClosingWindow, view.window?.attachedSheet == nil,
+            let targetID = tabNavigationHistory.peekForward(isValid: tabExists),
+            let location = tabLocation(for: targetID)
+        else { return false }
+        if location.workspaceID != localWorkspaceID, !closingHerdrPaneIDs.isEmpty {
+            return false
+        }
+        return true
+    }
+
+    private func navigatePaneHistory(forward: Bool) {
+        guard !isClosingWindow, view.window?.attachedSheet == nil else { return }
+        let candidate = forward
+            ? paneNavigationHistory.peekForward(isValid: paneExists)
+            : paneNavigationHistory.peekBack(isValid: paneExists)
+        guard let targetPaneID = candidate,
+            let location = paneLocation(for: targetPaneID)
+        else { return }
+        if let workspaceID = location.workspaceID, workspaceID != localWorkspaceID, !closingHerdrPaneIDs.isEmpty {
+            return
+        }
+
+        _ = forward
+            ? paneNavigationHistory.goForward(isValid: paneExists)
+            : paneNavigationHistory.goBack(isValid: paneExists)
+
+        withSuppressedNavigationHistory(pane: true, tab: true) {
+            if location.tab === sidebar.tab {
+                if !sidebar.isVisible {
+                    sidebar.isVisible = true
+                    rebuildSidebar()
+                }
+                focusSidebarPane(targetPaneID)
+            } else if let workspaceID = location.workspaceID {
+                if workspaceID != localWorkspaceID {
+                    selectLocalWorkspace(workspaceID)
+                }
+                if location.tab.id != selectedTabID {
+                    selectTab(withID: location.tab.id)
+                }
+                handlePaneFocusRequest(withID: targetPaneID)
+            }
+        }
+
+        if location.tab !== sidebar.tab {
+            recordSelectedTabNavigation()
+        }
+    }
+
+    private func navigateTabHistory(forward: Bool) {
+        guard !isClosingWindow, view.window?.attachedSheet == nil else { return }
+        let candidate = forward
+            ? tabNavigationHistory.peekForward(isValid: tabExists)
+            : tabNavigationHistory.peekBack(isValid: tabExists)
+        guard let targetTabID = candidate,
+            let location = tabLocation(for: targetTabID)
+        else { return }
+        if location.workspaceID != localWorkspaceID, !closingHerdrPaneIDs.isEmpty {
+            return
+        }
+
+        _ = forward
+            ? tabNavigationHistory.goForward(isValid: tabExists)
+            : tabNavigationHistory.goBack(isValid: tabExists)
+
+        withSuppressedNavigationHistory(pane: true, tab: true) {
+            if location.workspaceID != localWorkspaceID {
+                selectLocalWorkspace(location.workspaceID)
+            }
+            if targetTabID != selectedTabID {
+                selectTab(withID: targetTabID)
+            } else if sidebarIsFocused {
+                focusMainRegion()
+            }
+        }
+
+        recordFocusedPaneNavigation()
     }
 
     // MARK: Window sidebar
@@ -5674,6 +5955,7 @@ extension WorkspaceViewController {
     private func recordWindowFocus(_ paneID: PaneID) {
         windowFocusHistory.removeAll { id in id == paneID || !paneOwnerTabs.contains(where: { $0.containsPane(withID: id) }) }
         windowFocusHistory.insert(paneID, at: 0)
+        recordFocusedPaneNavigation(paneID)
     }
 
     private func focusSidebarPane(_ paneID: PaneID) {
@@ -5695,6 +5977,7 @@ extension WorkspaceViewController {
 
     private func focusMainRegion() {
         sidebarIsFocused = false
+        recordFocusedPaneNavigation()
         updatePanePresentation(in: sidebar.tab)
         if let selectedTabState { updatePanePresentation(in: selectedTabState) }
         applyFocusedPaneResponder()
@@ -6061,17 +6344,24 @@ extension WorkspaceViewController {
     }
 
     private func cliFocus(_ id: PaneID, tab: WorkspaceTabState, owner: LocalWorkspaceState?, activate: Bool) {
-        if let owner {
-            if owner.id != localWorkspaceID { selectLocalWorkspace(owner.id) }
-            if tab.id != selectedTabID { selectTab(withID: tab.id) }
+        withSuppressedNavigationHistory(pane: true, tab: true) {
+            if let owner {
+                if owner.id != localWorkspaceID { selectLocalWorkspace(owner.id) }
+                if tab.id != selectedTabID { selectTab(withID: tab.id) }
+            }
+            if tab === sidebar.tab, !sidebar.isVisible {
+                sidebar.isVisible = true
+                rebuildSidebar()
+            }
+            handlePaneFocusRequest(withID: id)
+            // An already-focused pane in an inactive app still needs its responder.
+            applyFocusedPaneResponder()
         }
-        if tab === sidebar.tab, !sidebar.isVisible {
-            sidebar.isVisible = true
-            rebuildSidebar()
+        if tab === sidebar.tab {
+            recordFocusedPaneNavigation(id)
+        } else {
+            recordCurrentNavigationState()
         }
-        handlePaneFocusRequest(withID: id)
-        // An already-focused pane in an inactive app still needs its responder.
-        applyFocusedPaneResponder()
         if activate { view.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
         scheduleWorkspaceSave()
     }
@@ -6083,6 +6373,7 @@ extension WorkspaceViewController {
             else if otherLocalWorkspaces[index].selectedTabID == tab.id {
                 otherLocalWorkspaces[index].selectedTabID = otherLocalWorkspaces[index].tabs.first?.id
             }
+            pruneNavigationHistory()
             refreshWorkspacePicker()
         } else {
             tabs.removeAll { $0 === tab }
@@ -6090,13 +6381,19 @@ extension WorkspaceViewController {
                 otherLocalWorkspaces.removeFirst()
                 localWorkspaceID = next.id; localWorkspaceName = next.name; workspaceKind = next.kind; workspaceRemote = next.remote
                 tabs = next.tabs; selectedTabID = next.selectedTabID
+                pruneNavigationHistory()
                 finishLocalWorkspaceSwitch()
             } else if tabs.isEmpty {
                 selectedTabID = nil
+                pruneNavigationHistory()
                 cliWindowClosePending = true
             } else if selectedTabID == tab.id {
                 selectedTabID = tabs.first?.id
+                pruneNavigationHistory()
+                recordCurrentNavigationState()
                 rebuildWorkspaceLayout()
+            } else {
+                pruneNavigationHistory()
             }
         }
         scheduleWorkspaceSave()

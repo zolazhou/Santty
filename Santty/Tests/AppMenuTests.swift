@@ -25,7 +25,29 @@ final class AppMenuTests: XCTestCase {
             selector: #selector(WorkspaceViewController.openComposerPalette(_:)))
     }
 
-    private func assertConfigurableShortcut(_ action: KeybindingAction, title: String, selector: Selector) throws {
+    func testNavigationHistoryMenuAndPaletteUseConfigurableShortcuts() throws {
+        XCTAssertEqual(KeybindingAction.navigatePreviousPane.defaultShortcut, .init(.o, modifiers: [.command]))
+        XCTAssertEqual(KeybindingAction.navigatePreviousPane.groupTitle, "Panes")
+        try assertConfigurableShortcut(.navigatePreviousPane, title: "Go to Previous Pane",
+            selector: #selector(WorkspaceViewController.navigatePreviousPane(_:)), menuTitle: "Pane")
+
+        XCTAssertEqual(KeybindingAction.navigateNextPane.defaultShortcut, .init(.i, modifiers: [.command]))
+        XCTAssertEqual(KeybindingAction.navigateNextPane.groupTitle, "Panes")
+        try assertConfigurableShortcut(.navigateNextPane, title: "Go to Next Pane",
+            selector: #selector(WorkspaceViewController.navigateNextPane(_:)), menuTitle: "Pane")
+
+        XCTAssertEqual(KeybindingAction.navigatePreviousTab.defaultShortcut, .init(.o, modifiers: [.command, .shift]))
+        XCTAssertEqual(KeybindingAction.navigatePreviousTab.groupTitle, "Tabs")
+        try assertConfigurableShortcut(.navigatePreviousTab, title: "Go to Previous Tab",
+            selector: #selector(WorkspaceViewController.navigatePreviousTab(_:)), menuTitle: "Tab")
+
+        XCTAssertEqual(KeybindingAction.navigateNextTab.defaultShortcut, .init(.i, modifiers: [.command, .shift]))
+        XCTAssertEqual(KeybindingAction.navigateNextTab.groupTitle, "Tabs")
+        try assertConfigurableShortcut(.navigateNextTab, title: "Go to Next Tab",
+            selector: #selector(WorkspaceViewController.navigateNextTab(_:)), menuTitle: "Tab")
+    }
+
+    private func assertConfigurableShortcut(_ action: KeybindingAction, title: String, selector: Selector, menuTitle: String = "Pane") throws {
         let name = action.shortcutName
         let previousShortcut = KeyboardShortcuts.getShortcut(for: name)
         let previousMainMenu = NSApp.mainMenu
@@ -42,7 +64,7 @@ final class AppMenuTests: XCTestCase {
             AppMenu.install(applicationTarget: NSObject(), workspaceTarget: workspace,
                 commandPaletteAction: #selector(NSObject.description),
                 checkForUpdatesAction: #selector(NSObject.description), settingsAction: #selector(NSObject.description))
-            let menu = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.submenu?.title == "Pane" }?.submenu)
+            let menu = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.submenu?.title == menuTitle }?.submenu)
             let item = try XCTUnwrap(menu.item(withTitle: title))
             XCTAssertEqual(item.action, selector)
             XCTAssertTrue(item.target === workspace)

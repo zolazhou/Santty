@@ -315,6 +315,20 @@ enum AppMenu {
 
         addKeybindingMenuItem(
             to: menu,
+            action: .navigatePreviousPane,
+            selector: #selector(WorkspaceViewController.navigatePreviousPane(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
+            action: .navigateNextPane,
+            selector: #selector(WorkspaceViewController.navigateNextPane(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
             action: .focusLeftPane,
             selector: #selector(WorkspaceViewController.focusLeftPane(_:)),
             target: target
@@ -540,6 +554,20 @@ enum AppMenu {
             to: menu,
             action: .focusNextTab,
             selector: #selector(WorkspaceViewController.focusNextTab(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
+            action: .navigatePreviousTab,
+            selector: #selector(WorkspaceViewController.navigatePreviousTab(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
+            action: .navigateNextTab,
+            selector: #selector(WorkspaceViewController.navigateNextTab(_:)),
             target: target
         )
 
