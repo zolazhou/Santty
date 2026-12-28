@@ -47,9 +47,10 @@ jobs:
         run: SanttyRelay/build.sh
 
   swift-client:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - run: swift --version
       - run: cargo build --locked -p santtyd -p santty-relay
       - run: cargo clippy --locked -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
       - name: Test Rust artifacts and the Swift client on macOS
