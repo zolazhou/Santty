@@ -184,9 +184,7 @@ pub fn providers(home: &Path) -> Result<Value> {
             vec!["acp".into()],
         ),
     ] {
-        let path = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .map(|d| d.join(exe))
-            .find(|p| executable(p));
+        let path = santtyd::adapters::platform::executable(exe);
         out.push(AgentProviderAvailability {
             providerID: id.into(),
             displayName: name.into(),

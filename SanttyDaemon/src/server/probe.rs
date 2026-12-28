@@ -53,7 +53,8 @@ async fn discover(server: &Server, id: &str) -> Result<Value> {
         spec.resolvedExecutablePath
             .context("No provider executable")?,
     );
-    cmd.current_dir(&cwd)
+    cmd.env("PATH", santtyd::adapters::platform::search_path())
+        .current_dir(&cwd)
         .args(spec.defaultArguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

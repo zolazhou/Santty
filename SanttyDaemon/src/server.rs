@@ -27,7 +27,8 @@ struct Server {
     mobile: Mutex<mobile::Gateway>,
     info: AgentDaemonInfo,
     stop: watch::Sender<bool>,
-    store: Mutex<storage::Store>,
+    store: Arc<Mutex<storage::Store>>,
+    runtime: Arc<runtime::Manager>,
 }
 struct Socket(PathBuf);
 impl Drop for Socket {
@@ -95,11 +96,13 @@ pub async fn run(p: Paths) -> Result<()> {
         runningTurnCount: 0,
         isDraining: false,
     };
+    let store = Arc::new(Mutex::new(store));
     let server = Arc::new(Server {
         probes: Default::default(),
         info,
         stop,
-        store: Mutex::new(store),
+        runtime: runtime::Manager::new(store.clone(), p.socket.clone(), p.idle),
+        store,
         mobile: Mutex::new(gateway),
         herdr: Default::default(),
     });
@@ -121,10 +124,12 @@ pub async fn run(p: Paths) -> Result<()> {
         );
     }
     let mut poll = tokio::time::interval(Duration::from_secs(2));
+    let mut draining = tokio::time::interval(Duration::from_millis(250));
     let mut refreshing = false;
     let mut work = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
+            _ = draining.tick()=>if server.runtime.drained(){break},
             _ = term.recv() => break,
             _ = interrupt.recv() => break,
             _ = shutdown.changed() => break,
@@ -149,10 +154,12 @@ pub async fn run(p: Paths) -> Result<()> {
         }
     }
     server.mobile.lock().await.stop();
+    server.runtime.shutdown().await;
     Ok(())
 }
 #[derive(Default)]
 struct Subscriptions {
+    runtime: runtime::Peer,
     herdr: herdr::Peer,
     models: Option<watch::Receiver<AgentModelCatalogSnapshot>>,
     workspace: Option<watch::Receiver<MobileWorkspaceSnapshot>>,
@@ -173,11 +180,13 @@ impl Server {
         let mut subs = Subscriptions {
             models: None,
             workspace: None,
+            runtime: Default::default(),
             herdr: Default::default(),
         };
         loop {
             let mut drain = false;
             let response = tokio::select! {
+                result=subs.runtime.next()=>result?,
                 push=subs.herdr.next()=>match push?{herdr::Push::Event(v)=>v,herdr::Push::Binary(_)=>continue},
                 line=stream.next()=>{
                     let Some(line)=line else{return Ok(())};
@@ -215,7 +224,12 @@ impl Server {
             }
         };
         let id = req.id;
+        let is_runtime = matches!(
+            req.method.split('.').next(),
+            Some("session" | "sessions" | "turn" | "approval" | "question")
+        );
         if !local
+            && !is_runtime
             && !req.method.starts_with("herdr.")
             && !matches!(
                 req.method.as_str(),
@@ -242,6 +256,17 @@ impl Server {
             );
         }
         let result = match req.method.as_str() {
+            "thread.delete" => {
+                let v = req.params.unwrap_or(Value::Null);
+                match self
+                    .runtime
+                    .dispatch(&mut subs.runtime, "session.stop", v.clone(), local)
+                    .await
+                {
+                    Ok(_) => self.store.lock().await.dispatch("thread.delete", v),
+                    Err(e) => Err(e),
+                }
+            }
             "models.probe" => {
                 self.probes
                     .get(self, req.params.unwrap_or(Value::Null))
@@ -259,11 +284,21 @@ impl Server {
                     .manage(self, m, req.params.unwrap_or(Value::Null))
                     .await
             }
-            "daemon.hello" => Ok(json!(self.info)),
+            m if is_runtime => {
+                self.runtime
+                    .dispatch(
+                        &mut subs.runtime,
+                        m,
+                        req.params.unwrap_or(Value::Null),
+                        local,
+                    )
+                    .await
+            }
+            "daemon.hello" => Ok(json!(self.runtime.info(self.info.clone()))),
             "daemon.drain" => {
-                *drain = true;
+                *drain = self.runtime.drain();
                 Ok(json!(DaemonDrainResult {
-                    drainedImmediately: true
+                    drainedImmediately: *drain
                 }))
             }
             "models.subscribe" => {

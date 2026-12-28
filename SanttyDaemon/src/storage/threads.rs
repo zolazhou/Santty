@@ -198,6 +198,16 @@ impl Threads {
         tx.commit()?;
         Ok(())
     }
+    pub fn pin(&self, id: SwiftUuid) -> Result<Option<bool>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT is_pinned FROM threads WHERE id=?",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
     pub fn delete(&mut self, id: SwiftUuid) -> Result<()> {
         let tx = self.0.transaction()?;
         for sql in [
@@ -265,7 +275,6 @@ impl Threads {
 
 // Event rows are independent of saved turns. An epoch change invalidates
 // replay from an older incarnation of the same thread.
-#[allow(dead_code)]
 impl Threads {
     pub fn append_event(&self, e: &AgentSessionEventEnvelope) -> Result<()> {
         if matches!(e.event, AgentSessionEvent::SubscriptionUsageUpdated { .. }) {

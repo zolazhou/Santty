@@ -1,0 +1,322 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+impl Adapter {
+    pub async fn begin(
+        &mut self,
+        turn: &str,
+        text: &str,
+        paths: &[String],
+        delivery: AgentPromptDelivery,
+    ) -> Result<()> {
+        let steering = self.turn.is_some();
+        let mut images = vec![];
+        if !matches!(self.kind, Kind::CodexAppServer) {
+            for path in paths {
+                let meta = tokio::fs::metadata(path).await?;
+                ensure!(
+                    meta.is_file() && meta.len() <= 25 * 1024 * 1024,
+                    "Invalid attachment"
+                );
+                let mime = match path.rsplit('.').next() {
+                    Some("jpeg" | "jpg") => "image/jpeg",
+                    Some("gif") => "image/gif",
+                    Some("webp") => "image/webp",
+                    _ => "image/png",
+                };
+                images.push(json!({"type":"image","mimeType":mime,"data":STANDARD.encode(tokio::fs::read(path).await?)}));
+            }
+        }
+        let (method, params) = match self.kind {
+            Kind::Acp => {
+                ensure!(!steering, "ACP does not support steering");
+                let mut prompt = vec![json!({"type":"text","text":text})];
+                prompt.extend(images);
+                (
+                    "session/prompt",
+                    json!({"sessionId":self.session["sessionId"],"prompt":prompt}),
+                )
+            }
+            Kind::CodexAppServer => {
+                let mut input = vec![json!({"type":"text","text":text})];
+                input.extend(
+                    paths
+                        .iter()
+                        .map(|path| json!({"type":"localImage","path":path})),
+                );
+                let mut p = json!({"threadId":self.session["thread"]["id"],"input":input});
+                if steering {
+                    p["expectedTurnId"] = json!(self.remote.as_ref().context("Turn not started")?);
+                    ("turn/steer", p)
+                } else {
+                    let (approval, _, sandbox) = self.policy();
+                    p["approvalPolicy"] = json!(approval);
+                    p["sandboxPolicy"] = json!({"type":sandbox});
+                    if let Some(m) = &self.selected {
+                        p["model"] = json!(m)
+                    }
+                    if let Some(e) = &self.effort {
+                        p["effort"] = json!(e)
+                    }
+                    ("turn/start", p)
+                }
+            }
+            Kind::PiRPC => {
+                let method = if steering {
+                    if matches!(delivery, AgentPromptDelivery::FollowUp) {
+                        "follow_up"
+                    } else {
+                        "steer"
+                    }
+                } else {
+                    "prompt"
+                };
+                (method, json!({"message":text,"images":images}))
+            }
+        };
+        let id = self.send(method, params).await?;
+        if !steering {
+            self.turn = Some(turn.to_owned());
+            self.request_id = id;
+            self.remote = None
+        }
+        Ok(())
+    }
+    pub async fn cancel(&mut self) -> Result<()> {
+        match self.kind {
+        Kind::Acp=>self.write(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session["sessionId"]}})).await?,
+        Kind::CodexAppServer=>{self.send("turn/interrupt",json!({"threadId":self.session["thread"]["id"],"turnId":self.remote})).await?;}
+        Kind::PiRPC=>{self.send("abort",json!({})).await?;}
+    }
+        Ok(())
+    }
+    pub async fn set_model(&mut self, model: &str, effort: Option<String>) -> Result<()> {
+        ensure!(
+            self.turn.is_none() && !model.is_empty(),
+            "Cannot change model"
+        );
+        match self.kind {
+            Kind::Acp => {
+                self.request(
+                    "session/set_model",
+                    json!({"sessionId":self.session["sessionId"],"modelId":model}),
+                )
+                .await?;
+            }
+            Kind::PiRPC => {
+                let (provider, id) = model.split_once('/').context("Invalid pi model")?;
+                self.request("set_model", json!({"provider":provider,"modelId":id}))
+                    .await?;
+                if let Some(level) = &effort {
+                    self.request("set_thinking_level", json!({"level":level}))
+                        .await?;
+                }
+            }
+            Kind::CodexAppServer => {}
+        }
+        self.selected = Some(model.into());
+        self.effort = effort;
+        Ok(())
+    }
+    pub async fn set_mode(&mut self, mode: NativeAgentPermissionMode) -> Result<()> {
+        if matches!(self.kind, Kind::Acp)
+            && let Some(modes) = self.session["modes"]["availableModes"].as_array()
+        {
+            let names: &[&str] = match mode {
+                NativeAgentPermissionMode::Ask => &["default", "ask"],
+                NativeAgentPermissionMode::AutoEdit => &["acceptEdits", "autoEdit"],
+                NativeAgentPermissionMode::Auto => &["auto"],
+                NativeAgentPermissionMode::FullAccess => {
+                    &["bypassPermissions", "fullAccess", "yolo"]
+                }
+            };
+            let id = modes
+                .iter()
+                .filter_map(|m| m["id"].as_str())
+                .find(|id| names.contains(id))
+                .context("Unsupported mode")?;
+            self.request(
+                "session/set_mode",
+                json!({"sessionId":self.session["sessionId"],"modeId":id}),
+            )
+            .await?;
+        }
+        self.mode = mode;
+        Ok(())
+    }
+    // Read exactly one line per poll. FramedRead preserves incomplete input
+    // across concurrent calls, cancellation, and subscription changes.
+    pub async fn next_event(&mut self) -> Result<Option<Event>> {
+        let msg: Value = match self.deferred.pop_front() {
+            Some(msg) => msg,
+            None => serde_json::from_str(&self.output.next().await.context("Provider closed")??)?,
+        };
+        let p = &msg["params"];
+        let method = msg["method"].as_str().unwrap_or_default();
+        if p["threadId"].is_string() && p["threadId"] != self.session["thread"]["id"]
+            || p["sessionId"].is_string() && p["sessionId"] != self.session["sessionId"]
+        {
+            return Ok(None);
+        }
+        if !method.is_empty() && msg.get("id").is_some() || msg["type"] == "extension_ui_request" {
+            return self.interaction(msg).await;
+        }
+        if matches!(method, "account/updated" | "auth/status_update") {
+            self.refresh_usage().await?;
+            return Ok(Some(Event::SubscriptionUsageUpdated { _0: None }));
+        }
+        if self.usage_id.as_ref() == Some(&msg["id"]) {
+            self.usage_id = None;
+            return Ok(subscription_monitor::usage(&msg["result"]));
+        }
+        if matches!(
+            method,
+            "account/rateLimits/updated" | "quota/updated" | "quota/status" | "quota/status_update"
+        ) {
+            return Ok(subscription_monitor::usage(p));
+        }
+        let update = &p["update"];
+        if update["sessionUpdate"] == "available_commands_update" {
+            let commands = update["availableCommands"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| {
+                    let name = string(&v["name"])?;
+                    let skill = self
+                        .skills
+                        .contains(&name.trim_start_matches('/').to_lowercase());
+                    Some(AgentSlashCommand {
+                        name,
+                        description: string(&v["description"]),
+                        inputHint: string(&v["input"]["hint"]),
+                        kind: if skill {
+                            AgentSlashCommandKind::Skill
+                        } else {
+                            AgentSlashCommandKind::Command
+                        },
+                        insertionText: None,
+                    })
+                })
+                .collect();
+            return Ok(Some(Event::CommandsUpdated { _0: commands }));
+        }
+        let Some(turn) = self.turn.clone() else {
+            return Ok(None);
+        };
+        let id_matches = msg["id"] == self.request_id;
+        let e = if id_matches && (msg.get("error").is_some() || msg["success"] == false) {
+            Some(Event::Error {
+                message: string(&msg["error"]["message"])
+                    .or_else(|| string(&msg["error"]))
+                    .unwrap_or_else(|| "Provider rejected turn".into()),
+                recoverable: true,
+            })
+        } else {
+            match self.kind {
+                Kind::Acp if id_matches => Some(events::completed(
+                    &turn,
+                    msg["result"]["stopReason"].as_str(),
+                )),
+                Kind::Acp if method == "session/update" => events::acp(&turn, update)?,
+                Kind::CodexAppServer if id_matches => {
+                    self.remote = string(&msg["result"]["turn"]["id"]);
+                    None
+                }
+                Kind::CodexAppServer => {
+                    let remote = p["turnId"].as_str().or_else(|| p["turn"]["id"].as_str());
+                    if method == "turn/started" {
+                        self.remote = remote.map(str::to_owned);
+                        return Ok(None);
+                    }
+                    if self.remote.is_none() || remote != self.remote.as_deref() {
+                        return Ok(None);
+                    }
+                    match method {
+                        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                            events::delta(&turn, true, p)
+                        }
+                        "item/agentMessage/delta" => events::delta(&turn, false, p),
+                        "turn/completed" if p["turn"]["status"] == "failed" => Some(Event::Error {
+                            message: string(&p["turn"]["error"]["message"])
+                                .unwrap_or_else(|| "Turn failed".into()),
+                            recoverable: true,
+                        }),
+                        "turn/completed" => {
+                            Some(events::completed(&turn, p["turn"]["status"].as_str()))
+                        }
+                        "item/started" | "item/completed" => {
+                            tool(&turn, &p["item"], method == "item/started", false)
+                        }
+                        _ => None,
+                    }
+                }
+                Kind::PiRPC => match msg["type"].as_str() {
+                    Some("message_update") => {
+                        let v = &msg["assistantMessageEvent"];
+                        match v["type"].as_str() {
+                            Some("thinking_delta") => events::delta(&turn, true, v),
+                            Some("text_delta") => events::delta(&turn, false, v),
+                            _ => None,
+                        }
+                    }
+                    Some("tool_execution_start") => tool(&turn, &msg, true, true),
+                    Some("tool_execution_end") => tool(&turn, &msg, false, true),
+                    Some("agent_end") => Some(events::completed(&turn, Some("end_turn"))),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        if matches!(e, Some(Event::TurnCompleted { .. } | Event::Error { .. })) {
+            self.turn = None;
+            self.pending.clear()
+        }
+        Ok(e)
+    }
+}
+fn tool(turn: &str, v: &Value, start: bool, pi: bool) -> Option<Event> {
+    let name = v[if pi { "toolName" } else { "type" }].as_str()?;
+    let kind = match name {
+        "commandExecution" | "bash" => AgentToolCallKind::Execute,
+        "read" => AgentToolCallKind::Read,
+        "fileChange" | "edit" | "write" => AgentToolCallKind::Edit,
+        "mcpToolCall" => AgentToolCallKind::Mcp,
+        _ if pi => AgentToolCallKind::Other,
+        _ => return None,
+    };
+    let id = string(&v[if pi { "toolCallId" } else { "id" }])?;
+    let diffs = pi_diffs(name, &v["args"], &v["result"], &[]);
+    if start {
+        Some(Event::ToolCallStarted {
+            turnID: Some(turn.into()),
+            call: AgentToolCallSnapshot {
+                id,
+                title: string(&v["command"]).unwrap_or_else(|| name.into()),
+                kind,
+                status: AgentToolCallStatus::InProgress,
+                locations: string(&v["args"]["path"]).into_iter().collect(),
+                rawInput: v.get("args").cloned(),
+                outputText: None,
+                diffs,
+            },
+        })
+    } else {
+        Some(Event::ToolCallUpdated {
+            turnID: Some(turn.into()),
+            callID: id,
+            title: None,
+            kind: None,
+            status: Some(if v["isError"] == true || v["status"] == "failed" {
+                AgentToolCallStatus::Failed
+            } else {
+                AgentToolCallStatus::Completed
+            }),
+            locations: None,
+            rawInput: None,
+            outputText: string(&v["aggregatedOutput"])
+                .or_else(|| string(&v["result"]["content"][0]["text"])),
+            diffs: (!diffs.is_empty()).then_some(diffs),
+        })
+    }
+}

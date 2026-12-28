@@ -312,6 +312,7 @@ impl Stream {
         let mut subs = Subscriptions {
             models: None,
             workspace: None,
+            runtime: Default::default(),
             herdr: Default::default(),
         };
         while sessions.borrow_and_update().contains(&id) {
@@ -321,6 +322,7 @@ impl Stream {
                     if status.is_err() { break }
                     continue
                 }
+                result=subs.runtime.next()=>result?,
                 push = subs.herdr.next() => match push? {
                     herdr::Push::Event(event) => event,
                     herdr::Push::Binary(bytes) => {

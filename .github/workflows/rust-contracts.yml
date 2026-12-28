@@ -24,13 +24,8 @@ jobs:
       TARGET: ${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
-      - name: Check implemented routes through Phase 3
-        # Remove session prefixes in Phase 4 and git in Phase 5.
-        run: |
-          python3 Scripts/check-protocol-parity.py --require-rust \
-            --allow-rust-missing session. --allow-rust-missing sessions. \
-            --allow-rust-missing turn. --allow-rust-missing approval. \
-            --allow-rust-missing question. --allow-rust-missing git.
+      - name: Check implemented routes through Phase 4
+        run: python3 Scripts/check-protocol-parity.py --require-rust --allow-rust-missing git.
       - run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools neovim

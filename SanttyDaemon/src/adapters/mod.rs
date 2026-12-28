@@ -1,9 +1,15 @@
 //! NDJSON codecs for one provider process. The caller owns its lifetime.
-//! Only one request may be in flight on this pipe.
+//! One reader per process. Correlate responses independently from provider requests.
+mod interaction;
+pub mod platform;
+mod stream;
+pub mod subscription_monitor;
+use AgentSessionEvent as Event;
+use std::collections::{HashMap, HashSet};
 mod events;
 mod models;
 use NativeAgentProtocolKind as Kind;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 pub use events::pi_diffs;
 use futures_util::{SinkExt, StreamExt};
 use santty_daemon_proto::dto::*;
@@ -19,6 +25,17 @@ pub struct Adapter {
     init: Value,
     session: Value,
     selected: Option<String>,
+    effort: Option<String>,
+    mode: NativeAgentPermissionMode,
+    resume: Option<String>,
+    pub resumed: bool,
+    pending: HashMap<String, Value>,
+    deferred: std::collections::VecDeque<Value>,
+    turn: Option<String>,
+    request_id: Value,
+    remote: Option<String>,
+    usage_id: Option<Value>,
+    skills: HashSet<String>,
 }
 
 fn string(v: &Value) -> Option<String> {
@@ -41,6 +58,17 @@ impl Adapter {
             init: Value::Null,
             session: Value::Null,
             selected: None,
+            effort: None,
+            mode: NativeAgentPermissionMode::Ask,
+            resume: None,
+            resumed: false,
+            pending: HashMap::new(),
+            deferred: Default::default(),
+            turn: None,
+            request_id: Value::Null,
+            remote: None,
+            usage_id: None,
+            skills: HashSet::new(),
         })
     }
 
@@ -53,36 +81,72 @@ impl Adapter {
         } else {
             json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params})
         };
-        self.input.send(msg.to_string()).await?;
+        self.write(msg.clone()).await?;
         Ok(msg["id"].clone())
     }
 
-    async fn receive(&mut self) -> Result<Value> {
-        let line = self.output.next().await.context("Provider closed")??;
-        let msg: Value = serde_json::from_str(&line)?;
-        ensure!(
-            msg.get("error").is_none() && msg["success"] != false,
-            "Provider rejected request"
-        );
-        // Never implicitly approve requests during discovery or replay.
-        ensure!(
-            msg.get("method").is_none() || msg.get("id").is_none(),
-            "Provider requires client interaction"
-        );
-        Ok(msg)
+    async fn write(&mut self, v: Value) -> Result<()> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.input.send(v.to_string()),
+        )
+        .await??;
+        Ok(())
     }
-
+    pub fn configure(
+        &mut self,
+        resume: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: NativeAgentPermissionMode,
+        skills: HashSet<String>,
+    ) {
+        self.resume = resume;
+        self.selected = model;
+        self.effort = effort;
+        self.mode = mode;
+        self.skills = skills;
+    }
+    fn policy(&self) -> (&'static str, &'static str, &'static str) {
+        use NativeAgentPermissionMode::*;
+        match self.mode {
+            Ask => ("untrusted", "read-only", "readOnly"),
+            AutoEdit | Auto => ("on-request", "workspace-write", "workspaceWrite"),
+            FullAccess => ("never", "danger-full-access", "dangerFullAccess"),
+        }
+    }
     async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.send(method, params).await?;
         loop {
-            let mut msg = self.receive().await?;
-            if msg["id"] == id {
+            let line = self.output.next().await.context("Provider closed")??;
+            let mut msg: Value = serde_json::from_str(&line)?;
+            if msg["id"] == id
+                && msg.get("method").is_none()
+                && msg["type"] != "extension_ui_request"
+            {
+                ensure!(
+                    msg.get("error").is_none() && msg["success"] != false,
+                    "Provider rejected request"
+                );
                 return Ok(msg[if matches!(self.kind, Kind::PiRPC) {
                     "data"
                 } else {
                     "result"
                 }]
                 .take());
+            }
+            // A control reply can be interleaved with provider-initiated RPCs and events.
+            if !self.session.is_null() {
+                ensure!(
+                    self.deferred.len() < 256,
+                    "Too many pending provider messages"
+                );
+                self.deferred.push_back(msg);
+            } else {
+                ensure!(
+                    msg.get("method").is_none() || msg.get("id").is_none(),
+                    "Provider requires client interaction"
+                );
             }
         }
     }
@@ -96,9 +160,27 @@ impl Adapter {
         let raw = match self.kind {
             Kind::Acp => {
                 self.init=self.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":client})).await?;
-                self.session = self
-                    .request("session/new", json!({"cwd":cwd,"mcpServers":[]}))
-                    .await?;
+                if let Some(sid) = self.resume.clone() {
+                    let caps = &self.init["agentCapabilities"];
+                    let method = if caps["sessionCapabilities"]["resume"].is_object() {
+                        "session/resume"
+                    } else {
+                        "session/load"
+                    };
+                    if let Ok(mut result) = self
+                        .request(method, json!({"cwd":cwd,"sessionId":sid,"mcpServers":[]}))
+                        .await
+                    {
+                        result["sessionId"] = json!(sid);
+                        self.session = result;
+                        self.resumed = true;
+                    }
+                }
+                if !self.resumed {
+                    self.session = self
+                        .request("session/new", json!({"cwd":cwd,"mcpServers":[]}))
+                        .await?;
+                }
                 self.selected = string(&self.session["models"]["currentModelId"]);
                 self.session["models"]["availableModels"].take()
             }
@@ -134,7 +216,11 @@ impl Adapter {
     /// Start a fresh session. Discovery alone must not create a Codex thread.
     pub async fn start(&mut self, cwd: &str, version: &str) -> Result<AgentSessionEvent> {
         use NativeAgentPermissionMode::*;
+        let requested = self.selected.clone();
         let models = self.discover(cwd, version).await?;
+        if requested.is_some() && matches!(self.kind, Kind::CodexAppServer) {
+            self.selected = requested.clone();
+        }
         let acp = matches!(self.kind, Kind::Acp);
         let codex = matches!(self.kind, Kind::CodexAppServer);
         let (session, name, server_version, modes) = match self.kind {
@@ -148,7 +234,22 @@ impl Adapter {
                 )
             }
             Kind::CodexAppServer => {
-                self.session = self.request("thread/start", json!({"cwd":cwd})).await?;
+                let (approval, sandbox, _) = self.policy();
+                let mut params = json!({"cwd":cwd,"approvalPolicy":approval,"sandbox":sandbox});
+                if let Some(model) = &self.selected {
+                    params["model"] = json!(model)
+                }
+                if let Some(sid) = self.resume.clone() {
+                    let mut p = params.clone();
+                    p["threadId"] = json!(sid);
+                    if let Ok(result) = self.request("thread/resume", p).await {
+                        self.session = result;
+                        self.resumed = true
+                    }
+                }
+                if !self.resumed {
+                    self.session = self.request("thread/start", params).await?;
+                }
                 (
                     string(&self.session["thread"]["id"]),
                     Some("Codex App Server".into()),
@@ -157,6 +258,12 @@ impl Adapter {
                 )
             }
             Kind::PiRPC => {
+                if let Some(sid) = self.resume.clone() {
+                    self.resumed = self
+                        .request("switch_session", json!({"sessionPath":sid}))
+                        .await
+                        .is_ok_and(|v| v["cancelled"] != true);
+                }
                 self.session = self.request("get_state", json!({})).await?;
                 let model = &self.session["model"];
                 self.selected = string(&model["provider"])
@@ -171,6 +278,11 @@ impl Adapter {
                 )
             }
         };
+        if let Some(model) = requested
+            && self.selected.as_ref() != Some(&model)
+        {
+            self.set_model(&model, self.effort.clone()).await?;
+        }
         let caps = &self.init["agentCapabilities"];
         Ok(AgentSessionEvent::SessionReady {
             sessionID: session.context("Missing session identity")?,
@@ -188,7 +300,7 @@ impl Adapter {
             },
             models,
             selectedModelID: self.selected.clone(),
-            selectedReasoningEffort: None,
+            selectedReasoningEffort: self.effort.clone(),
         })
     }
 
@@ -199,86 +311,23 @@ impl Adapter {
         text: &str,
         mut emit: impl FnMut(AgentSessionEvent),
     ) -> Result<()> {
-        use AgentSessionEvent as Event;
-        let (method, params) = match self.kind {
-            Kind::Acp => (
-                "session/prompt",
-                json!({"sessionId":self.session["sessionId"],"prompt":[{"type":"text","text":text}]}),
-            ),
-            Kind::CodexAppServer => (
-                "turn/start",
-                json!({"threadId":self.session["thread"]["id"],"input":[{"type":"text","text":text}]}),
-            ),
-            Kind::PiRPC => ("prompt", json!({"message":text})),
-        };
-        let id = self.send(method, params).await?;
+        self.begin(turn, text, &[], AgentPromptDelivery::Standard)
+            .await?;
         emit(Event::TurnStarted {
-            turnID: turn.into(),
+            turnID: turn.to_owned(),
         });
-        let mut remote_turn = None;
-        loop {
-            let msg = self.receive().await?;
-            let params = &msg["params"];
-            let event = match self.kind {
-                Kind::Acp if msg["id"] == id => Some(events::completed(
-                    turn,
-                    msg["result"]["stopReason"].as_str(),
-                )),
-                Kind::Acp
-                    if msg["method"] == "session/update"
-                        && params["sessionId"] == self.session["sessionId"] =>
-                {
-                    events::acp(turn, &params["update"])?
-                }
-                Kind::CodexAppServer if msg["id"] == id => {
-                    remote_turn = Some(
-                        msg["result"]["turn"]["id"]
-                            .as_str()
-                            .context("Missing provider turn ID")?
-                            .to_owned(),
-                    );
-                    None
-                }
-                Kind::CodexAppServer if params["threadId"] == self.session["thread"]["id"] => {
-                    let remote = params["turnId"]
-                        .as_str()
-                        .or_else(|| params["turn"]["id"].as_str());
-                    if remote_turn.is_none() || remote != remote_turn.as_deref() {
-                        continue;
-                    }
-                    match msg["method"].as_str() {
-                        Some("item/reasoning/summaryTextDelta" | "item/reasoning/textDelta") => {
-                            events::delta(turn, true, params)
-                        }
-                        Some("item/agentMessage/delta") => events::delta(turn, false, params),
-                        Some("turn/completed") => {
-                            Some(events::completed(turn, params["turn"]["status"].as_str()))
-                        }
-                        _ => None,
-                    }
-                }
-                Kind::PiRPC => match msg["type"].as_str() {
-                    Some("message_update") => {
-                        let e = &msg["assistantMessageEvent"];
-                        match e["type"].as_str() {
-                            Some("thinking_delta") => events::delta(turn, true, e),
-                            Some("text_delta") => events::delta(turn, false, e),
-                            _ => None,
-                        }
-                    }
-                    Some("agent_end") => Some(events::completed(turn, Some("end_turn"))),
-                    Some("extension_ui_request") => bail!("Provider requires client interaction"),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some(event) = event {
-                let done = matches!(event, Event::TurnCompleted { .. });
-                emit(event);
-                if done {
-                    return Ok(());
-                }
+        while self.turn.is_some() {
+            if let Some(e) = self.next_event().await? {
+                ensure!(
+                    !matches!(
+                        e,
+                        Event::QuestionRequested { .. } | Event::ApprovalRequested { .. }
+                    ),
+                    "Interaction requires a session"
+                );
+                emit(e)
             }
         }
+        Ok(())
     }
 }

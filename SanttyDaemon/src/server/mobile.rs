@@ -539,6 +539,7 @@ async fn serve(
     let mut subs = Subscriptions {
         models: None,
         workspace: None,
+        runtime: Default::default(),
         herdr: Default::default(),
     };
     while sessions.borrow_and_update().contains(&id) {
@@ -548,6 +549,7 @@ async fn serve(
                 if status.is_err() { break }
                 continue
             }
+            v=subs.runtime.next()=>match v{Ok(v)=>Message::Text(v.to_string().into()),Err(_)=>break},
             push = subs.herdr.next() => match push {
                 Ok(herdr::Push::Event(event)) => Message::Text(event.to_string().into()),
                 Ok(herdr::Push::Binary(bytes)) => Message::Binary(bytes.into()),

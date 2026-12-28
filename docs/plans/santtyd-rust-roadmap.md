@@ -6,6 +6,10 @@
 
 ### 当前实现与验收范围
 
+**2026-12-28 Linux Phase 4**。从 macOS 提交 `e0f0f73` 快进同步。修复 ACP 路径表达式编译超时，CI 改用 macOS 26 工具链，保留严格并发检查。[修复后的基线](https://github.com/zolazhou/Santty/actions/runs/52252503664) 三项通过。Linux 基线 Cargo 25 项，两个 musl 目标均验证静态链接、独立启动、hello、drain 和清理，aarch64 使用 QEMU。
+
+本阶段 Cargo workspace 28 项通过，0 失败，0 忽略。每个线程由一个任务串行处理，连接持有订阅，SQLite v5 保留历史和增量事件。新增独立 daemon 和三类模拟子进程，覆盖并发 ensure、重复订阅、断线重放、审批、提问、模型和权限、切换与恢复、取消、进程故障、空闲回收和 drain。录制回放零差异，未调用付费服务。CI 仅保留 Git 豁免。以下首次 macOS 记录和命令保留作历史基线。
+
 **2026-12-28 首次 macOS 回归，基线 `origin/main@179b9e1`。Phase 3 退出门禁仍未通过。** macOS 自动化已通过，缺少 iPhone 发现 Linux、扫码并经蜂窝网络切到 Relay 的实测。Rust 仅用于迁移验证。应用继续使用 Swift 服务端，未改生产 target、版本或发布流程。
 
 | 阶段 | 已验证 | 仍待验收 |
@@ -13,7 +17,7 @@
 | 1 | 根 Cargo workspace、Linux Relay 镜像、54 RPC 和 7 通知 DTO、UDS、stdio、锁、drain、更新与重启。冻结压缩帧现已逐字节吻合 | CryptoKit 每次签名会随机化，原逐字节要求仍未满足 |
 | 2 | Swift 写库 → Rust 修改 → Swift 只读及读写重开。Rust 新建 v5 库 → Swift 只读。FTS5、Fork、附件、模型目录、v10 只读观测、Neovim、模型探测 | 本轮所列双向样本全部通过 |
 | 3 | Linux 既有集成测试，macOS 真实 Swift 客户端、Bonjour 回环、配对与撤销、设备持久化、本机 Relay 多路复用与重连、独立真实 `hc connect` | 真机跨主机发现、扫码、Wi-Fi → 蜂窝公网 WSS |
-| 4 | ACP、Codex、Pi 文本回合离线回放和 Pi 编辑差异 | 会话运行时和事件订阅 |
+| 4 | Linux 三协议回放、会话运行时和事件订阅，50/54 RPC、6/7 通知 | macOS 全量外部测试 |
 | 5–6 | 保留 Swift 实现 | Git 工作流、最终一致性验证和发布切换 |
 
 移动端仅授权已接入的方法。管理和 drain 限同 UID 本机连接。更新命令支持本地文件、HTTPS 和回环 HTTP，使用 curl 下载并执行暂存文件检查版本，只能使用可信来源。
@@ -134,7 +138,7 @@ test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 25
 #### Linux 交接
 
 - 本轮用 `cargo zigbuild --locked -p santtyd --target x86_64-unknown-linux-musl` 构建静态调试产物，在禁用网络的 Alpine 3.23 amd64 容器通过 version、start/status、stdio hello v2、Mobile 回环、restart、drain。此前 Linux 两架构静态构建见原记录。本轮未重跑原生 Linux 全套、aarch64 或远端 CI。合入后按 `.github/workflows/rust-contracts.yml` 重跑两架构 Cargo、musl release 和 `SanttyRelay/build.sh`。
-- `Scripts/check-protocol-parity.py --require-rust` 全量仍失败，已接入范围检查通过 35/35 RPC、4/4 通知。完整目标为 54/7。Phase 4 在离线回放基础上补 `session.`、`sessions.`、`turn.`、`approval.`、`question.` 的 15 个 RPC 及 `session.event`、`sessions.updated`，删除对应五个临时豁免，目标 50/54 和 6/7。
+- Phase 4 已移除五个会话相关豁免。运行 `python3 Scripts/check-protocol-parity.py --require-rust --allow-rust-missing git.` 通过 50 个 RPC 和 6 个通知。
 - Phase 5 补 `git.status`、`git.generateCommitMessage`、`git.runStackedAction`、`git.cancelAction` 和 `git.progress`，移除最后一个豁免，跑 Git 工作流差分与全量路由检查。保留真机待验项和签名字节差异，不进入 Phase 6。
 
 ## 1. 核心架构决策

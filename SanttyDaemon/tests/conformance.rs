@@ -572,8 +572,21 @@ fn occupied_gateway_port_keeps_local_management_available() {
         json!({"enabled":true,"bindHost":"127.0.0.1","port":0}),
     );
     home.run(&["stop"]);
-    let listener =
-        std::net::TcpListener::bind(("127.0.0.1", cfg["port"].as_u64().unwrap() as u16)).unwrap();
+    // The socket file can disappear just before the gateway listener closes.
+    let addr = ("127.0.0.1", cfg["port"].as_u64().unwrap() as u16);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let listener = loop {
+        match std::net::TcpListener::bind(addr) {
+            Ok(listener) => break listener,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(e) => panic!("bind test gateway: {e}"),
+        }
+    };
     home.run(&["start"]);
     let failed = home.call("mobile.status", Value::Null);
     assert_eq!(failed["listening"], false);

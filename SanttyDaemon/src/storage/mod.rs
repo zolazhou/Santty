@@ -63,9 +63,9 @@ struct Catalog {
     favorites: Vec<AgentModelFavorite>,
 }
 pub struct Store {
-    threads: Threads,
+    pub(crate) threads: Threads,
     data: PathBuf,
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     pub workspace: workspace::Reader,
     pub catalog_tx: watch::Sender<AgentModelCatalogSnapshot>,
 }
