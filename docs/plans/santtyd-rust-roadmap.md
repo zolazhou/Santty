@@ -6,12 +6,53 @@
 
 ### 当前实现与验收范围
 
+#### 2026-12-28 第二次 macOS 里程碑
+
+**Phase 4–5 的 macOS 自动化通过。Phase 3 跨主机实机验收仍待执行，Phase 1 历史签名字节差异仍在。** 生产 daemon target、Swift 服务端、`binaryVersion`（1.5.5）、发布流程和黄金契约均未改动。未进入 Phase 6。
+
+- 基线为 `origin/main@c921cbde4a470d9d1faf88ef0da40418d72d50c3`，[daemon contracts](https://github.com/zolazhou/Santty/actions/runs/52256787076) 的 Linux x86_64、aarch64 和 macOS 三项通过。两架构均运行 workspace 测试、musl release 静态链接与独立版本检查。macOS CI 只筛选 20 项。下表是本机在修复提交 `60d776d530be9beeb29bcb44274f70504000912e` 上的结果。
+- macOS 27.3 (26C62) arm64，Swift 6.4.4，Cargo / rustc 1.98.0，hc 0.1.23，Neovim 0.13.0，Git 2.55.0，Python 3.14.7。夹具还使用系统 Git 2.54.0、Python 3.9.6。独立 worktree、空环境起步、临时 HOME、SANTTY_HOME、HC_SOCKET、数据目录和端口，Git 仅允许 file 协议。模型及托管平台 CLI 均用离线夹具。
+- 按[交接文档](santtyd-macos-milestone-2.md)运行，无豁免扫描通过 54/54 RPC、7/7 通知。两个本机 Rust 二进制构建、指定三包 Clippy `-D warnings` 和 rustfmt 通过。隔离环境首次 Clippy 选到 1.90，依赖要求至少 1.91，指定 `RUSTUP_TOOLCHAIN=1.98.0` 后通过。额外 release 构建首次报告 rust-objcopy 找不到 libLLVM，仅在本机重建命令中设置 `DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib"` 后无警告，重建前后各 58 项通过。
+
+| 本机最终复跑 | 通过 | 失败 | 跳过或忽略 |
+| --- | ---: | ---: | ---: |
+| Cargo workspace（含离线三协议、Git、真实 Relay） | 33 | 0 | 0 |
+| SwiftPM + `target/debug/santtyd` | 58 | 0 | 0 |
+| SwiftPM 取消 `SANTTYD_BIN`，原 Swift 服务端对照 | 58 | 0 | 0 |
+| SwiftPM + `target/release/santtyd`，额外复核 | 58 | 0 | 0 |
+| 单独 `--filter GitProgressTests`，两种环境各跑一次 | 各 1 | 0 | 0 |
+
+**失败与修复**。首轮 Rust 组 58/58，Swift 对照 57 通过、1 失败、0 跳过。`testExternalDaemonGitStatusAndStackedCommit` 已创建提交并返回 SHA，缺少 `actionFinished`。单独重跑 6 次均通过。Swift 服务端异步发送进度，客户端在回复先到时已移除回调。新增 stdio 用例让成功回复先于完成通知 50 ms，修复前失败。客户端现在等到真实完成通知再返回，成功回复后最多等 1 秒，超时保留提交结果，不合成通知或重试提交。原断言保留。Git UDS 用例改用 `TestDaemon` 和显式离线 Claude 路径，额外核对提交 SHA 与 `git rev-parse HEAD`。测试 daemon 显式使用自己目录下的 hc socket。
+
+**覆盖核算**。依据 `swift test list` 与逐项通过记录核对，交接筛选的 Runtime、Mobile、Relay、Git、External、Corpus 分别为 23、11、4、13、6、1 项。设置 Rust 路径后，18 项调用外部 daemon，39 项为 Swift 本地逻辑、内嵌服务或 mock，1 项为语料与产物回读。Swift 对照按原测试设计使用 SwiftPM 构建的二进制或内嵌服务。新增乱序测试独立计数。
+
+<details><summary>外部 Rust daemon 用例与证据（18 项）</summary>
+
+`TestDaemon` 在设置 `SANTTYD_BIN` 时跳过内嵌构造，启动指定文件并检查 `daemon.hello` PID 与子进程相等。下表除标注 CLI 的两项外，其余 16 项使用此检查。两项 CLI 测试直接解析同一路径，分别验证 stdio 桥接和私有副本重启、更新前后的 PID。
+
+| 套件 | 用例 |
+| --- | --- |
+| ExternalDaemonConformanceTests | `testExternalDaemonCLILifecycleAndStdioConnectBridge`（CLI）、`testExternalDaemonGitStatusAndStackedCommit`、`testExternalDaemonLiveRelayEndToEnd`、`testExternalDaemonMobileGatewayPairingWebSocketAndRevoke`、`testExternalDaemonSessionReplayWithOfflineACP`、`testExternalDaemonThreadsCorpusCrossReadWriteAndAttachments` |
+| SanttyDaemonRuntimeTests | `testDaemonCLIMaintenanceCommandsStartStatusRestartUpdateStop`（CLI）、`testProvidersListDetectsHostBinariesAndManagedAdaptersOverRPC`、`testReadWorkspaceFileAndHostNeovimOpenRPCRoundTrip`、`testStdioConnectBridgeEndToEndWithDaemonServer`、`testUploadFetchAttachmentAndListWorkspaceFilesOverDaemonRPC` |
+| MobileGatewayTests | `testAuthenticatedMobileEndpointsRPCAndPersistentHostIDAcrossRestarts`、`testBonjourDiscoveryMatchesDaemonIdentity`、`testHerdrBridgeTerminalStreamOverWebSocket`、`testServerManagedModelCatalogProbeAndFavoritesSyncAcrossClients`、`testWebSocketGatewayPairingAuthWorkspaceProjectionAndRevoke` |
+| RelayTunnelTests | `testLiveCrossLanguageSwiftAndRustSanttyRelayEndToEnd` |
+| GitWorkflowRuntimeTests | `testDaemonUnixSocketGitRPCEndToEndWithProgressStreaming` |
+
+</details>
+
+- **会话与 Git**。离线 ACP 重复发送同一 turnID，第二个客户端按 epoch/seq 增量回放，只出现一次回复，停止后仅存一轮。Git 覆盖已有仓库和首次提交，检查开始、结束进度、提交主题、HEAD 和干净工作区，测试 push 只到本地裸库。
+- **回流**。各轮共用同一批 Cargo 导出物，Swift JSONDecoder 对照事件、关联枚举、session.ensure。AgentThreadStore 首次只读打开 Rust 新库并逐条比对两条线程，另查 v5、WAL、完整性 ok，库及 WAL/SHM 均 0600。Swift 黄金库经 Rust 读写后再用 Swift 只读和读写重开，验证 FTS5、Fork、置顶、模型收藏、附件、路径别名、UTF-8 截断及 v10 工作区只读观测。
+- **传输**。压缩和未压缩密文逐字节匹配，Rust 严格验签、CryptoKit 互验及篡改、重放拒绝通过。固定输入两次 CryptoKit 签名字节仍不同，不能复现历史签名字节。Bonjour 回环检查 TXT 的 hid 和 v。真实隔离 hc 经 WS 检查空快照、终端创建与挂接、91×31 尺寸事件、输入输出标记、credit、detach 后存活及清理。本机 Relay 双流传输 64 KiB，重启 Relay 后固定公钥、Relay 主机 ID 与 daemon ID 保持一致。WS 和 Relay 均实测撤销后旧令牌被拒。
+- **实机待验**。本轮没有 iPhone 与同网隔离 Linux 主机、已授权公网 WSS Relay 的联合实测证据。Bonjour 发现 Linux、扫码配对、LAN 直连读写、关闭 Wi-Fi 后蜂窝切流、同一身份和会话、事件连续性、输入去重及实机撤销后拒绝重连均保留待验。步骤见下方实机清单。
+
+#### 历史里程碑
+
 **2026-12-28 Linux Phase 5**。已实现 54/54 RPC、7/7 通知，CI 不再使用路由豁免。Linux `cargo test --locked --workspace` 共 33 通过、0 失败、0 忽略，指定三包 Clippy 和 rustfmt 通过。一次并行运行遇到系统盘 I/O 等待，三个隔离 daemon 启动超时。Linux 进程测试现遵循 TMPDIR，独立临时卷全量复跑通过，33 项也在系统盘串行通过，未放宽断言或启动时限。
 
 - 追加托管 ACP、技能识别、ACP 和 Codex 计划事件、三种协议上下文和回合 token 用量的进程验证。测试还在回合中强制终止独立测试 daemon，验证重新启动后旧游标退回快照、中断标记和相同 turnID 去重。Phase 5 两种 musl 架构均已验证静态链接与独立 hello、drain、清理，aarch64 使用 QEMU。另用两套 release 静态产物分别执行全部 6 组进程测试。ARM64 首轮发现测试工具误把交错的会话列表当成单事件对象，按 method 区分后两架构均通过，保留了重复事件断言。
 - Git 状态通过真实 UDS 对照 `git_status_fixture.json`，仅替换动态仓库根路径，零差异。真实临时仓库覆盖首次提交、重命名、二进制、冲突、分离 HEAD、分支前置条件、部分提交、失败钩子、取消、并发操作和失败重试。写作上下文和回合前后快照使用私有索引及对象目录，测试比较真实索引字节和对象清单。
 - 本地裸仓库接收测试 push，Claude、Codex、Pi、gh、glab 使用离线子进程，覆盖生成、分支重名、PR 创建和复用、MR 创建、进度与取消。没有向托管平台发送测试请求。推送失败后保留已创建的提交，可从干净工作区重试。路由扫描和以上用例不能证明所有外部 CLI 版本、网络或设备行为一致。
-- [第二次 macOS 里程碑交接](santtyd-macos-milestone-2.md) 包含全量外部二进制与 Swift 对照命令，以及跨主机真机清单。[Phase 5 的 macOS CI 子集](https://github.com/zolazhou/Santty/actions/runs/52255915914/job/161597842633) 通过 20 项、0 失败、0 跳过，包含外部 ACP 会话回放和 Git 进度。完整 macOS 回归和 iPhone 门禁仍待执行，生产服务端保持 Swift，不进入 Phase 6。
+- [第二次 macOS 里程碑交接](santtyd-macos-milestone-2.md) 包含全量外部二进制与 Swift 对照命令，以及跨主机真机清单。[Phase 5 的 macOS CI 子集](https://github.com/zolazhou/Santty/actions/runs/52255915914/job/161597842633) 通过 20 项、0 失败、0 跳过，包含外部 ACP 会话回放和 Git 进度。当时尚未执行完整 macOS 回归和 iPhone 门禁。
 
 **2026-12-28 Linux Phase 4**。从 macOS 提交 `e0f0f73` 快进同步。修复 ACP 路径表达式编译超时，CI 改用 macOS 26 工具链，保留严格并发检查。[修复后的基线](https://github.com/zolazhou/Santty/actions/runs/52252503664) 三项通过。Linux 基线 Cargo 25 项，两个 musl 目标均验证静态链接、独立启动、hello、drain 和清理，aarch64 使用 QEMU。
 
@@ -354,6 +395,8 @@ Santty/
 ---
 
 ### Phase 4：Agent Runtime 与三套协议适配器（ACP / Codex / Pi）
+> 2026-12-28 第二次 macOS 回归通过，含外部离线 ACP 双客户端增量回放与重复 turnID 去重。
+
 - **执行环境**：Linux
 - **交付物**：
   1. `runtime::manager` & `runtime::session`：会话生命周期、epoch/seq 增量订阅回放缓冲、审批/提问队列、provider 切换、idle 超时回收；实现 `sessions.*`、`session.*`、`turn.*`、`approval.respond`、`question.respond`。
@@ -366,6 +409,8 @@ Santty/
 ---
 
 ### Phase 5：Git 工作流引擎
+> 2026-12-28 第二次 macOS 自动化通过。完整筛选、实际外部覆盖及客户端进度修复见本文开头。
+
 - **执行环境**：Linux（+ macOS 全量终验）
 - **交付物**：
   1. `git::{runner, vcs_engine, turn_tracker, workflow, change_request, text_gen}`。
