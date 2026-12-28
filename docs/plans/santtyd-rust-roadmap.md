@@ -6,36 +6,136 @@
 
 ### 当前实现与验收范围
 
-Rust 二进制仍用于迁移验证。Swift 继续提供应用内的 `santtyd`，版本和发布脚本保持不变。请在独立的 `SANTTY_HOME` 中验证 Rust 版本，避免与正在运行的 Swift 进程共用套接字和数据。
+**2026-12-28 首次 macOS 回归，基线 `origin/main@179b9e1`。Phase 3 退出门禁仍未通过。** macOS 自动化已通过，缺少 iPhone 发现 Linux、扫码并经蜂窝网络切到 Relay 的实测。Rust 仅用于迁移验证。应用继续使用 Swift 服务端，未改生产 target、版本或发布流程。
 
-| 阶段 | 已在 Linux 验证 | 仍待验收 |
+| 阶段 | 已验证 | 仍待验收 |
 | --- | --- | --- |
-| 1 | 根 Cargo workspace、Relay 镜像、54 个 RPC 和 7 个通知的 DTO 样本、UDS、stdio 和生命周期 | Relay 的签名与压缩输出存在下述字节差异 |
-| 2 | SQLite v5 读写、FTS5、Fork、附件、模型目录、v10 只读投影、Neovim 和模型探测 | Swift 反向读取 Rust 写入的数据 |
-| 3 | 配对与撤销、WebSocket、mDNS 回环、真实 Relay 多路复用与重连、模拟 hc 的二进制帧和事件 | macOS 黑盒、真实 hc 和 iOS 切网 |
-| 4 | ACP、Codex、Pi 文本回合的离线事件流和 Pi 编辑差异 | 会话管理、订阅、审批、提问、取消、用量监测、空闲回收和 provider 切换 |
-| 5–6 | 保留现有 Swift 实现 | Git 工作流、最终一致性验证、打包、发布及灰度后退役 |
+| 1 | 根 Cargo workspace、Linux Relay 镜像、54 RPC 和 7 通知 DTO、UDS、stdio、锁、drain、更新与重启。冻结压缩帧现已逐字节吻合 | CryptoKit 每次签名会随机化，原逐字节要求仍未满足 |
+| 2 | Swift 写库 → Rust 修改 → Swift 只读及读写重开。Rust 新建 v5 库 → Swift 只读。FTS5、Fork、附件、模型目录、v10 只读观测、Neovim、模型探测 | 本轮所列双向样本全部通过 |
+| 3 | Linux 既有集成测试，macOS 真实 Swift 客户端、Bonjour 回环、配对与撤销、设备持久化、本机 Relay 多路复用与重连、独立真实 `hc connect` | 真机跨主机发现、扫码、Wi-Fi → 蜂窝公网 WSS |
+| 4 | ACP、Codex、Pi 文本回合离线回放和 Pi 编辑差异 | 会话运行时和事件订阅 |
+| 5–6 | 保留 Swift 实现 | Git 工作流、最终一致性验证和发布切换 |
 
-路由静态检查目前覆盖 35/54 个 RPC、4/7 个通知。CI 对 Phase 4–5 尚未接入的前缀使用脚本自带的临时豁免。全量命令仍会报告缺失的方法。移动端按已接入的方法授权，管理操作和 drain 仅限同 UID 本机连接。更新命令支持本地文件、HTTPS 和回环地址 HTTP。下载使用 curl，版本检查会执行暂存文件，只应指定可信来源。
+移动端仅授权已接入的方法。管理和 drain 限同 UID 本机连接。更新命令支持本地文件、HTTPS 和回环 HTTP，使用 curl 下载并执行暂存文件检查版本，只能使用可信来源。
 
-Relay 测试逐字节核对签名消息、握手摘要、派生密钥和未压缩密文。Swift 样本签名和 Rust 签名均通过严格验签，字节不同。压缩帧分别解密并比对明文。原始样本保持不变，逐字节验收仍未完成。
+#### 回归结果与修复
 
-在仓库根目录运行 Linux 验证，需安装 Rust、Python 3 和 Neovim。静态构建还需要 musl 工具链。
+macOS 27.3 arm64，Swift 6.4.4、Cargo 1.98.0、hc 0.1.23、Neovim 0.13.0。全部测试使用临时目录、独立 socket、数据目录和测试端口。以下各组有重叠，不累加。
+
+| 验证 | 通过 | 失败 | 跳过 |
+| --- | ---: | ---: | ---: |
+| Cargo workspace，保留原 24 项并新增地址筛选 | 25 | 0 | 0 |
+| 指定 ExternalDaemonConformanceTests，独立运行 | 4 | 0 | 0 |
+| 设置 `SANTTYD_BIN` 的 SwiftPM 扩展集，含上面 4 项和 Rust 产物回读 | 25 | 0 | 0 |
+| 同一 SwiftPM 筛选，未设置外部路径的 Swift 基线 | 25 | 0 | 0 |
+| 在本机执行 CI 的 macOS Swift 子集 | 18 | 0 | 0 |
+
+原生双二进制构建、指定三包 Clippy `-D warnings` 和三包 rustfmt 均通过。额外的 `cargo fmt --all -- --check` 报告 `SanttyRelay` 中 6 个未修改文件的既有格式差异。CI 脚本校验通过数量和跳过记录。托管环境不预设 hc，CI 未选真实 hc 及 6 项 Swift 本地辅助测试。完整回归须另跑下方命令，指定外部二进制时缺少 hc 或 Relay 会失败。
+
+- **进程与权限**。首次四项运行在 Mobile 清理阶段挂起。采样显示子进程退出后 Foundation `waitUntilExit` 仍阻塞 Swift 执行器。共享 `TestDaemon` 用 `daemon.hello` 校验子进程 PID，限时等待终止，超时记录失败。仅结束测试拥有的进程。Mobile 独立 run 目录收紧至 0700，配置和数据库文件为 0600。
+- **SQLite 与编码**。Rust 最后一个连接退出后删除 WAL/SHM，Apple SQLite 首次只读打开报错 14，Swift 两条记录都读成 nil。macOS 用 `SQLITE_FCNTL_PERSIST_WAL` 保留私有旁文件，新库启用与 Swift 一致的增量 auto-vacuum。先只读回读，再打开读写连接。对照大写 UUID、Apple 参考日秒、Unix 秒和毫秒、持久化线程的 `providerBindings` 对象与会话 DTO 的交替键值数组、关联值 enum 和 nil 省略。Rust 导出物缺失时反向校验失败。
+- **文件和模型**。校验真实路径仍在工作区内，响应保留调用者标准化的 `/tmp` 路径，避免泄漏 `/private/tmp` 的别名差异。缺失文件省略 `file`，对齐 1–512 KiB 限制、前 8 KiB 二进制探测和 UTF-8 截断。修正 provider 顺序、托管适配器完整路径及内置 ACP 覆盖条件。验证 Swift 回读 `model-catalog.json`、双客户端收藏推送和 `workspace.json` v10 原子替换订阅，不创建工作区写锁。
+- **Mobile**。`NWBrowser` 在回环发现 `_santty._tcp.local.`，检查 TXT 的 `hid` 与 `v=2`。筛除代理假地址、链路本地和失效接口，去重并优先 LAN，Relay 不混入直连列表。旧 `mobile-server.json` 和 Swift 已配对设备可用，新增设备跨重启保留 hostID、身份密钥及令牌验证能力，配置不含明文设备令牌。验证错误次数限制、一次性配对、撤销后拒绝重连。
+- **Relay 与 Herdr**。本机真实 Rust Relay 接受 Swift 加密配对、双流 64 KiB 压缩数据往返，断开一流不影响另一流。仅重启测试 Relay，原设备令牌和固定公钥可重连同一 daemon。独立 `HC_SOCKET` 上通过 WS 验证真实终端输入、输出、91×31 resize、credit、事件快照与更新、detach 后仍存活，只清理本次终端。模拟丢失事件另验证 `lost` 与 Swift 一致地保留 live 状态、清除前台信息并记录原因。
+
+#### Relay 字节验收
+
+- [Apple CryptoKit](https://developer.apple.com/documentation/cryptokit/curve25519/signing/privatekey/signature%28for%3A%29) 明确说明 Ed25519 签名带随机性。固定种子和消息，CryptoKit 对挑战和握手摘要各签两次，两组内部字节均不同。CryptoKit 验证冻结签名、新签名及 dalek 签名，并拒绝篡改消息。Rust 保留 `verify_strict`，另测错误公钥、令牌和重放。随机签名可互验，无法由固定输入复现历史签名字节。未改黄金样本或放宽原门禁。
+- [Apple Compression](https://developer.apple.com/documentation/compression/compression_zlib) 使用 RFC 1951 raw DEFLATE，压缩块没有唯一编码。冻结样本中 zlib-rs 级别 1–4 输出 78 字节，5–6 输出 79，7–9 均与 Apple 的 77 字节完全相同。Rust 选 7，新增压缩密文逐字节断言，保留解密与防篡改检查。签名消息、握手摘要、派生密钥、压缩及未压缩帧均吻合。此结论只覆盖固定向量，不保证任意输入或未来库版本的压缩输出相同。
+
+#### 复跑
+
+仓库根目录需 Rust、Python 3 和 Neovim。macOS 全集另需 Swift 和 hc。每次用新目录，保持 `SANTTY_VERIFY_RUST_ROUNDTRIP_DIR` 贯穿 Cargo 导出和 Swift 校验。仅执行 Cargo 时可不设置此变量。
 
 ```bash
-cargo test --locked --workspace
-python3 Scripts/check-protocol-parity.py --require-rust
-SanttyRelay/build.sh
-```
-
-`.github/workflows/rust-contracts.yml` 包含两种架构的原生静态构建及 macOS 外部进程测试。现阶段只有 `ExternalDaemonConformanceTests` 读取 `SANTTYD_BIN`。在 macOS 上执行已接入的用例可使用以下命令。
-
-```bash
+set -euo pipefail
+root=$(mktemp -d /tmp/santty.XXXXXX)
+trap 'rm -rf "$root"' EXIT
+unset SANTTY_DAEMON_SOCKET SANTTY_DAEMON_DATA_DIR
+export SANTTY_HOME="$root/home" SANTTY_VERIFY_RUST_ROUNDTRIP_DIR="$root"
 cargo build --locked -p santtyd -p santty-relay
-SANTTYD_BIN="$PWD/target/debug/santtyd" swift test \
-  --package-path Packages/SanttyAgentRuntime \
-  --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)'
+cargo test --locked --workspace
+cargo clippy --locked -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
+export SANTTYD_BIN="$PWD/target/debug/santtyd"
+swift test --package-path Packages/SanttyAgentRuntime \
+  --filter 'MobileGatewayTests|RelayTunnelTests|SanttyDaemonRuntimeTests.test(UploadFetch|StdioConnect|ProvidersList|DaemonCLI|ReadWorkspaceFile)|ProtocolCorpusExporterTests.testVerifyCommittedProtocolCorpus|ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)' 2>&1 | tee "$root/swift.log"
+test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 25
+! grep -q '^Test Case .* skipped' "$root/swift.log"
 ```
+
+<details><summary>逐项结果（Cargo 25 项、Swift 25 项，均通过）</summary>
+
+| Cargo 用例 | 结果 |
+| --- | --- |
+| `atomic_update_and_restart` | 通过 |
+| `e2e::tests::swift_vectors` | 通过 |
+| `end_to_end_multiplexing_and_credit_flow` | 通过 |
+| `enums` | 通过 |
+| `envelopes` | 通过 |
+| `host_auth_rejects_missing_token_and_bad_signature` | 通过 |
+| `host_supersede_replaces_stale_connection_cleanly` | 通过 |
+| `lifecycle` | 通过 |
+| `live_encrypted_relay` | 通过 |
+| `mobile_pair_auth_and_revoke` | 通过 |
+| `occupied_gateway_port_keeps_local_management_available` | 通过 |
+| `offline_host_returns_503` | 通过 |
+| `probe_provider_models_from_swift_transcripts` | 通过 |
+| `replay_offline_provider_transcripts` | 通过 |
+| `replay_pi_edits` | 通过 |
+| `rpc` | 通过 |
+| `server::mobile::tests::discover_loopback` | 通过 |
+| `server::mobile::tests::pairing_addresses` | 通过 |
+| `server::mobile::tests::swift_config_and_legacy_upgrade` | 通过 |
+| `storage::neovim::tests::headless_open` | 通过 |
+| `storage::threads::tests::schema_and_replay` | 通过 |
+| `swift_frames` | 通过 |
+| `swift_sqlite_and_files` | 通过 |
+| `tunnel_frame_roundtrip_and_validation` | 通过 |
+| `workspace_projection_is_read_only` | 通过 |
+
+| SwiftPM 用例 | 本机 Rust 回归 | 本机 Swift 基线 | CI 脚本本机复跑 |
+| --- | --- | --- | --- |
+| `ExternalDaemonConformanceTests.testExternalDaemonCLILifecycleAndStdioConnectBridge` | 通过 | 通过 | 通过 |
+| `ExternalDaemonConformanceTests.testExternalDaemonLiveRelayEndToEnd` | 通过 | 通过 | 通过 |
+| `ExternalDaemonConformanceTests.testExternalDaemonMobileGatewayPairingWebSocketAndRevoke` | 通过 | 通过 | 通过 |
+| `ExternalDaemonConformanceTests.testExternalDaemonThreadsCorpusCrossReadWriteAndAttachments` | 通过 | 通过 | 通过 |
+| `MobileGatewayTests.testAuthenticatedMobileEndpointsRPCAndPersistentHostIDAcrossRestarts` | 通过 | 通过 | 通过 |
+| `MobileGatewayTests.testBonjourDiscoveryMatchesDaemonIdentity` | 通过 | 通过 | 通过 |
+| `MobileGatewayTests.testBonjourTXTRecordRoundTripAndEndpointClassification` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testHerdrBridgeParsesRealHerdrCoreJSONRPCEventStream` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testHerdrBridgeTerminalStreamOverWebSocket` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testMobileAuthStorePairingRateLimitAndRevoke` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testPersistentHostIDSurvivesRestartAndLegacyUpgrade` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testPrioritizeReachableHostAddressEntriesClassifiesInterfacesAndOrdersPhysicalFirst` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testPrioritizeReachableHostAddressesFiltersProxyTUNAndOrdersLANBeforeTailscale` | 通过 | 通过 | 未选 |
+| `MobileGatewayTests.testServerManagedModelCatalogProbeAndFavoritesSyncAcrossClients` | 通过 | 通过 | 通过 |
+| `MobileGatewayTests.testWebSocketGatewayPairingAuthWorkspaceProjectionAndRevoke` | 通过 | 通过 | 通过 |
+| `ProtocolCorpusExporterTests.testVerifyCommittedProtocolCorpus` | 通过 | 通过 | 通过 |
+| `RelayTunnelTests.testE2EHandshakeCompressionMITMAndReplayProtection` | 通过 | 通过 | 通过 |
+| `RelayTunnelTests.testLiveCrossLanguageSwiftAndRustSanttyRelayEndToEnd` | 通过 | 通过 | 通过 |
+| `RelayTunnelTests.testRelayURLNormalization` | 通过 | 通过 | 通过 |
+| `RelayTunnelTests.testTunnelFrameRoundTripAndValidation` | 通过 | 通过 | 通过 |
+| `SanttyDaemonRuntimeTests.testDaemonCLIMaintenanceCommandsStartStatusRestartUpdateStop` | 通过 | 通过 | 通过 |
+| `SanttyDaemonRuntimeTests.testProvidersListDetectsHostBinariesAndManagedAdaptersOverRPC` | 通过 | 通过 | 通过 |
+| `SanttyDaemonRuntimeTests.testReadWorkspaceFileAndHostNeovimOpenRPCRoundTrip` | 通过 | 通过 | 通过 |
+| `SanttyDaemonRuntimeTests.testStdioConnectBridgeEndToEndWithDaemonServer` | 通过 | 通过 | 通过 |
+| `SanttyDaemonRuntimeTests.testUploadFetchAttachmentAndListWorkspaceFilesOverDaemonRPC` | 通过 | 通过 | 通过 |
+
+扩展集含 15 项外部 daemon 测试（External 4、Mobile 5、Relay 1、Runtime 5）、9 项 Swift 本地辅助测试和 1 项语料与反向回读。默认 Swift 基线不要求 Rust 导出物。未选表示不在 CI 筛选范围，未计为通过或跳过。
+
+</details>
+
+#### 实机验收步骤（待执行）
+
+1. Linux 端准备同一受信 LAN 的隔离测试主机及可从蜂窝网络访问的测试 WSS Relay。单独设置 `SANTTY_HOME`、`HC_SOCKET`、`XDG_RUNTIME_DIR`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`，清除继承的 daemon socket 和 data-dir 覆盖。用测试端口启用 Mobile，确认 Relay 已连接，再用 `santtyd mobile pair` 显示二维码。
+2. iPhone 允许本地网络、相机和蜂窝数据。在同一 Wi-Fi 打开 Hosts → Add Host，确认自动发现测试 Linux 主机。用 Scan QR Code 配对，选 Auto (LAN First)，确认 Active Route 为局域网，在专用测试终端输出一个标记。
+3. 排除 VPN 或 Tailscale 直连，在系统设置关闭 Wi-Fi。预期 Active Route 自动改为 Relay，原主机和终端可再次输入并输出新标记，无需重配或新增主机。记录路由、是否重连和标记结果，不分享二维码或令牌。恢复网络，只清理测试设备和进程。
+
+#### Linux 交接
+
+- 本轮用 `cargo zigbuild --locked -p santtyd --target x86_64-unknown-linux-musl` 构建静态调试产物，在禁用网络的 Alpine 3.23 amd64 容器通过 version、start/status、stdio hello v2、Mobile 回环、restart、drain。此前 Linux 两架构静态构建见原记录。本轮未重跑原生 Linux 全套、aarch64 或远端 CI。合入后按 `.github/workflows/rust-contracts.yml` 重跑两架构 Cargo、musl release 和 `SanttyRelay/build.sh`。
+- `Scripts/check-protocol-parity.py --require-rust` 全量仍失败，已接入范围检查通过 35/35 RPC、4/4 通知。完整目标为 54/7。Phase 4 在离线回放基础上补 `session.`、`sessions.`、`turn.`、`approval.`、`question.` 的 15 个 RPC 及 `session.event`、`sessions.updated`，删除对应五个临时豁免，目标 50/54 和 6/7。
+- Phase 5 补 `git.status`、`git.generateCommitMessage`、`git.runStackedAction`、`git.cancelAction` 和 `git.progress`，移除最后一个豁免，跑 Git 工作流差分与全量路由检查。保留真机待验项和签名字节差异，不进入 Phase 6。
 
 ## 1. 核心架构决策
 
@@ -193,6 +293,8 @@ Santty/
 ---
 
 ### Phase 1：Root Cargo Workspace + 协议层 + Daemon 骨架（Linux 主战场开始）
+> 2026-12-28 回归记录　已完成 macOS 自动化，签名字节的严格等价项未通过，见上文 Relay 字节验收。
+
 - **执行环境**：Linux
 - **交付物**：
   1. 建立根目录 `Cargo.toml` Workspace，成员包含 `crates/santty-relay-proto`、`crates/santty-daemon-proto`、`SanttyRelay`、`SanttyDaemon`。
@@ -207,6 +309,8 @@ Santty/
 ---
 
 ### Phase 2：持久化与只读观测层（数据兼容核心关）
+> 2026-12-28 回归记录　本轮双向持久化及只读观测样本通过。
+
 - **执行环境**：Linux
 - **交付物**：
   1. `storage::thread_store`：`rusqlite`（bundled FTS5）完整实现 v5 DDL、WAL、FTS5 检索、置顶、删除、Fork、`session_events`、`0o700`/`0o600` 权限；实现 `thread.*` 全部 RPC 与 `santtyd thread read`。
@@ -220,6 +324,8 @@ Santty/
 ---
 
 ### Phase 3：Mobile 网关 + Linux mDNS 局域网发现 + Linux `santty-relay` + HerdrBridge
+> 2026-12-28 回归记录　退出门禁待实机。macOS MobileGatewayTests 11/11、RelayTunnelTests 4/4，均无跳过。
+
 > 里程碑价值：完成后 Linux 主机即成为 Mobile 一等公民——iOS 局域网自动发现 + 扫码/手动配对 + 自建 `santty-relay` 穿透 + Herdr 终端桥接全部打通。
 - **执行环境**：Linux（+ iOS 实机联调）
 - **交付物**：

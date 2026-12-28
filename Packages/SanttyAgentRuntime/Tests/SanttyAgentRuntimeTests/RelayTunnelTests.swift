@@ -84,36 +84,14 @@ final class RelayTunnelTests: XCTestCase {
     }
 
     func testLiveCrossLanguageSwiftAndRustSanttyRelayEndToEnd() async throws {
-        guard let relayBinaryURL = Self.locateSanttyRelayBinary() else {
-            throw XCTSkip("target/debug/santty-relay binary not built; run `cargo build` in SanttyRelay/ first.")
-        }
-
-        let relayPort = try Self.pickUnusedLocalPort()
+        let relayPort = try TestDaemon.pickUnusedLocalPort()
         let relayToken = "sr_test_host_secret_12345"
         let relayClientToken = "sr_test_client_secret_67890"
 
         // 1. Launch real Rust santty-relay process
-        let relayProc = Process()
-        relayProc.executableURL = relayBinaryURL
-        relayProc.arguments = [
-            "--listen", "127.0.0.1:\(relayPort)",
-            "--host-tokens", relayToken,
-            "--client-tokens", relayClientToken,
-            "--require-client-token",
-            "--rate-limit-per-min", "0",
-        ]
-        let stderrPipe = Pipe()
-        relayProc.standardError = stderrPipe
-        try relayProc.run()
-        defer {
-            if relayProc.isRunning {
-                relayProc.terminate()
-                relayProc.waitUntilExit()
-            }
-        }
-
         let relayBaseURL = "http://127.0.0.1:\(relayPort)"
-        try await Self.waitForRelayHealth(baseURL: relayBaseURL)
+        let relay = try await TestDaemon.startRelay(port: relayPort, hostToken: relayToken, clientToken: relayClientToken)
+        defer { relay.stopTestProcess() }
 
         // 2. Start isolated SanttyDaemonServer with Mobile Gateway + Self-Hosted Relay enabled
         let tempDir = URL(fileURLWithPath: "/tmp")
@@ -122,16 +100,17 @@ final class RelayTunnelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let socketPath = tempDir.appendingPathComponent("d.sock").path
-        let server = SanttyDaemonServer(
+        let server = try await TestDaemon(home: tempDir, socket: socketPath, fallback: SanttyDaemonServer(
             socketPath: socketPath,
-            manager: AgentRuntimeManager(),
+            manager: AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("threads"))),
             mobileConfigURL: tempDir.appendingPathComponent("mobile-server.json")
-        )
-        try await server.start()
-        defer { Task { await server.stop() } }
+        ))
+        defer { server.stop() }
+        let local = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        defer { Task { await local.disconnect() } }
 
-        let mobilePort = try Self.pickUnusedLocalPort()
-        _ = try await server.configureMobileServer(
+        let mobilePort = try TestDaemon.pickUnusedLocalPort()
+        _ = try await local.mobileConfigure(
             MobileServerConfigureParams(
                 enabled: true,
                 bindHost: "127.0.0.1",
@@ -144,22 +123,24 @@ final class RelayTunnelTests: XCTestCase {
         )
 
         // 3. Wait for santtyd's MobileRelayClient to authenticate Ed25519 challenge against Rust santty-relay
-        var connectedStatus: MobileServerStatus?
-        for _ in 0..<50 {
-            let st = await server.mobileStatus()
-            if st.relay?.state == "connected" {
-                connectedStatus = st
-                break
+        func waitForTunnel() async throws -> MobileServerStatus {
+            for _ in 0..<100 {
+                let status = try await local.mobileStatus()
+                if status.relay?.state == "connected" { return status }
+                try await Task.sleep(for: .milliseconds(100))
             }
-            try await Task.sleep(for: .milliseconds(100))
+            XCTFail("santtyd did not connect to Rust santty-relay in time")
+            throw CancellationError()
         }
-        let status = try XCTUnwrap(connectedStatus, "santtyd did not connect to Rust santty-relay in time")
+        let status = try await waitForTunnel()
         let hostPubKey = try XCTUnwrap(status.hostPubKey)
         let relayHostID = try XCTUnwrap(status.relayHostID)
         XCTAssertEqual(relayHostID.count, 32)
 
         // 4. Create pairing code and verify QR payload advertises the .relay endpoint
-        let pairResult = try await server.createMobilePairing()
+        let pairResult = try await local.mobileCreatePairing()
+        XCTAssertEqual(pairResult.payload.hosts, status.addresses)
+        XCTAssertEqual(Set(status.addresses).count, status.addresses.count)
         XCTAssertEqual(pairResult.payload.hostPubKey, hostPubKey)
         XCTAssertEqual(pairResult.payload.relayHostID, relayHostID)
         let relayHint = try XCTUnwrap(pairResult.payload.endpoints?.first(where: { $0.kind == .relay }))
@@ -201,6 +182,21 @@ final class RelayTunnelTests: XCTestCase {
         XCTAssertEqual(endpoints.relayHostID, relayHostID)
         XCTAssertTrue(endpoints.endpoints.contains(where: { $0.kind == .relay && $0.relayHostID == relayHostID }))
 
+        // Two simultaneous streams on the same host tunnel, including compressed traffic both ways.
+        let second = SanttyDaemonClient(
+            relayURL: relayBaseURL, relayHostID: relayHostID, hostPubKey: hostPubKey,
+            bearerToken: pairResp.token, relayToken: relayClientToken
+        )
+        defer { Task { await second.disconnect() } }
+        let bytes = Data(repeating: 0x42, count: 64 * 1024)
+        let upload = try await second.uploadImageAttachment(data: bytes, filename: "relay.png")
+        let id = try XCTUnwrap(upload?.attachmentID)
+        let fetched = try await client.fetchImageAttachment(pathOrID: id)
+        XCTAssertEqual(fetched?.data, bytes)
+        await second.disconnect()
+        let stillConnected = try await client.mobileEndpoints()
+        XCTAssertEqual(stillConnected.hostID, status.hostID)
+
         // 7. Verify MITM protection: connecting with a different pinned hostPubKey must fail
         let wrongKeyClient = SanttyDaemonClient(
             relayURL: relayBaseURL,
@@ -234,62 +230,23 @@ final class RelayTunnelTests: XCTestCase {
         } catch {
             // Expected
         }
-    }
 
-    private static func locateSanttyRelayBinary() -> URL? {
-        // Packages/SanttyAgentRuntime/Tests/SanttyAgentRuntimeTests/RelayTunnelTests.swift -> repo root
-        let fileURL = URL(fileURLWithPath: #filePath)
-        let repoRoot = fileURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let candidates = [
-            repoRoot.appendingPathComponent("target/debug/santty-relay"),
-            repoRoot.appendingPathComponent("target/release/santty-relay"),
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
-    }
-
-    private static func pickUnusedLocalPort() throws -> UInt16 {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        defer { _ = close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bindRC = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bindRC == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        var bound = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &bound) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                getsockname(fd, $0, &len)
-            }
-        }
-        return UInt16(bigEndian: bound.sin_port)
-    }
-
-    private static func waitForRelayHealth(baseURL: String) async throws {
-        let url = URL(string: "\(baseURL)/health")!
+        // Restart only our private Relay. The same pinned identity and device must reconnect.
+        await client.disconnect()
+        relay.stopTestProcess()
         for _ in 0..<40 {
-            if let (_, resp) = try? await URLSession.shared.data(from: url),
-               (resp as? HTTPURLResponse)?.statusCode == 200 {
-                return
-            }
+            if try await local.mobileStatus().relay?.state != "connected" { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        XCTFail("Timed out waiting for santty-relay /health")
+        let offline = try await local.mobileStatus()
+        XCTAssertNotEqual(offline.relay?.state, "connected")
+        let replacement = try await TestDaemon.startRelay(port: relayPort, hostToken: relayToken, clientToken: relayClientToken)
+        defer { replacement.stopTestProcess() }
+        let reconnected = try await waitForTunnel()
+        XCTAssertEqual(reconnected.hostPubKey, hostPubKey)
+        XCTAssertEqual(reconnected.relayHostID, relayHostID)
+        let recovered = try await client.daemonInfo()
+        XCTAssertEqual(recovered.daemonID, daemonInfo.daemonID)
     }
     #endif
 }

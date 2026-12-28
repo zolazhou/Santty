@@ -19,7 +19,7 @@ pub fn read_saved(data: &Path, p: AgentThreadReadRequest) -> Result<Value> {
     )?;
     Threads(db).read(p)
 }
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

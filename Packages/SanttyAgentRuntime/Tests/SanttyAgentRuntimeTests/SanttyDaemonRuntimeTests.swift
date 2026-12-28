@@ -768,11 +768,13 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         let storeDir = tempDir.appendingPathComponent("remote-rpcs-store", isDirectory: true)
         let store = AgentThreadStore(baseDirectory: storeDir)
         let manager = AgentRuntimeManager(threadStore: store, isInProcess: false, socketPath: socketPath)
-        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
+        let server = try await TestDaemon(
+            home: tempDir, socket: socketPath, data: store.baseDirectory,
+            fallback: SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        )
+        defer { server.stop() }
 
-        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await client.disconnect() } }
 
         // 1. Upload & fetch managed image attachment + verify path-traversal rejection.
@@ -815,23 +817,17 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
     }
 
     func testStdioConnectBridgeEndToEndWithDaemonServer() async throws {
-        // Locate built `santtyd` executable next to test bundle products dir.
-        let testBundleDir = Bundle(for: SanttyDaemonRuntimeTests.self).bundleURL.deletingLastPathComponent()
-        let candidateBins = [
-            testBundleDir.appendingPathComponent("santtyd").path,
-            testBundleDir.deletingLastPathComponent().appendingPathComponent("santtyd").path,
-        ]
-        guard let santtydPath = candidateBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("santtyd binary not adjacent to test bundle in this invocation")
-        }
+        let santtydPath = try TestDaemon.resolveDaemonBinary()
 
         let socketPath = tempDir.appendingPathComponent("bridge.sock").path
         let storeDir = tempDir.appendingPathComponent("bridge-store", isDirectory: true)
         let store = AgentThreadStore(baseDirectory: storeDir)
         let manager = AgentRuntimeManager(threadStore: store, isInProcess: false, socketPath: socketPath)
-        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
+        let server = try await TestDaemon(
+            home: tempDir, socket: socketPath, data: store.baseDirectory,
+            fallback: SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        )
+        defer { server.stop() }
 
         // Connect using `.customStdio` running `santtyd --connect --socket <socketPath>` (same wire path as SSH!).
         let client = SanttyDaemonClient(transport: .customStdio(
@@ -879,7 +875,7 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
     func testProvidersListDetectsHostBinariesAndManagedAdaptersOverRPC() async throws {
         let fm = FileManager.default
         let fakeBin = tempDir.appendingPathComponent("fake-bin", isDirectory: true)
-        let fakeAdapters = tempDir.appendingPathComponent("fake-adapters", isDirectory: true)
+        let fakeAdapters = tempDir.appendingPathComponent("adapters", isDirectory: true)
         let opencodeDir = fakeAdapters.appendingPathComponent("opencode", isDirectory: true)
         try fm.createDirectory(at: fakeBin, withIntermediateDirectories: true)
         try fm.createDirectory(at: opencodeDir, withIntermediateDirectories: true)
@@ -965,11 +961,13 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
             socketPath: socketPath,
             providerAvailabilityProbe: { probed }
         )
-        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
+        let server = try await TestDaemon(
+            home: tempDir, socket: socketPath, data: store.baseDirectory, environment: ["PATH": fakeBin.path],
+            fallback: SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        )
+        defer { server.stop() }
 
-        let client = SanttyDaemonClient(socketPath: socketPath)
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await client.disconnect() } }
 
         let remoteProviders = try await client.listAvailableProviders()
@@ -977,14 +975,7 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
     }
 
     func testDaemonCLIMaintenanceCommandsStartStatusRestartUpdateStop() async throws {
-        let testBundleDir = Bundle(for: SanttyDaemonRuntimeTests.self).bundleURL.deletingLastPathComponent()
-        let candidateBins = [
-            testBundleDir.appendingPathComponent("santtyd").path,
-            testBundleDir.deletingLastPathComponent().appendingPathComponent("santtyd").path,
-        ]
-        guard let builtSanttyd = candidateBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("santtyd binary not adjacent to test bundle in this invocation")
-        }
+        let builtSanttyd = try TestDaemon.resolveDaemonBinary()
 
         // Work with a private copy of `santtyd` so `update --from` can atomically replace it safely.
         let binDir = tempDir.appendingPathComponent("managed-bin", isDirectory: true)
@@ -995,30 +986,28 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         let socketPath = tempDir.appendingPathComponent("maint.sock").path
         let dataDir = tempDir.appendingPathComponent("maint-data", isDirectory: true).path
 
-        // Guarantee cleanup even if an assertion fails partway through.
-        defer {
-            Task {
-                _ = await SanttyDaemonCLI.run(arguments: [
-                    managedBin, "stop", "--force", "--socket", socketPath, "--data-dir", dataDir,
-                ])
-            }
+        func run(_ arguments: [String]) throws -> Int32 {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: managedBin)
+            proc.environment = ProcessInfo.processInfo.environment.merging([
+                "SANTTY_HOME": tempDir.path, "HOME": tempDir.path,
+            ]) { _, new in new }
+            proc.arguments = arguments + ["--socket", socketPath, "--data-dir", dataDir]
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus
         }
+        defer { _ = try? run(["stop", "--force"]) }
 
         // 1. Stopped status exits 1.
-        let initialStatus = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "status", "--socket", socketPath,
-        ])
+        let initialStatus = try run(["status"])
         XCTAssertEqual(initialStatus, 1)
 
         // 2. Start detached daemon and inspect PID.
-        let startCode = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "start", "--socket", socketPath, "--data-dir", dataDir,
-        ])
+        let startCode = try run(["start"])
         XCTAssertEqual(startCode, 0)
 
-        let runningStatus = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "status", "--json", "--socket", socketPath,
-        ])
+        let runningStatus = try run(["status", "--json"])
         XCTAssertEqual(runningStatus, 0)
 
         let probe1 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
@@ -1027,9 +1016,7 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(info1.pid, 0)
 
         // 3. Restart switches to a fresh PID.
-        let restartCode = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "restart", "--socket", socketPath, "--data-dir", dataDir,
-        ])
+        let restartCode = try run(["restart"])
         XCTAssertEqual(restartCode, 0)
 
         let probe2 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
@@ -1040,9 +1027,7 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         // 4. Reject invalid update binary without disturbing the running daemon.
         let bogusBinary = tempDir.appendingPathComponent("not-santtyd").path
         try Data("#!/bin/sh\necho bogus\n".utf8).write(to: URL(fileURLWithPath: bogusBinary))
-        let badUpdateCode = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "update", "--from", bogusBinary, "--socket", socketPath, "--data-dir", dataDir,
-        ])
+        let badUpdateCode = try run(["update", "--from", bogusBinary])
         XCTAssertEqual(badUpdateCode, 1)
 
         let probeAfterBad = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
@@ -1053,9 +1038,7 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         // 5. Valid `update --from` atomically replaces the binary and restarts the running daemon.
         let replacementSource = tempDir.appendingPathComponent("santtyd-new").path
         try FileManager.default.copyItem(atPath: builtSanttyd, toPath: replacementSource)
-        let updateCode = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "update", "--from", replacementSource, "--socket", socketPath, "--data-dir", dataDir,
-        ])
+        let updateCode = try run(["update", "--from", replacementSource])
         XCTAssertEqual(updateCode, 0)
 
         let probe3 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
@@ -1064,14 +1047,10 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertNotEqual(info3.pid, info2.pid, "Successful update should restart running daemon")
 
         // 6. `stop --drain` drains cleanly and leaves status = 1.
-        let stopCode = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "stop", "--drain", "--socket", socketPath,
-        ])
+        let stopCode = try run(["stop", "--drain"])
         XCTAssertEqual(stopCode, 0)
 
-        let finalStatus = await SanttyDaemonCLI.run(arguments: [
-            managedBin, "status", "--socket", socketPath,
-        ])
+        let finalStatus = try run(["status"])
         XCTAssertEqual(finalStatus, 1)
     }
 
@@ -1257,11 +1236,13 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         let socketPath = tempDir.appendingPathComponent("readfile.sock").path
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("readfile-store", isDirectory: true))
         let manager = AgentRuntimeManager(threadStore: store, isInProcess: false, socketPath: socketPath)
-        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
+        let server = try await TestDaemon(
+            home: tempDir, socket: socketPath, data: store.baseDirectory,
+            fallback: SanttyDaemonServer(socketPath: socketPath, manager: manager)
+        )
+        defer { server.stop() }
 
-        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
+        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await client.disconnect() } }
 
         let loadedOpt = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: "src/Main.swift")
@@ -1281,6 +1262,12 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertTrue(trunc.truncated)
         XCTAssertEqual(trunc.content.count, 1024)
         XCTAssertEqual(trunc.byteCount, 4096)
+
+        let prefix = String(repeating: "a", count: 1023)
+        try Data((prefix + "界").utf8).write(to: bigFile)
+        let split = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: " big.txt ", maxBytes: 1)
+        XCTAssertEqual(split?.content, prefix)
+        XCTAssertEqual(split?.truncated, true)
 
         let missing = try await client.readWorkspaceFile(workingDirectory: repoDir.path, path: "does-not-exist.swift")
         XCTAssertNil(missing)

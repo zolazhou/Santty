@@ -47,3 +47,4 @@ while header := source.read(9):
         send(91, 0, b"hello")
     if method == "events.subscribe":
         send(92, 0, b'{"method":"event","params":{"seq":2,"terminal":"t1","type":"title","data":{"title":"New"}}}\n')
+        send(92, 0, b'{"method":"event","params":{"seq":3,"terminal":"t1","type":"lost","data":{"reason":"disconnected"}}}\n')

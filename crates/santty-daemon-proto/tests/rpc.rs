@@ -99,6 +99,12 @@ fn rpc() {
     roundtrip::<HerdrBridgeEventPayload>(&notifications["herdr.event"]);
     roundtrip::<MobileWorkspaceSnapshot>(&notifications["workspaces.updated"]);
     roundtrip::<AgentModelCatalogSnapshot>(&notifications["models.updated"]);
+    if let Some(dir) = std::env::var_os("SANTTY_VERIFY_RUST_ROUNDTRIP_DIR") {
+        let file =
+            std::fs::File::create_new(std::path::Path::new(&dir).join("session.json")).unwrap();
+        let session = roundtrip::<AgentSessionEnsureResponse>(&methods["session.ensure"]["result"]);
+        serde_json::to_writer(file, &session).unwrap();
+    }
 }
 fn check<
     P: serde::de::DeserializeOwned + serde::Serialize,
@@ -111,25 +117,40 @@ fn check<
 }
 #[test]
 fn enums() {
-    let doc: Value = serde_json::from_str(include_str!(
+    let mut doc: Value = serde_json::from_str(include_str!(
         "../../../contracts/corpus/enums/thread_and_timeline.json"
     ))
     .unwrap();
-    roundtrip::<Vec<AgentConnectionState>>(&doc["connectionStates"]);
-    roundtrip::<Vec<AgentTurnStatus>>(&doc["turnStatuses"]);
-    roundtrip::<Vec<AgentTimelineItem>>(&doc["timelineItems"]);
-    roundtrip::<Vec<PersistedTimelineItem>>(&doc["persistedTimelineItems"]);
-    roundtrip::<Vec<PersistedTurnStatus>>(&doc["persistedTurnStatuses"]);
-    roundtrip::<Vec<AgentApprovalDecision>>(&doc["approvalDecisions"]);
-    roundtrip::<Vec<AgentQuestionResolution>>(&doc["questionResolutions"]);
-    roundtrip::<Vec<AgentPendingHandoff>>(&doc["pendingHandoffs"]);
-    roundtrip::<Vec<AgentNotableTransition>>(&doc["notableTransitions"]);
-    roundtrip::<Vec<MobileWorkspaceLayoutNode>>(&doc["layoutNodes"]);
-    roundtrip::<Vec<serde_json::Value>>(&doc["jsonValues"]);
-    roundtrip::<Vec<AgentSessionEvent>>(
+    doc["connectionStates"] = roundtrip::<Vec<AgentConnectionState>>(&doc["connectionStates"]);
+    doc["turnStatuses"] = roundtrip::<Vec<AgentTurnStatus>>(&doc["turnStatuses"]);
+    doc["timelineItems"] = roundtrip::<Vec<AgentTimelineItem>>(&doc["timelineItems"]);
+    doc["persistedTimelineItems"] =
+        roundtrip::<Vec<PersistedTimelineItem>>(&doc["persistedTimelineItems"]);
+    doc["persistedTurnStatuses"] =
+        roundtrip::<Vec<PersistedTurnStatus>>(&doc["persistedTurnStatuses"]);
+    doc["approvalDecisions"] = roundtrip::<Vec<AgentApprovalDecision>>(&doc["approvalDecisions"]);
+    doc["questionResolutions"] =
+        roundtrip::<Vec<AgentQuestionResolution>>(&doc["questionResolutions"]);
+    doc["pendingHandoffs"] = roundtrip::<Vec<AgentPendingHandoff>>(&doc["pendingHandoffs"]);
+    doc["notableTransitions"] =
+        roundtrip::<Vec<AgentNotableTransition>>(&doc["notableTransitions"]);
+    doc["layoutNodes"] = roundtrip::<Vec<MobileWorkspaceLayoutNode>>(&doc["layoutNodes"]);
+    doc["jsonValues"] = roundtrip::<Vec<serde_json::Value>>(&doc["jsonValues"]);
+    let events = roundtrip::<Vec<AgentSessionEvent>>(
         &serde_json::from_str(include_str!(
             "../../../contracts/corpus/enums/agent_session_events.json"
         ))
         .unwrap(),
     );
+    if let Some(dir) = std::env::var_os("SANTTY_VERIFY_RUST_ROUNDTRIP_DIR") {
+        let dir = std::path::Path::new(&dir).join("enums");
+        std::fs::create_dir(&dir).unwrap();
+        for (name, value) in [
+            ("thread_and_timeline.json", doc),
+            ("agent_session_events.json", events),
+        ] {
+            serde_json::to_writer(std::fs::File::create_new(dir.join(name)).unwrap(), &value)
+                .unwrap();
+        }
+    }
 }

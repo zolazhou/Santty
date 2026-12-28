@@ -51,8 +51,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --locked -p santtyd -p santty-relay
-      - name: Test the Swift client against the external Rust daemon
+      - run: cargo clippy --locked -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
+      - name: Test Rust artifacts and the Swift client on macOS
+        shell: bash
         run: |
-          SANTTYD_BIN="$PWD/target/debug/santtyd" swift test \
-            --package-path Packages/SanttyAgentRuntime \
-            --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)'
+          set -euo pipefail
+          root=$(mktemp -d /tmp/santty-ci.XXXXXX)
+          trap 'rm -rf "$root"' EXIT
+          export SANTTY_HOME="$root/home"
+          export SANTTY_VERIFY_RUST_ROUNDTRIP_DIR="$root"
+          command -v nvim || brew install neovim
+          cargo test --locked --workspace
+          export SANTTYD_BIN="$PWD/target/debug/santtyd"
+          # Hosted runners have no hc. The full milestone also requires a private real hc session.
+          swift test --package-path Packages/SanttyAgentRuntime \
+            --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)' \
+            --filter 'MobileGatewayTests.test(Authenticated|BonjourDiscovery|ServerManaged|WebSocketGateway)' \
+            --filter 'RelayTunnelTests|ProtocolCorpusExporterTests.testVerifyCommittedProtocolCorpus' \
+            --filter 'SanttyDaemonRuntimeTests.test(UploadFetch|StdioConnect|ProvidersList|DaemonCLI|ReadWorkspaceFile)' \
+            2>&1 | tee "$root/swift.log"
+          test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 18
+          ! grep -q '^Test Case .* skipped' "$root/swift.log"

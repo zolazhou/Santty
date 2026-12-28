@@ -64,6 +64,29 @@ struct Config {
     #[serde(default)]
     relay: Relay,
 }
+// Match MobileAuthStore's route order. Fake-IP proxy interfaces cannot reach the host.
+fn address_priority(ip: std::net::Ipv4Addr, name: &str) -> Option<u8> {
+    let [a, b, ..] = ip.octets();
+    if matches!(a, 0 | 127 | 224..) || ip.is_link_local() || (a == 198 && matches!(b, 18 | 19)) {
+        return None;
+    }
+    let has_prefix = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p));
+    Some(
+        if a == 100 && (64..128).contains(&b) || name.starts_with("tailscale") {
+            1
+        } else if has_prefix(&["zt", "wg", "utun", "tun", "tap", "ppp", "ipsec"]) {
+            2
+        } else if has_prefix(&[
+            "bridge", "vmnet", "virbr", "br-", "docker", "podman", "veth", "cni", "flannel",
+        ]) {
+            3
+        } else if ip.is_private() {
+            0
+        } else {
+            4
+        },
+    )
+}
 struct Pairing {
     code: String,
     expires: UnixMsI64,
@@ -83,7 +106,9 @@ pub(super) struct Gateway {
 }
 impl Gateway {
     pub fn open(home: &Path) -> Result<Self> {
-        let path = home.join("run/mobile-server.json");
+        let run = home.join("run");
+        storage::private_dir(&run)?;
+        let path = run.join("mobile-server.json");
         let mut config: Config = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config {
@@ -110,10 +135,6 @@ impl Gateway {
                 .map_err(|_| anyhow::anyhow!("Invalid mobile seed"))?,
         );
         if upgrade {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(path.parent().unwrap())?;
             storage::atomic(&path, &serde_json::to_vec(&config)?)?;
         }
         let name = std::env::var("HOSTNAME")
@@ -165,21 +186,29 @@ impl Gateway {
         let (public, relay) = self.identity();
         let c = &self.config;
         let mut endpoints = vec![];
-        let mut ips = if c.bind_host == "0.0.0.0" {
-            if_addrs::get_if_addrs()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|i| i.ip().is_ipv4() && !i.is_loopback())
-                .map(|i| (i.ip().to_string(), Some(i.name)))
-                .collect()
+        let ips = if c.bind_host == "0.0.0.0" {
+            let mut seen = std::collections::HashSet::new();
+            let mut ips = vec![];
+            for iface in if_addrs::get_if_addrs().unwrap_or_default() {
+                if let std::net::IpAddr::V4(ip) = iface.ip()
+                    && iface.is_oper_up()
+                    && let Some(priority) = address_priority(ip, &iface.name)
+                    && seen.insert(ip)
+                {
+                    ips.push((priority, ip.to_string(), Some(iface.name)));
+                }
+            }
+            ips.sort_by_key(|v| v.0);
+            ips
         } else {
-            vec![(c.bind_host.clone(), None)]
+            vec![(0, c.bind_host.clone(), None)]
         };
-        ips.sort();
-        ips.dedup();
-        for (host, interface) in ips {
+        for (priority, host, interface) in ips {
             let kind = match host.parse::<std::net::Ipv4Addr>() {
-                Ok(ip) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]) => {
+                Ok(ip)
+                    if priority == 1
+                        || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]) =>
+                {
                     MobileEndpointKind::Tailscale
                 }
                 Ok(ip) if ip.is_private() || ip.is_loopback() => MobileEndpointKind::Lan,
@@ -356,7 +385,12 @@ impl Gateway {
                     hostID: Some(ep.hostID),
                     hostPubKey: ep.hostPubKey,
                     relayHostID: ep.relayHostID,
-                    hosts: ep.endpoints.iter().map(|e| e.host.clone()).collect(),
+                    hosts: ep
+                        .endpoints
+                        .iter()
+                        .filter(|e| e.relayURL.is_none())
+                        .map(|e| e.host.clone())
+                        .collect(),
                     port: ep.port,
                     pairingCode: format!("{}-{}", &code[..3], &code[3..]),
                     endpoints: Some(ep.endpoints),
@@ -391,7 +425,12 @@ impl Gateway {
             hostID: Some(ep.hostID),
             hostPubKey: ep.hostPubKey,
             relayHostID: ep.relayHostID,
-            addresses: ep.endpoints.iter().map(|e| e.host.clone()).collect(),
+            addresses: ep
+                .endpoints
+                .iter()
+                .filter(|e| e.relayURL.is_none())
+                .map(|e| e.host.clone())
+                .collect(),
             endpoints: Some(ep.endpoints),
             devices: self
                 .config
@@ -557,6 +596,32 @@ fn routes(server: &Arc<Server>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pairing_addresses() {
+        let priority = |ip: &str, name| address_priority(ip.parse().unwrap(), name);
+        for ip in [
+            "198.18.0.1",
+            "198.19.255.10",
+            "169.254.12.3",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.251",
+        ] {
+            assert_eq!(priority(ip, "utun1"), None);
+        }
+        for (rank, (ip, name)) in [
+            ("10.3.0.19", "en0"),
+            ("100.98.75.80", "utun4"),
+            ("10.8.0.2", "utun5"),
+            ("172.17.0.1", "docker0"),
+            ("203.0.113.5", "en5"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(priority(ip, name), Some(rank as u8));
+        }
+    }
     #[test]
     fn discover_loopback() -> Result<()> {
         use mdns_sd::{IfKind, ServiceEvent};

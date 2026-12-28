@@ -80,26 +80,38 @@ pub fn attachment(dir: &Path, method: &str, v: Value) -> Result<Value> {
     }
 }
 pub fn read_file(p: DaemonReadWorkspaceFileParams) -> Result<Value> {
-    let root = fs::canonicalize(p.workingDirectory)?;
-    let path = root.join(p.path).canonicalize()?;
+    let root = Path::new(&p.workingDirectory);
+    let requested = root.join(p.path.trim());
+    let path = match requested.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(e.into()),
+    };
     ensure!(
-        path.starts_with(root) && path.is_file(),
+        path.starts_with(root.canonicalize()?) && path.is_file(),
         "Invalid workspace path"
     );
     let mut buf = vec![];
     let file = fs::File::open(&path)?;
     let len = file.metadata()?.len();
-    file.take(p.maxBytes.clamp(1, 1024 * 1024) as u64)
-        .read_to_end(&mut buf)?;
-    let binary = buf.contains(&0);
+    let limit = p.maxBytes.clamp(1024, 512 * 1024) as usize;
+    file.take(limit as u64 + 1).read_to_end(&mut buf)?;
+    let truncated = buf.len() > limit;
+    buf.truncate(limit);
+    let binary = buf.iter().take(8192).any(|&b| b == 0);
+    let mut content = if binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    if truncated && content.ends_with('\u{fffd}') {
+        content.pop();
+    }
     let file = AgentWorkspaceFileContent {
-        resolvedPath: path.display().to_string(),
-        content: if binary {
-            String::new()
-        } else {
-            String::from_utf8_lossy(&buf).into_owned()
-        },
-        truncated: len > buf.len() as u64,
+        // Keep the caller's path (e.g. /tmp on macOS) after checking the canonical target.
+        resolvedPath: threads::normalized(&requested)?,
+        content,
+        truncated,
         byteCount: len as i64,
         isBinary: binary,
     };
@@ -144,13 +156,6 @@ pub fn providers(home: &Path) -> Result<Value> {
             vec!["acp".into(), "--stdio".into()],
         ),
         (
-            "opencode",
-            "OpenCode",
-            "opencode",
-            NativeAgentProtocolKind::Acp,
-            vec!["acp".into()],
-        ),
-        (
             "codex",
             "Codex",
             "codex",
@@ -171,6 +176,13 @@ pub fn providers(home: &Path) -> Result<Value> {
             NativeAgentProtocolKind::Acp,
             vec![],
         ),
+        (
+            "opencode",
+            "OpenCode",
+            "opencode",
+            NativeAgentProtocolKind::Acp,
+            vec!["acp".into()],
+        ),
     ] {
         let path = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .map(|d| d.join(exe))
@@ -187,15 +199,18 @@ pub fn providers(home: &Path) -> Result<Value> {
         });
     }
     if let Ok(entries) = fs::read_dir(home.join("adapters")) {
+        let builtins = out.len();
         for e in entries.flatten() {
+            if e.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Manifest {
                 id: String,
                 name: String,
                 executable_path: PathBuf,
-                #[serde(default)]
-                arguments: Vec<String>,
+                arguments: Option<Vec<String>>,
             }
             let Ok(bytes) = fs::read(e.path().join("manifest.json")) else {
                 continue;
@@ -203,26 +218,38 @@ pub fn providers(home: &Path) -> Result<Value> {
             let Ok(m) = serde_json::from_slice::<Manifest>(&bytes) else {
                 continue;
             };
-            if !m.executable_path.is_absolute() {
+            if m.id.is_empty() || !m.executable_path.is_absolute() {
                 continue;
             }
-            out.retain(|entry| entry.providerID != m.id);
+            let installed = executable(&m.executable_path);
+            let path = m.executable_path.display().to_string();
+            let builtin = out[..builtins]
+                .iter_mut()
+                .find(|entry| entry.providerID == m.id);
+            if let Some(entry) = builtin {
+                if installed && matches!(entry.protocolKind, NativeAgentProtocolKind::Acp) {
+                    entry.executableName = path.clone();
+                    entry.resolvedExecutablePath = Some(path);
+                    entry.installed = true;
+                    entry.isManagedAdapter = true;
+                    if let Some(args) = m.arguments {
+                        entry.defaultArguments = args;
+                    }
+                }
+                continue;
+            }
             out.push(AgentProviderAvailability {
                 providerID: m.id,
                 displayName: m.name,
                 protocolKind: NativeAgentProtocolKind::Acp,
-                executableName: m
-                    .executable_path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                defaultArguments: m.arguments,
-                installed: executable(&m.executable_path),
-                resolvedExecutablePath: Some(m.executable_path.display().to_string()),
+                executableName: path.clone(),
+                defaultArguments: m.arguments.unwrap_or_default(),
+                installed,
+                resolvedExecutablePath: installed.then_some(path),
                 isManagedAdapter: true,
             });
         }
+        out[builtins..].sort_by_key(|entry| entry.displayName.to_lowercase());
     }
     Ok(json!(out))
 }

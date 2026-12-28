@@ -29,92 +29,10 @@ final class ExternalDaemonConformanceTests: XCTestCase {
 
     // MARK: - Daemon Harness
 
-    private final class RunningExternalDaemon {
-        let binaryPath: String
-        let homeDir: URL
-        let socketPath: String
-        let dataDir: URL
-        let process: Process
-        let stderrPipe: Pipe
-
-        init(
-            binaryPath: String,
-            homeDir: URL,
-            socketPath: String,
-            dataDir: URL,
-            process: Process,
-            stderrPipe: Pipe
-        ) {
-            self.binaryPath = binaryPath
-            self.homeDir = homeDir
-            self.socketPath = socketPath
-            self.dataDir = dataDir
-            self.process = process
-            self.stderrPipe = stderrPipe
-        }
-
-        func stop() {
-            if process.isRunning {
-                process.terminate()
-                let deadline = Date().addingTimeInterval(5)
-                while process.isRunning && Date() < deadline {
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
-                if process.isRunning {
-                    kill(process.processIdentifier, SIGKILL)
-                }
-                process.waitUntilExit()
-            }
-        }
-    }
-
-    private static func repoRootURL() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
-    private static func resolveDaemonBinary() throws -> String {
-        if let override = ProcessInfo.processInfo.environment["SANTTYD_BIN"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !override.isEmpty {
-            guard FileManager.default.isExecutableFile(atPath: override) else {
-                XCTFail("SANTTYD_BIN points to non-executable path: \(override)")
-                throw XCTSkip("Invalid SANTTYD_BIN")
-            }
-            return override
-        }
-
-        let bundleDir = Bundle(for: ExternalDaemonConformanceTests.self).bundleURL.deletingLastPathComponent()
-        let candidates = [
-            bundleDir.appendingPathComponent("santtyd").path,
-            bundleDir.deletingLastPathComponent().appendingPathComponent("santtyd").path,
-        ]
-        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            return found
-        }
-        throw XCTSkip("No santtyd binary found (build `santtyd` or set SANTTYD_BIN)")
-    }
-
-    private static func locateSanttyRelayBinary() -> URL? {
-        let root = repoRootURL()
-        let candidates = [
-            root.appendingPathComponent("target/debug/santty-relay"),
-            root.appendingPathComponent("target/release/santty-relay"),
-            root.appendingPathComponent("SanttyRelay/target/debug/santty-relay"),
-            root.appendingPathComponent("SanttyRelay/target/release/santty-relay"),
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
-    }
-
     private func startExternalDaemon(
         label: String,
         preseedHome: ((URL) throws -> Void)? = nil
-    ) async throws -> RunningExternalDaemon {
-        let bin = try Self.resolveDaemonBinary()
+    ) async throws -> TestDaemon {
         let homeDir = tempDir.appendingPathComponent("home-\(label)", isDirectory: true)
         let santtyHome = homeDir.appendingPathComponent(".santty", isDirectory: true)
         let runDir = santtyHome.appendingPathComponent("run", isDirectory: true)
@@ -125,50 +43,7 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         }
         try preseedHome?(homeDir)
 
-        let socketPath = runDir.appendingPathComponent("santtyd.sock").path
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["run", "--socket", socketPath, "--data-dir", dataDir.path]
-        var env = ProcessInfo.processInfo.environment
-        env["HOME"] = homeDir.path
-        env["SANTTY_HOME"] = santtyHome.path
-        env["SANTTY_DAEMON_SOCKET"] = socketPath
-        env["SANTTY_DAEMON_DATA_DIR"] = dataDir.path
-        proc.environment = env
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        let errPipe = Pipe()
-        proc.standardError = errPipe
-        try proc.run()
-
-        let daemon = RunningExternalDaemon(
-            binaryPath: bin,
-            homeDir: homeDir,
-            socketPath: socketPath,
-            dataDir: dataDir,
-            process: proc,
-            stderrPipe: errPipe
-        )
-
-        // Wait until socket responds to daemon.hello
-        let probe = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
-        defer { Task { await probe.disconnect() } }
-        var ready = false
-        for _ in 0..<80 {
-            if !proc.isRunning { break }
-            if (try? await probe.daemonInfo()) != nil {
-                ready = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard ready else {
-            daemon.stop()
-            let stderrText = String(data: errPipe.fileHandleForReading.availableData, encoding: .utf8) ?? ""
-            XCTFail("External santtyd (\(bin)) failed to become ready at \(socketPath). stderr: \(stderrText)")
-            throw CancellationError()
-        }
-        return daemon
+        return try await TestDaemon(home: santtyHome)
     }
 
     private func runCLI(
@@ -204,34 +79,10 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         )
     }
 
-    private static func pickUnusedLocalPort() throws -> UInt16 {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        defer { _ = close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let rc = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard rc == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        var bound = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &bound) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                getsockname(fd, $0, &len)
-            }
-        }
-        return UInt16(bigEndian: bound.sin_port)
-    }
-
     // MARK: - 1. CLI Lifecycle + Stdio Connect Bridge
 
     func testExternalDaemonCLILifecycleAndStdioConnectBridge() async throws {
-        let bin = try Self.resolveDaemonBinary()
+        let bin = try TestDaemon.resolveDaemonBinary()
         let homeDir = tempDir.appendingPathComponent("cli-home", isDirectory: true)
         let santtyHome = homeDir.appendingPathComponent(".santty", isDirectory: true)
         let runDir = santtyHome.appendingPathComponent("run", isDirectory: true)
@@ -281,13 +132,13 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         bridgeProc.arguments = ["--connect", "--socket", socketPath, "--data-dir", dataDir.path]
         let inPipe = Pipe()
         let outPipe = Pipe()
+        bridgeProc.environment = ProcessInfo.processInfo.environment.merging(["HOME": homeDir.path, "SANTTY_HOME": santtyHome.path]) { _, new in new }
         bridgeProc.standardInput = inPipe
         bridgeProc.standardOutput = outPipe
         bridgeProc.standardError = FileHandle.nullDevice
         try bridgeProc.run()
         defer {
-            if bridgeProc.isRunning { bridgeProc.terminate() }
-            bridgeProc.waitUntilExit()
+            bridgeProc.stopTestProcess()
         }
         let reqData = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"daemon.hello\"}\n".utf8)
         inPipe.fileHandleForWriting.write(reqData)
@@ -314,10 +165,8 @@ final class ExternalDaemonConformanceTests: XCTestCase {
     // MARK: - 2. Threads, FTS5, Fork, Attachments, Model Catalog & Workspace Files
 
     func testExternalDaemonThreadsCorpusCrossReadWriteAndAttachments() async throws {
-        let corpusSQLite = Self.repoRootURL().appendingPathComponent("contracts/corpus/sqlite/threads.sqlite")
-        guard FileManager.default.fileExists(atPath: corpusSQLite.path) else {
-            throw XCTSkip("contracts/corpus/sqlite/threads.sqlite not present")
-        }
+        let corpusSQLite = TestDaemon.repoRootURL().appendingPathComponent("contracts/corpus/sqlite/threads.sqlite")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: corpusSQLite.path))
 
         let workDir = tempDir.appendingPathComponent("repo", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir.appendingPathComponent("src"), withIntermediateDirectories: true)
@@ -326,6 +175,10 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         let daemon = try await startExternalDaemon(label: "threads") { homeDir in
             let dst = homeDir.appendingPathComponent(".santty/threads/threads.sqlite")
             try FileManager.default.copyItem(at: corpusSQLite, to: dst)
+            try FileManager.default.copyItem(
+                at: TestDaemon.repoRootURL().appendingPathComponent("contracts/corpus/files/model-catalog.json"),
+                to: homeDir.appendingPathComponent(".santty/threads/model-catalog.json")
+            )
         }
         defer { daemon.stop() }
 
@@ -333,6 +186,8 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         defer { Task { await client.disconnect() } }
 
         // 1. Read committed Swift-written SQLite threads through external daemon
+        let missing = try await client.loadThread(id: UUID())
+        XCTAssertNil(missing)
         let all = try await client.listThreads(workingDirectory: nil, includeAllDirectories: true, query: "")
         XCTAssertEqual(all.count, 2)
         XCTAssertTrue(all[0].isPinned)
@@ -345,6 +200,18 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         let loaded = try XCTUnwrap(loadedOpt)
         XCTAssertEqual(loaded.summary.title, "Rust Migration Thread")
         XCTAssertEqual(loaded.turns.count, 1)
+
+        let store = AgentThreadStore(baseDirectory: daemon.dataDir)
+        let original = await store.loadSavedThreadReadOnly(id: thread1ID)
+        XCTAssertEqual(loaded, original)
+        XCTAssertEqual(loaded.summary.createdAt.timeIntervalSince1970, 1_760_000_000.25)
+        XCTAssertEqual(loaded.providerBindings["codex"]?.updatedAt.timeIntervalSinceReferenceDate, 781_692_920.5)
+        var edited = loaded
+        edited.summary.activeReasoningEffort = nil
+        edited.summary.title = "Saved via Swift 客户端"
+        try await client.saveThread(edited)
+        let readBack = try await client.loadThread(id: thread1ID)
+        XCTAssertEqual(readBack, edited)
 
         // 2. Fork thread & toggle pin
         let forked = try await client.forkThread(threadID: thread1ID, throughTurnID: "turn-1")
@@ -376,6 +243,11 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         XCTAssertFalse(fileContent.truncated)
 
         // 5. Model catalog cache & favorites
+        let fromDisk = await AgentModelCatalogStore(directory: daemon.dataDir).currentSnapshot()
+        let initial = try await client.modelCatalog()
+        XCTAssertEqual(initial, fromDisk)
+        XCTAssertEqual(initial.models(for: .codex).count, 2)
+        _ = try await client.setModelFavorite(providerID: .codex, modelID: "gpt-5.4", isFavorite: false)
         let updatedCatalog = try await client.updateModelCatalogCache(
             providerID: .codex,
             models: [NativeAgentModelInfo(id: "gpt-5.4", displayName: "GPT-5.4")]
@@ -389,6 +261,16 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         daemon.stop()
 
         let swiftStore = AgentThreadStore(baseDirectory: daemon.dataDir)
+        let saved = await swiftStore.loadSavedThreadReadOnly(id: thread1ID)
+        XCTAssertEqual(saved, edited)
+        var expectedFork = forkedLoaded
+        expectedFork.summary.isPinned = true
+        let savedFork = await swiftStore.loadSavedThreadReadOnly(id: forked.id)
+        XCTAssertEqual(savedFork, expectedFork)
+        XCTAssertEqual(swiftStore.imageAttachmentStore.readManagedImage(pathOrID: uploaded.attachmentID)?.data, pngBytes)
+        let reloadedCatalog = await AgentModelCatalogStore(directory: daemon.dataDir).currentSnapshot()
+        XCTAssertEqual(reloadedCatalog.modelsByProvider, favCatalog.modelsByProvider)
+        XCTAssertEqual(reloadedCatalog.favorites, favCatalog.favorites)
         let swiftReloaded = await swiftStore.loadThread(id: forked.id)
         XCTAssertEqual(swiftReloaded?.forkOrigin?.threadID, thread1ID)
         XCTAssertEqual(swiftReloaded?.summary.isPinned, true)
@@ -397,25 +279,46 @@ final class ExternalDaemonConformanceTests: XCTestCase {
     // MARK: - 3. Mobile Gateway: Pairing, WebSocket Auth, Workspace Projection, Revoke
 
     func testExternalDaemonMobileGatewayPairingWebSocketAndRevoke() async throws {
-        let corpusWorkspace = Self.repoRootURL().appendingPathComponent("contracts/corpus/files/workspace-v10.json")
+        let corpusWorkspace = TestDaemon.repoRootURL().appendingPathComponent("contracts/corpus/files/workspace-v10.json")
         let daemon = try await startExternalDaemon(label: "mobile") { homeDir in
-            if FileManager.default.fileExists(atPath: corpusWorkspace.path) {
-                let dst = homeDir.appendingPathComponent(".santty/workspace/workspace.json")
-                try FileManager.default.copyItem(at: corpusWorkspace, to: dst)
-            }
+            let dst = homeDir.appendingPathComponent(".santty/workspace/workspace.json")
+            try FileManager.default.copyItem(at: corpusWorkspace, to: dst)
+            let legacy = TestDaemon.repoRootURL().appendingPathComponent("contracts/corpus/files/mobile-server-legacy.json")
+            var config = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: legacy)) as? [String: Any])
+            config["enabled"] = false
+            config["bindHost"] = "127.0.0.1"
+            try JSONSerialization.data(withJSONObject: config).write(to: homeDir.appendingPathComponent(".santty/run/mobile-server.json"))
         }
         defer { daemon.stop() }
 
         let localClient = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await localClient.disconnect() } }
 
-        let port = try Self.pickUnusedLocalPort()
+        let port = try TestDaemon.pickUnusedLocalPort()
         let configured = try await localClient.mobileConfigure(
             MobileServerConfigureParams(enabled: true, bindHost: "127.0.0.1", port: port)
         )
         XCTAssertTrue(configured.enabled)
         XCTAssertTrue(configured.listening)
         XCTAssertEqual(configured.port, port)
+        let url = daemon.dataDir.deletingLastPathComponent().appendingPathComponent("run/mobile-server.json")
+        let upgraded = try JSONDecoder().decode(MobileServerConfiguration.self, from: Data(contentsOf: url))
+        XCTAssertEqual(upgraded.hostID, configured.hostID)
+        XCTAssertNotNil(upgraded.hostIdentitySeed)
+
+        func expectRejected(_ code: String) async throws {
+            do {
+                _ = try await SanttyMobilePairingClient.pair(
+                    host: "127.0.0.1", port: port, pairingCode: code, deviceName: "Rejected"
+                )
+                XCTFail("Invalid or expired pairing code was accepted")
+            } catch let error as AgentTransportError {
+                XCTAssertEqual(error.code, 401)
+            }
+        }
+        let exhausted = try await localClient.mobileCreatePairing()
+        for _ in 0..<5 { try await expectRejected("invalid") }
+        try await expectRejected(exhausted.payload.pairingCode)
 
         let pairCreated = try await localClient.mobileCreatePairing()
         XCTAssertFalse(pairCreated.payload.pairingCode.isEmpty)
@@ -428,6 +331,7 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         )
         XCTAssertEqual(paired.protocolVersion, SanttyDaemonVersion.protocolVersion)
         XCTAssertFalse(paired.token.isEmpty)
+        try await expectRejected(pairCreated.payload.pairingCode)
 
         let wsURL = try XCTUnwrap(SanttyMobilePairingClient.webSocketURL(host: "127.0.0.1", port: port))
         let mobileClient = SanttyDaemonClient(webSocketURL: wsURL, bearerToken: paired.token, displayName: "Conformance iPhone")
@@ -443,6 +347,12 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         let wsSnap = try await mobileClient.workspaceSnapshot()
         XCTAssertTrue(wsSnap.available)
         XCTAssertFalse(wsSnap.workspaces.isEmpty)
+        let workspace = daemon.dataDir.deletingLastPathComponent().appendingPathComponent("workspace/workspace.json")
+        let swiftSnapshot = await WorkspaceSnapshotReader(fileURL: workspace).currentSnapshot()
+        XCTAssertEqual(wsSnap.workspaces, swiftSnapshot.workspaces)
+        XCTAssertEqual(wsSnap.selectedWorkspaceID, swiftSnapshot.selectedWorkspaceID)
+        XCTAssertEqual(try Data(contentsOf: workspace), try Data(contentsOf: corpusWorkspace))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.path + ".lock"))
 
         // Local-only management RPC must be rejected over WebSocket.
         do {
@@ -531,43 +441,12 @@ final class ExternalDaemonConformanceTests: XCTestCase {
 
     #if canImport(CryptoKit) && !os(Linux)
     func testExternalDaemonLiveRelayEndToEnd() async throws {
-        guard let relayBinaryURL = Self.locateSanttyRelayBinary() else {
-            throw XCTSkip("santty-relay binary not built; build SanttyRelay to run live relay conformance")
-        }
-
-        let relayPort = try Self.pickUnusedLocalPort()
+        let relayPort = try TestDaemon.pickUnusedLocalPort()
         let relayToken = "sr_ext_host_secret"
         let relayClientToken = "sr_ext_client_secret"
-        let relayProc = Process()
-        relayProc.executableURL = relayBinaryURL
-        relayProc.arguments = [
-            "--listen", "127.0.0.1:\(relayPort)",
-            "--host-tokens", relayToken,
-            "--client-tokens", relayClientToken,
-            "--require-client-token",
-            "--rate-limit-per-min", "0",
-        ]
-        relayProc.standardError = Pipe()
-        try relayProc.run()
-        defer {
-            if relayProc.isRunning {
-                relayProc.terminate()
-                relayProc.waitUntilExit()
-            }
-        }
-
         let relayBaseURL = "http://127.0.0.1:\(relayPort)"
-        let healthURL = URL(string: "\(relayBaseURL)/health")!
-        var relayReady = false
-        for _ in 0..<40 {
-            if let (_, resp) = try? await URLSession.shared.data(from: healthURL),
-               (resp as? HTTPURLResponse)?.statusCode == 200 {
-                relayReady = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        XCTAssertTrue(relayReady, "santty-relay did not become healthy")
+        let relay = try await TestDaemon.startRelay(port: relayPort, hostToken: relayToken, clientToken: relayClientToken)
+        defer { relay.stopTestProcess() }
 
         let daemon = try await startExternalDaemon(label: "relay")
         defer { daemon.stop() }
@@ -575,7 +454,7 @@ final class ExternalDaemonConformanceTests: XCTestCase {
         let localClient = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await localClient.disconnect() } }
 
-        let mobilePort = try Self.pickUnusedLocalPort()
+        let mobilePort = try TestDaemon.pickUnusedLocalPort()
         _ = try await localClient.mobileConfigure(
             MobileServerConfigureParams(
                 enabled: true,

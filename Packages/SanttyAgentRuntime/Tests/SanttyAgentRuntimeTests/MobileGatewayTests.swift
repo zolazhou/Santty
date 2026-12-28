@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(Network)
+import Network
+#endif
 @testable import SanttyAgentClient
 @testable import SanttyAgentRuntime
 
@@ -130,7 +133,8 @@ final class MobileGatewayTests: XCTestCase {
 
         let socketPath = dir.appendingPathComponent("santtyd.sock").path
         let mobileConfigURL = dir.appendingPathComponent("mobile-server.json")
-        let workspaceFileURL = dir.appendingPathComponent("workspace.json")
+        let workspaceFileURL = dir.appendingPathComponent("workspace/workspace.json")
+        try FileManager.default.createDirectory(at: workspaceFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let paneHerdrID = UUID()
         let paneAgentID = UUID()
@@ -207,14 +211,13 @@ final class MobileGatewayTests: XCTestCase {
 
         let threadStore = AgentThreadStore(baseDirectory: dir.appendingPathComponent("threads"))
         let manager = AgentRuntimeManager(threadStore: threadStore, isInProcess: false, socketPath: socketPath)
-        let server = SanttyDaemonServer(
+        let server = try await TestDaemon(home: dir, socket: socketPath, fallback: SanttyDaemonServer(
             socketPath: socketPath,
             manager: manager,
             mobileConfigURL: mobileConfigURL,
             workspaceFileURL: workspaceFileURL
-        )
-        try await server.start()
-        defer { Task { await server.stop() } }
+        ))
+        defer { server.stop() }
 
         // Enable mobile gateway on an ephemeral port using the local Unix socket client.
         let localClient = SanttyDaemonClient(
@@ -224,7 +227,7 @@ final class MobileGatewayTests: XCTestCase {
         )
         defer { Task { await localClient.disconnect() } }
 
-        let port = UInt16.random(in: 49200...59900)
+        let port = try TestDaemon.pickUnusedLocalPort()
         let status = try await localClient.mobileConfigure(
             MobileServerConfigureParams(enabled: true, bindHost: "127.0.0.1", port: port)
         )
@@ -298,6 +301,30 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertEqual(snapshot.workspaces.first?.tabs.first?.layout, expectedLayout)
         XCTAssertFalse(FileManager.default.fileExists(atPath: workspaceFileURL.appendingPathExtension("lock").path))
 
+        let updates = await mobileClient.subscribeWorkspaceSnapshot()
+        let subscribed = XCTestExpectation(description: "Workspace subscription established")
+        let renamed = XCTestExpectation(description: "Atomic replacement observed")
+        let watcher = Task {
+            for await update in updates {
+                if update.workspaces.first?.name == "Main Dev" {
+                    subscribed.fulfill()
+                } else if update.workspaces.first?.name == "Renamed" {
+                    XCTAssertGreaterThan(update.revision, snapshot.revision)
+                    renamed.fulfill()
+                    break
+                }
+            }
+        }
+        defer { watcher.cancel() }
+        await fulfillment(of: [subscribed], timeout: 5)
+        var next = workspaceJSON
+        next["localWorkspaceName"] = "Renamed"
+        let replacement = try JSONSerialization.data(withJSONObject: next)
+        try replacement.write(to: workspaceFileURL, options: .atomic)
+        await fulfillment(of: [renamed], timeout: 6)
+        XCTAssertEqual(try Data(contentsOf: workspaceFileURL), replacement)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspaceFileURL.appendingPathExtension("lock").path))
+
         // Verify legacy snapshots without a `layout` key remain decodable.
         let legacyTabJSON = Data("""
         {"id":"\(tabID.uuidString)","title":"Legacy","focusedPaneID":null,"panes":[]}
@@ -314,10 +341,16 @@ final class MobileGatewayTests: XCTestCase {
     func testHerdrBridgeTerminalStreamOverWebSocket() async throws {
         let hcExecutable: URL
         do { hcExecutable = try HerdrDaemonTransport.locateExecutable() }
-        catch { throw XCTSkip("hc is required for the HerdrBridge WebSocket integration test") }
+        catch {
+            if ProcessInfo.processInfo.environment["SANTTYD_BIN"] != nil { throw error }
+            throw XCTSkip("hc is required for the HerdrBridge WebSocket integration test")
+        }
 
         let dir = try makeTempDir("herdr-ws")
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("HC_") }
+        env["HOME"] = dir.path
+        env["PATH"] = "\(hcExecutable.deletingLastPathComponent().path):/usr/bin:/bin"
+        env["SHELL"] = "/bin/sh"
         env["HC_SESSION"] = "mobile-test"
         env["HC_SOCKET"] = dir.appendingPathComponent("core.sock").path
         env["XDG_STATE_HOME"] = dir.appendingPathComponent("state").path
@@ -332,29 +365,35 @@ final class MobileGatewayTests: XCTestCase {
             stop.environment = isolatedEnv
             stop.standardOutput = FileHandle.nullDevice
             stop.standardError = FileHandle.nullDevice
-            try? stop.run()
-            stop.waitUntilExit()
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("core.sock").path) {
+                do {
+                    try stop.run()
+                    stop.waitUntilExit()
+                    XCTAssertEqual(stop.terminationStatus, 0)
+                } catch {
+                    XCTFail("Failed to stop isolated hc: \(error)")
+                }
+            }
             try? FileManager.default.removeItem(at: dir)
         }
 
         let socketPath = dir.appendingPathComponent("santtyd.sock").path
         let threadStore = AgentThreadStore(baseDirectory: dir.appendingPathComponent("threads"))
         let manager = AgentRuntimeManager(threadStore: threadStore, isInProcess: false, socketPath: socketPath)
-        let server = SanttyDaemonServer(
+        let server = try await TestDaemon(home: dir, socket: socketPath, environment: isolatedEnv, fallback: SanttyDaemonServer(
             socketPath: socketPath,
             manager: manager,
             mobileConfigURL: dir.appendingPathComponent("mobile.json"),
             workspaceFileURL: dir.appendingPathComponent("workspace.json"),
             herdrExecutableOverride: hcExecutable.path,
             herdrEnvironment: isolatedEnv
-        )
-        try await server.start()
-        defer { Task { await server.stop() } }
+        ))
+        defer { server.stop() }
 
         let localClient = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await localClient.disconnect() } }
 
-        let port = UInt16.random(in: 49200...59900)
+        let port = try TestDaemon.pickUnusedLocalPort()
         _ = try await localClient.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: port))
         let pairInfo = try await localClient.mobileCreatePairing()
         let paired = try await SanttyMobilePairingClient.pair(
@@ -372,6 +411,22 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertTrue(herdrStatus.available)
         XCTAssertNotNil(herdrStatus.coreID)
 
+        let events = await mobileClient.subscribeHerdrEvents()
+        let snapshot = XCTestExpectation(description: "Isolated hc snapshot")
+        let initial = Task {
+            for await event in events {
+                XCTAssertEqual(event.kind, .snapshot)
+                XCTAssertEqual(event.coreID, herdrStatus.coreID)
+                XCTAssertEqual(event.terminals?.count, 0)
+                snapshot.fulfill()
+                break
+            }
+        }
+        defer { initial.cancel() }
+        await fulfillment(of: [snapshot], timeout: 5)
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("core.sock").path) else {
+            return XCTFail("Missing isolated hc socket")
+        }
         let created = try await mobileClient.herdrTerminalRun(workingDirectory: dir.path)
         XCTAssertTrue(created.terminal.isLive)
 
@@ -387,6 +442,21 @@ final class MobileGatewayTests: XCTestCase {
             )
         )
 
+        let resized = XCTestExpectation(description: "hc reported resized terminal on event stream")
+        let observer = Task {
+            for await event in events where event.kind == .terminalUpdated {
+                if let terminal = event.terminal, terminal.coreID == created.terminal.coreID,
+                   terminal.address == created.terminal.address, terminal.cols == 91, terminal.rows == 31 {
+                    resized.fulfill()
+                    break
+                }
+            }
+        }
+        defer { observer.cancel() }
+        try await mobileClient.sendBinaryFrame(HerdrBridgeFrame(
+            channel: attached.channel, kind: HerdrBridgeFrame.Kind.resize,
+            payload: HerdrBridgeFrame.resizePayload(columns: 91, rows: 31)
+        ))
         let marker = "SANTTY_IOS_BRIDGE_OK_\(UUID().uuidString.prefix(8))"
         let expectation = XCTestExpectation(description: "Received marker over binary WebSocket channel")
         final class OutputRecorder: @unchecked Sendable {
@@ -409,19 +479,21 @@ final class MobileGatewayTests: XCTestCase {
         await mobileClient.registerBinaryChannel(attached.channel) { result in
             guard case let .success(frame) = result, frame.kind == HerdrBridgeFrame.Kind.data else { return }
             let byteCount = frame.payload.count
-            if byteCount > 0 {
-                Task {
-                    try? await mobileClient.sendBinaryFrame(
+            guard byteCount > 0 else { return }
+            let receivedMarker = recorder.append(frame.payload, marker: marker)
+            Task {
+                do {
+                    try await mobileClient.sendBinaryFrame(
                         HerdrBridgeFrame(
                             channel: attached.channel,
                             kind: HerdrBridgeFrame.Kind.credit,
                             payload: HerdrBridgeFrame.creditPayload(bytes: byteCount)
                         )
                     )
+                    if receivedMarker { expectation.fulfill() }
+                } catch {
+                    XCTFail("Unable to return terminal credit: \(error)")
                 }
-            }
-            if recorder.append(frame.payload, marker: marker) {
-                expectation.fulfill()
             }
         }
 
@@ -430,12 +502,15 @@ final class MobileGatewayTests: XCTestCase {
             HerdrBridgeFrame(
                 channel: attached.channel,
                 kind: HerdrBridgeFrame.Kind.data,
-                payload: Data("echo \(marker)\r".utf8)
+                payload: Data("printf '%s%s\\n' '\(marker.prefix(8))' '\(marker.dropFirst(8))'\r".utf8)
             )
         )
 
-        await fulfillment(of: [expectation], timeout: 10)
+        await fulfillment(of: [expectation, resized], timeout: 10)
         await mobileClient.herdrTerminalDetach(channel: attached.channel)
+        let remaining = try await mobileClient.herdrTerminalList(coreID: created.terminal.coreID)
+        XCTAssertEqual(remaining.terminals.map(\.address), [created.terminal.address])
+        XCTAssertTrue(remaining.terminals.first?.isLive == true)
         try await mobileClient.herdrTerminalKill(
             coreID: created.terminal.coreID,
             address: created.terminal.address,
@@ -531,19 +606,32 @@ final class MobileGatewayTests: XCTestCase {
                 ]
             }
         )
-        let server = SanttyDaemonServer(
+        var env = ProcessInfo.processInfo.environment
+        if env["SANTTYD_BIN"] != nil {
+            let fixture = TestDaemon.repoRootURL().appendingPathComponent("SanttyDaemon/tests/provider.py")
+            let executable = dir.appendingPathComponent("claude-agent-acp")
+            try FileManager.default.copyItem(at: fixture, to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let responses = """
+            {"initialize":[{"result":{"protocolVersion":1,"agentCapabilities":{}}}],
+             "session/new":[{"result":{"sessionId":"probe","models":{"currentModelId":"claude-sonnet-4-6",
+             "availableModels":[{"modelId":"claude-sonnet-4-6","name":"Claude Sonnet 4.6"}]}}}]}
+            """
+            try Data(responses.utf8).write(to: dir.appendingPathComponent("responses.json"))
+            env["PATH"] = "\(dir.path):/usr/bin:/bin"
+        }
+        let server = try await TestDaemon(home: dir, socket: socketPath, environment: env, fallback: SanttyDaemonServer(
             socketPath: socketPath,
             manager: manager,
             mobileConfigURL: dir.appendingPathComponent("mobile.json"),
             workspaceFileURL: dir.appendingPathComponent("workspace.json")
-        )
-        try await server.start()
-        defer { Task { await server.stop() } }
+        ))
+        defer { server.stop() }
 
         let localClient = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         defer { Task { await localClient.disconnect() } }
 
-        let port = UInt16.random(in: 49200...59900)
+        let port = try TestDaemon.pickUnusedLocalPort()
         _ = try await localClient.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: port))
         let pairInfo = try await localClient.mobileCreatePairing()
         let paired = try await SanttyMobilePairingClient.pair(
@@ -624,6 +712,35 @@ final class MobileGatewayTests: XCTestCase {
         XCTAssertEqual(reloadedHostID, generatedHostID)
     }
 
+    #if canImport(Network)
+    func testBonjourDiscoveryMatchesDaemonIdentity() async throws {
+        let dir = try makeTempDir("bonjour")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = try await TestDaemon(home: dir)
+        defer { server.stop() }
+        let client = SanttyDaemonClient(socketPath: server.socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
+        defer { Task { await client.disconnect() } }
+        let port = try TestDaemon.pickUnusedLocalPort()
+        let status = try await client.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: port))
+        let hostID = try XCTUnwrap(status.hostID)
+        let found = XCTestExpectation(description: "Bonjour discovered the isolated daemon with matching TXT")
+        let parameters = NWParameters()
+        parameters.requiredInterfaceType = .loopback
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_santty._tcp", domain: "local."), using: parameters)
+        browser.browseResultsChangedHandler = { results, _ in
+            for result in results {
+                guard case .bonjour(let txt) = result.metadata, txt.dictionary["hid"] == hostID else { continue }
+                XCTAssertEqual(txt.dictionary["v"], String(SanttyDaemonVersion.protocolVersion))
+                found.fulfill()
+                break
+            }
+        }
+        browser.start(queue: .main)
+        defer { browser.cancel() }
+        await fulfillment(of: [found], timeout: 8)
+    }
+    #endif
+
     func testBonjourTXTRecordRoundTripAndEndpointClassification() {
         let hostID = "8F4E62B0-1234-4567-89AB-CDEF01234567"
         let encoded = MobileWebSocketServer.buildBonjourTXTRecord(hostID: hostID, protocolVersion: 7)
@@ -645,24 +762,33 @@ final class MobileGatewayTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let socketPath = dir.appendingPathComponent("santtyd.sock").path
-        let mobileConfigURL = dir.appendingPathComponent("mobile-server.json")
+        let mobileConfigURL = dir.appendingPathComponent("run/mobile-server.json")
+        let swiftAuth = MobileAuthStore(configURL: mobileConfigURL)
+        let swiftHost = try await swiftAuth.ensureHostIDPersisted()
+        let swiftConfig = await swiftAuth.currentConfig()
+        let code = await swiftAuth.createPairingCode()
+        let exchange = try await swiftAuth.exchangePairingCode(code.code, deviceName: "Swift device")
+        let legacyDevice = try XCTUnwrap(exchange)
         let threadsDir = dir.appendingPathComponent("threads")
-        let port = UInt16.random(in: 49200...59900)
+        let port = try TestDaemon.pickUnusedLocalPort()
 
         // Start server instance #1 and pair a mobile device.
         let manager1 = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: threadsDir), isInProcess: false, socketPath: socketPath)
-        let server1 = SanttyDaemonServer(
+        let server1 = try await TestDaemon(home: dir, socket: socketPath, fallback: SanttyDaemonServer(
             socketPath: socketPath,
             manager: manager1,
             mobileConfigURL: mobileConfigURL,
             workspaceFileURL: dir.appendingPathComponent("workspace.json")
-        )
-        try await server1.start()
+        ))
 
+        defer { server1.stop() }
         let local1 = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false, autoDrainOnVersionMismatch: false)
         let status1 = try await local1.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: port))
         let hostID1 = try XCTUnwrap(status1.hostID)
         XCTAssertFalse(hostID1.isEmpty)
+        XCTAssertEqual(hostID1, swiftHost)
+        XCTAssertEqual(status1.devices.first?.id, legacyDevice.device.id)
+        XCTAssertEqual(status1.devices.first?.createdAtMs, legacyDevice.device.createdAtMs)
 
         let pairCreated = try await local1.mobileCreatePairing()
         XCTAssertEqual(pairCreated.payload.hostID, hostID1)
@@ -688,18 +814,17 @@ final class MobileGatewayTests: XCTestCase {
 
         await mobile1.disconnect()
         await local1.disconnect()
-        await server1.stop()
+        await server1.stopForRestart()
 
         // Start server instance #2 (new ephemeral daemonID, same mobile-server.json).
         let manager2 = AgentRuntimeManager(threadStore: AgentThreadStore(baseDirectory: threadsDir), isInProcess: false, socketPath: socketPath)
-        let server2 = SanttyDaemonServer(
+        let server2 = try await TestDaemon(home: dir, socket: socketPath, fallback: SanttyDaemonServer(
             socketPath: socketPath,
             manager: manager2,
             mobileConfigURL: mobileConfigURL,
             workspaceFileURL: dir.appendingPathComponent("workspace.json")
-        )
-        try await server2.start()
-        defer { Task { await server2.stop() } }
+        ))
+        defer { server2.stop() }
 
         // Existing token still authenticates without re-pairing and sees the exact same hostID.
         let mobile2 = SanttyDaemonClient(webSocketURL: wsURL, bearerToken: paired.token, displayName: "Roaming iPhone")
@@ -707,6 +832,24 @@ final class MobileGatewayTests: XCTestCase {
         let info2 = try await mobile2.daemonInfo()
         XCTAssertNotEqual(info2.daemonID, info1.daemonID)
         XCTAssertEqual(info2.hostID, hostID1)
+        let endpoints = try await mobile2.mobileEndpoints()
+        XCTAssertEqual(endpoints.hostPubKey, try XCTUnwrap(status1.hostPubKey))
+        XCTAssertEqual(endpoints.relayHostID, try XCTUnwrap(status1.relayHostID))
+        let legacy = SanttyDaemonClient(webSocketURL: wsURL, bearerToken: legacyDevice.token, displayName: "Swift device")
+        defer { Task { await legacy.disconnect() } }
+        let oldInfo = try await legacy.daemonInfo()
+        XCTAssertEqual(oldInfo.daemonID, info2.daemonID)
+        await mobile2.disconnect()
+        await legacy.disconnect()
+        await server2.stopForRestart()
+        let configData = try Data(contentsOf: mobileConfigURL)
+        let disk = try JSONDecoder().decode(MobileServerConfiguration.self, from: configData)
+        XCTAssertEqual(disk.hostID, swiftHost)
+        XCTAssertEqual(disk.hostIdentitySeed, try XCTUnwrap(swiftConfig.hostIdentitySeed))
+        XCTAssertEqual(disk.devices.count, 2)
+        XCTAssertFalse(configData.contains(Data(paired.token.utf8)))
+        let swiftDevice = await MobileAuthStore(configURL: mobileConfigURL).authenticate(bearerToken: paired.token)
+        XCTAssertEqual(swiftDevice?.id, paired.deviceID)
     }
 
     func testHerdrBridgeParsesRealHerdrCoreJSONRPCEventStream() async throws {

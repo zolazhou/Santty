@@ -189,24 +189,26 @@ final class ProtocolCorpusExporterTests: XCTestCase {
         // 6. Optional Layer 3 check: verify Rust-re-serialized outputs when SANTTY_VERIFY_RUST_ROUNDTRIP_DIR is set
         if let rustDir = ProcessInfo.processInfo.environment["SANTTY_VERIFY_RUST_ROUNDTRIP_DIR"], !rustDir.isEmpty {
             let rustRoot = URL(fileURLWithPath: rustDir, isDirectory: true)
-            let rustEventsURL = rustRoot.appendingPathComponent("enums/agent_session_events.json")
-            if FileManager.default.fileExists(atPath: rustEventsURL.path) {
-                let rustEvents = try decoder.decode([AgentSessionEvent].self, from: Data(contentsOf: rustEventsURL))
-                XCTAssertEqual(rustEvents, events, "Rust round-tripped AgentSessionEvent mismatch")
+            func read<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
+                try decoder.decode(type, from: Data(contentsOf: rustRoot.appendingPathComponent(name)))
             }
-            let rustEnumsURL = rustRoot.appendingPathComponent("enums/thread_and_timeline.json")
-            if FileManager.default.fileExists(atPath: rustEnumsURL.path) {
-                let rustEnums = try decoder.decode(CorpusThreadAndTimelineEnums.self, from: Data(contentsOf: rustEnumsURL))
-                XCTAssertEqual(rustEnums, enumBundle, "Rust round-tripped thread_and_timeline enums mismatch")
-            }
-            let rustSQLiteURL = rustRoot.appendingPathComponent("sqlite/threads.sqlite")
-            if FileManager.default.fileExists(atPath: rustSQLiteURL.path) {
-                let rustStore = AgentThreadStore(databaseURL: rustSQLiteURL)
-                let rustThread1 = await rustStore.loadSavedThreadReadOnly(id: Self.fixedThreadID1)
-                let rustThread2 = await rustStore.loadSavedThreadReadOnly(id: Self.fixedThreadID2)
-                XCTAssertEqual(rustThread1, expectedSQLite.thread1)
-                XCTAssertEqual(rustThread2, expectedSQLite.thread2)
-            }
+            let rustEvents = try read([AgentSessionEvent].self, "enums/agent_session_events.json")
+            XCTAssertEqual(rustEvents, events, "Rust round-tripped AgentSessionEvent mismatch")
+            let rustEnums = try read(CorpusThreadAndTimelineEnums.self, "enums/thread_and_timeline.json")
+            XCTAssertEqual(rustEnums, enumBundle, "Rust round-tripped thread_and_timeline enums mismatch")
+            let session = try SanttyDaemonWireCodec.decodeValue(
+                AgentSessionEnsureResponse.self, from: methods.methods["session.ensure"]?.result
+            )
+            XCTAssertEqual(try read(AgentSessionEnsureResponse.self, "session.json"), session)
+            let rustStore = AgentThreadStore(databaseURL: rustRoot.appendingPathComponent("sqlite/threads.sqlite"))
+            let rustThread1 = await rustStore.loadSavedThreadReadOnly(id: Self.fixedThreadID1)
+            let rustThread2 = await rustStore.loadSavedThreadReadOnly(id: Self.fixedThreadID2)
+            XCTAssertEqual(rustThread1, expectedSQLite.thread1)
+            XCTAssertEqual(rustThread2, expectedSQLite.thread2)
+            #if canImport(CryptoKit)
+            let signatures = try read([String].self, "signatures.json")
+            try verifyRelayVectors(rustSignatures: signatures)
+            #endif
         }
     }
 
@@ -1235,6 +1237,52 @@ final class ProtocolCorpusExporterTests: XCTestCase {
 
     private func exportRelayE2EVectors(to root: URL) throws {
         #if canImport(CryptoKit)
+        try Self.writeJSON(makeRelayVectors(), to: root.appendingPathComponent("binary/relay_e2e_vectors.json"))
+        #endif
+    }
+
+    #if canImport(CryptoKit)
+    private func verifyRelayVectors(rustSignatures: [String]) throws {
+        let url = Self.corpusRootURL().appendingPathComponent("binary/relay_e2e_vectors.json")
+        let golden = try JSONDecoder().decode(CorpusRelayE2EVectors.self, from: Data(contentsOf: url))
+        let first = try makeRelayVectors()
+        let second = try makeRelayVectors()
+        XCTAssertEqual(first.hostAuthSigningMessageHex, golden.hostAuthSigningMessageHex)
+        XCTAssertEqual(first.transcriptHashHex, golden.transcriptHashHex)
+        XCTAssertEqual(first.c2sKeyHex, golden.c2sKeyHex)
+        XCTAssertEqual(first.s2cKeyHex, golden.s2cKeyHex)
+        XCTAssertEqual(first.c2sFrame0SealedHex, golden.c2sFrame0SealedHex)
+        XCTAssertEqual(first.s2cFrame0SealedHex, golden.s2cFrame0SealedHex)
+        XCTAssertEqual(first.s2cFrame1DeflateSealedHex, golden.s2cFrame1DeflateSealedHex)
+
+        func bytes(_ hex: String) throws -> Data {
+            let chars = Array(hex.utf8)
+            guard chars.count.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
+            return try Data(stride(from: 0, to: chars.count, by: 2).map { i in
+                try XCTUnwrap(UInt8(String(decoding: chars[i...i+1], as: UTF8.self), radix: 16))
+            })
+        }
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: bytes(golden.hostPubKeyHex))
+        // CryptoKit randomizes Ed25519 signatures even with fixed keys and messages.
+        XCTAssertNotEqual(first.hostAuthSignatureHex, second.hostAuthSignatureHex)
+        XCTAssertNotEqual(first.transcriptSignatureHex, second.transcriptSignatureHex)
+        guard rustSignatures.count == 2 else { return XCTFail("Missing Rust signatures") }
+        for (message, signatures) in [
+            (golden.hostAuthSigningMessageHex, [golden.hostAuthSignatureHex, first.hostAuthSignatureHex,
+                                                second.hostAuthSignatureHex, rustSignatures[0]]),
+            (golden.transcriptHashHex, [golden.transcriptSignatureHex, first.transcriptSignatureHex,
+                                        second.transcriptSignatureHex, rustSignatures[1]]),
+        ] {
+            let data = try bytes(message)
+            for signature in signatures {
+                let sig = try bytes(signature)
+                XCTAssertTrue(key.isValidSignature(sig, for: data))
+                XCTAssertFalse(key.isValidSignature(sig, for: data + Data([0])))
+            }
+        }
+    }
+
+    private func makeRelayVectors() throws -> CorpusRelayE2EVectors {
         let hostSeed = Data((1...32).map(UInt8.init))
         let identity = try RelayHostIdentity(seed: hostSeed)
         let authNonce = Data((0x10..<0x30).map(UInt8.init))
@@ -1302,7 +1350,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
         let c2sKeyData = c2sKey.withUnsafeBytes { Data($0) }
         let s2cKeyData = s2cKey.withUnsafeBytes { Data($0) }
 
-        let vectors = CorpusRelayE2EVectors(
+        return CorpusRelayE2EVectors(
             hostSeedHex: Self.hexString(hostSeed),
             hostSeedBase64URL: identity.seedBase64URL,
             hostPubKeyHex: Self.hexString(identity.publicKeyData),
@@ -1337,9 +1385,8 @@ final class ProtocolCorpusExporterTests: XCTestCase {
             s2cFrame1DeflatePlaintextHex: Self.hexString(s2cPlain1),
             s2cFrame1DeflateSealedHex: Self.hexString(s2cSealed1)
         )
-        try Self.writeJSON(vectors, to: root.appendingPathComponent("binary/relay_e2e_vectors.json"))
-        #endif
     }
+    #endif
 
     private struct CorpusBonjourVectors: Codable {
         struct ClassifyCase: Codable {

@@ -37,7 +37,7 @@ fn optional<T: serde::de::DeserializeOwned>(row: &Row, name: &str) -> Result<Opt
 fn encoded<T: serde::Serialize>(value: &Option<T>) -> Result<Option<String>> {
     Ok(value.as_ref().map(serde_json::to_string).transpose()?)
 }
-fn normalized(path: &str) -> Result<String> {
+pub(super) fn normalized(path: &Path) -> Result<String> {
     let mut out = PathBuf::new();
     for part in std::path::absolute(path)?.components() {
         if part == std::path::Component::ParentDir {
@@ -69,6 +69,25 @@ impl Threads {
                         == 0,
             "Unsupported thread schema {version}"
         );
+        if version == 0 {
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+        }
+        // Apple's read-only SQLite cannot open a WAL database without its sidecars.
+        #[cfg(target_os = "macos")]
+        {
+            use rusqlite::ffi;
+            let mut persist = 1_i32;
+            // SAFETY: the connection is exclusively held and SQLite only borrows the flag during this call.
+            let rc = unsafe {
+                ffi::sqlite3_file_control(
+                    db.handle(),
+                    c"main".as_ptr(),
+                    ffi::SQLITE_FCNTL_PERSIST_WAL,
+                    (&raw mut persist).cast(),
+                )
+            };
+            ensure!(rc == ffi::SQLITE_OK, "Cannot persist SQLite WAL: {rc}");
+        }
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
         )?;
@@ -86,7 +105,7 @@ impl Threads {
             && let Some(path) = q.workingDirectory
         {
             sql.push_str(" AND normalized_cwd=?");
-            args.push(normalized(&path)?);
+            args.push(normalized(Path::new(&path))?);
         }
         for word in q.query.to_lowercase().split_whitespace() {
             sql.push_str(" AND (");
@@ -162,7 +181,7 @@ impl Threads {
         let tx = self.0.transaction()?;
         let s = &thread.summary;
         let id = s.id.to_string();
-        tx.execute("INSERT OR REPLACE INTO threads(id,title,working_directory,normalized_cwd,active_provider_id,active_model_id,active_reasoning_effort,turn_count,last_preview,created_at,updated_at,is_pinned,is_archived,fork_origin_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,s.title,s.workingDirectory,normalized(&s.workingDirectory)?,s.activeProviderID,s.activeModelID,s.activeReasoningEffort,s.turnCount,s.lastPreview,unix(s.createdAt),unix(s.updatedAt),s.isPinned,s.isArchived,encoded(&thread.forkOrigin)?])?;
+        tx.execute("INSERT OR REPLACE INTO threads(id,title,working_directory,normalized_cwd,active_provider_id,active_model_id,active_reasoning_effort,turn_count,last_preview,created_at,updated_at,is_pinned,is_archived,fork_origin_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,s.title,s.workingDirectory,normalized(Path::new(&s.workingDirectory))?,s.activeProviderID,s.activeModelID,s.activeReasoningEffort,s.turnCount,s.lastPreview,unix(s.createdAt),unix(s.updatedAt),s.isPinned,s.isArchived,encoded(&thread.forkOrigin)?])?;
         for b in thread.providerBindings.values() {
             tx.execute("INSERT INTO provider_bindings(thread_id,provider_id,native_session_id,last_synced_turn_id,updated_at) VALUES(?,?,?,?,?)",params![id,b.providerID,b.nativeSessionID,b.lastSyncedTurnID,unix(b.updatedAt)])?;
         }
@@ -300,8 +319,13 @@ mod tests {
             include_bytes!("../../../contracts/corpus/sqlite/threads.sqlite"),
         )?;
         let swift = Threads::open(seed.path())?;
-        let rust = Threads::open(fresh.path())?;
+        let mut rust = Threads::open(fresh.path())?;
         assert_eq!(schema(&swift.0), schema(&rust.0));
+        assert_eq!(
+            rust.0
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
         assert_eq!(
             rust.0
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
@@ -320,6 +344,11 @@ mod tests {
         let expected: Value = serde_json::from_str(include_str!(
             "../../../contracts/corpus/sqlite/expected.json"
         ))?;
+        for key in ["thread1", "thread2"] {
+            let thread: PersistedAgentThread = serde_json::from_value(expected[key].clone())?;
+            rust.save(&thread)?;
+            assert_eq!(json!(rust.load(thread.summary.id)?), expected[key]);
+        }
         let id = serde_json::from_value(expected["thread1"]["summary"]["id"].clone())?;
         let events = swift.replay(id, 1, 0, 4096)?;
         assert_eq!(json!(events), expected["thread1SessionEvents"]);
@@ -331,6 +360,15 @@ mod tests {
         assert_eq!(rust.replay(id, 1, 0, 4096)?.len(), 1);
         rust.prune(id, 2, 1)?;
         assert!(rust.replay(id, 1, 0, 4096)?.is_empty());
+        if let Some(dir) = env::var_os("SANTTY_VERIFY_RUST_ROUNDTRIP_DIR") {
+            drop(rust);
+            let dir = Path::new(&dir).join("sqlite");
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            for entry in fs::read_dir(fresh.path())? {
+                let entry = entry?;
+                fs::copy(entry.path(), dir.join(entry.file_name()))?;
+            }
+        }
         Ok(())
     }
 }

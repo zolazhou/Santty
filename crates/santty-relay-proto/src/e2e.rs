@@ -132,7 +132,8 @@ impl Cipher {
         }
         let mut body = vec![kind, 0];
         if self.deflate && data.len() >= 256 {
-            DeflateEncoder::new(data, Compression::new(6))
+            // zlib-rs level 7 matches the frozen Apple Compression vector.
+            DeflateEncoder::new(data, Compression::new(7))
                 .read_to_end(&mut body)
                 .map_err(|_| "compression")?;
             if body.len() + 6 < data.len() {
@@ -258,6 +259,16 @@ mod tests {
             key("serverNonceHex"),
         )
         .unwrap();
+        if let Some(dir) = std::env::var_os("SANTTY_VERIFY_RUST_ROUNDTRIP_DIR") {
+            let signatures = [
+                hex::encode(host.sign(&msg).to_bytes()),
+                hex::encode(&sh[67..]),
+            ];
+            let file =
+                std::fs::File::create_new(std::path::Path::new(&dir).join("signatures.json"))
+                    .unwrap();
+            serde_json::to_writer(file, &signatures).unwrap();
+        }
         let swift = bytes("serverHelloHex");
         assert_eq!(sh[..67], swift[..67]);
         assert_eq!(swift[67..], bytes("transcriptSignatureHex"));
@@ -282,13 +293,11 @@ mod tests {
             let kind = v[format!("{prefix}Kind")].as_u64().unwrap() as u8;
             let sealed = bytes(&format!("{prefix}SealedHex"));
             let rust_frame = tx.seal(kind, &plain).unwrap();
+            assert_eq!(rust_frame, sealed);
             if prefix.ends_with("Deflate") {
-                // Apple Compression and zlib-rs may choose different valid DEFLATE blocks.
                 let mut mirror = Cipher::new(key("c2sKeyHex"), key("s2cKeyHex"), true);
                 mirror.received = 1;
                 assert_eq!(mirror.open(&rust_frame).unwrap(), (kind, plain.clone()));
-            } else {
-                assert_eq!(rust_frame, sealed);
             }
             let mut bad = sealed.clone();
             bad[9] ^= 1;

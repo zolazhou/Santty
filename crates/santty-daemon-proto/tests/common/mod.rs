@@ -1,9 +1,11 @@
 use serde_json::Value;
-pub fn roundtrip<T: serde::de::DeserializeOwned + serde::Serialize>(input: &Value) {
+pub fn roundtrip<T: serde::de::DeserializeOwned + serde::Serialize>(input: &Value) -> Value {
     let name = std::any::type_name::<T>();
     let decoded: T =
         serde_json::from_value(input.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
-    compare(name, input, &serde_json::to_value(decoded).unwrap());
+    let output = serde_json::to_value(decoded).unwrap();
+    compare(name, input, &output);
+    output
 }
 fn compare(path: &str, a: &Value, b: &Value) {
     match (a, b) {

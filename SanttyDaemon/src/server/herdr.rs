@@ -521,7 +521,10 @@ impl Peer {
                             item["status"] = data["status"].clone()
                         }
                         if kind == "finished" || kind == "lost" {
-                            item["state"] = json!(kind)
+                            item["state"] = json!(if kind == "lost" { "live" } else { "finished" });
+                            item["foreground"] = Value::Null;
+                            item["reason"] = data["reason"].clone();
+                            item["exitCode"] = data["exit_code"].clone();
                         }
                         for key in [
                             "title",
@@ -530,13 +533,10 @@ impl Peer {
                             "rows",
                             "records",
                             "reported",
-                            "reason",
-                            "exit_code",
                             "status_ms",
                         ] {
                             if let Some(val) = data.get(key) {
                                 item[match key {
-                                    "exit_code" => "exitCode",
                                     "status_ms" => "statusMs",
                                     k => k,
                                 }] = val.clone()

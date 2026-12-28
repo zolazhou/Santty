@@ -59,6 +59,19 @@ fn lifecycle() {
     home.run(&["start"]);
     let status: Value =
         serde_json::from_str(&home.run(&["status", "--json", "--providers"])).unwrap();
+    for (name, mode) in [
+        ("run", 0o700),
+        ("run/santtyd.sock", 0o600),
+        ("run/santtyd.lock", 0o600),
+        ("run/mobile-server.json", 0o600),
+        ("threads", 0o700),
+        ("threads/threads.sqlite", 0o600),
+        ("threads/threads.sqlite-wal", 0o600),
+        ("threads/threads.sqlite-shm", 0o600),
+    ] {
+        let meta = fs::metadata(home.0.path().join(name)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, mode, "{name}");
+    }
     assert_eq!(status["running"], true);
     assert!(!home.cli().arg("run").output().unwrap().status.success());
     let mut proc = home
@@ -374,6 +387,9 @@ async fn mobile_pair_auth_and_revoke() {
     assert_eq!(snap["result"]["kind"],"snapshot");
     let event:Value=serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
     assert_eq!(event["method"],"herdr.event");assert_eq!(event["params"]["terminal"]["title"],"New");
+    let lost:Value=serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+    assert_eq!(lost["params"]["terminal"]["state"],"live");
+    assert_eq!(lost["params"]["terminal"]["reason"],"disconnected");
     }).await.unwrap();
     home.call(
         "mobile.device.revoke",
