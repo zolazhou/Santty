@@ -403,19 +403,15 @@ final class GitWorkflowRuntimeTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeClaude.path)
 
         let socketPath = tempDir.appendingPathComponent("git.sock").path
-        let runner = CLITextGenerationRunner(resolveExecutable: { _, _ in
-            (fakeClaude, ProcessInfo.processInfo.environment)
-        })
         let threadStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("threads", isDirectory: true))
-        let gitManager = GitWorkflowManager(threadStore: threadStore, textGenerator: runner)
-        let manager = AgentRuntimeManager(
-            threadStore: threadStore,
-            socketPath: socketPath,
-            gitWorkflowManager: gitManager
+        let server = try await TestDaemon(
+            home: tempDir, socket: socketPath,
+            fallback: SanttyDaemonServer(
+                socketPath: socketPath,
+                manager: AgentRuntimeManager(threadStore: threadStore, socketPath: socketPath)
+            )
         )
-        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
+        defer { server.stop() }
 
         let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
         let info = try await client.daemonInfo()
@@ -430,7 +426,7 @@ final class GitWorkflowRuntimeTests: XCTestCase {
         let suggestion = try await client.gitGenerateCommitMessage(
             GitGenerateCommitRequest(
                 workingDirectory: repo.path,
-                settings: GitWritingSettings(styleMode: .conventionalCommits, writerCLI: .claude)
+                settings: GitWritingSettings(writerCLI: .claude, executableOverridePath: fakeClaude.path)
             )
         )
         XCTAssertEqual(suggestion.subject, "feat: add hello file")
@@ -448,8 +444,8 @@ final class GitWorkflowRuntimeTests: XCTestCase {
         XCTAssertEqual(commitResult.commit.status, .created)
         XCTAssertEqual(commitResult.commit.subject, "feat: add hello file")
 
-        // Give async notification task a brief moment to deliver final progress frame.
-        try? await Task.sleep(for: .milliseconds(50))
+        let head = try await git(["rev-parse", "HEAD"], in: repo)
+        XCTAssertEqual(commitResult.commit.commitSha, head.trimmingCharacters(in: .whitespacesAndNewlines))
         XCTAssertTrue(progressEvents.events.contains(where: { $0.kind == .actionStarted }))
         XCTAssertTrue(progressEvents.events.contains(where: { $0.kind == .actionFinished }))
 

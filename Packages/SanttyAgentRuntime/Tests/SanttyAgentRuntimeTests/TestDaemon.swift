@@ -41,6 +41,7 @@ struct TestDaemon: Sendable {
         var env = environment
         env["HOME"] = home.path
         env["SANTTY_HOME"] = home.path
+        env["HC_SOCKET"] = home.appendingPathComponent("core.sock").path
         env["SANTTY_DAEMON_SOCKET"] = socketPath
         env["SANTTY_DAEMON_DATA_DIR"] = dataDir.path
         env["HOSTNAME"] = "Santty-\(UUID().uuidString.prefix(8))"

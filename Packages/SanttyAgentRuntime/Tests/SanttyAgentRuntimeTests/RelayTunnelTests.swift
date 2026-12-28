@@ -247,6 +247,16 @@ final class RelayTunnelTests: XCTestCase {
         XCTAssertEqual(reconnected.relayHostID, relayHostID)
         let recovered = try await client.daemonInfo()
         XCTAssertEqual(recovered.daemonID, daemonInfo.daemonID)
+
+        let revoked = try await local.mobileRevokeDevice(deviceID: pairResp.deviceID)
+        XCTAssertFalse(revoked.devices.contains { $0.id == pairResp.deviceID })
+        await client.disconnect()
+        do {
+            _ = try await client.daemonInfo()
+            XCTFail("Revoked device reconnected over Relay")
+        } catch let error as AgentTransportError {
+            XCTAssertTrue(error.kind == .unauthorized || error.message.contains("Invalid Bearer token"), error.message)
+        }
     }
     #endif
 }

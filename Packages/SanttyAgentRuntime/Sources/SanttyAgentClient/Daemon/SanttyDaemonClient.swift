@@ -1191,19 +1191,34 @@ public actor SanttyDaemonClient: AgentSessionService {
             )
             : request
 
+        let (completion, signal) = AsyncStream<Void>.makeStream()
         if let onProgress {
-            gitProgressHandlers[effectiveRequest.actionID] = onProgress
+            gitProgressHandlers[effectiveRequest.actionID] = { event in
+                onProgress(event)
+                if event.kind == .actionFinished { signal.finish() }
+            }
         }
         defer {
             gitProgressHandlers.removeValue(forKey: effectiveRequest.actionID)
         }
 
         let params = try SanttyDaemonWireCodec.encodeValue(effectiveRequest)
-        return try await call(
+        let result: GitStackedActionResult = try await call(
             method: SanttyDaemonMethod.gitRunStackedAction,
             params: params,
             timeout: .seconds(660)
         )
+        // Swift dispatches progress separately, so the reply can precede actionFinished.
+        if onProgress != nil {
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(1))
+                signal.finish()
+            }
+            defer { timeout.cancel() }
+            var iterator = completion.makeAsyncIterator()
+            await iterator.next()
+        }
+        return result
     }
 
     public func gitCancelAction(actionID: String) async throws {
