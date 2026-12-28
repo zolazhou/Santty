@@ -1,0 +1,372 @@
+{
+  "allSummaries" : [
+    {
+      "activeModelID" : "gpt-5.4",
+      "activeProviderID" : "codex",
+      "activeReasoningEffort" : "high",
+      "createdAt" : 781692800.25,
+      "id" : "11111111-2222-4333-8444-555555555555",
+      "isArchived" : false,
+      "isPinned" : true,
+      "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+      "title" : "Rust Migration Thread",
+      "turnCount" : 1,
+      "updatedAt" : 781692920.5,
+      "workingDirectory" : "/workspace/santty"
+    },
+    {
+      "activeModelID" : "claude-sonnet-4-6",
+      "activeProviderID" : "claude-acp",
+      "createdAt" : 781692920.5,
+      "id" : "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
+      "isArchived" : false,
+      "isPinned" : false,
+      "lastPreview" : "Forked branch ready for mDNS testing.",
+      "title" : "Forked Linux Experiment",
+      "turnCount" : 1,
+      "updatedAt" : 781693400,
+      "workingDirectory" : "/workspace/other"
+    }
+  ],
+  "cwdFilteredSummaries" : [
+    {
+      "activeModelID" : "gpt-5.4",
+      "activeProviderID" : "codex",
+      "activeReasoningEffort" : "high",
+      "createdAt" : 781692800.25,
+      "id" : "11111111-2222-4333-8444-555555555555",
+      "isArchived" : false,
+      "isPinned" : true,
+      "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+      "title" : "Rust Migration Thread",
+      "turnCount" : 1,
+      "updatedAt" : 781692920.5,
+      "workingDirectory" : "/workspace/santty"
+    }
+  ],
+  "ftsQueryForked" : [
+    {
+      "activeModelID" : "claude-sonnet-4-6",
+      "activeProviderID" : "claude-acp",
+      "createdAt" : 781692920.5,
+      "id" : "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
+      "isArchived" : false,
+      "isPinned" : false,
+      "lastPreview" : "Forked branch ready for mDNS testing.",
+      "title" : "Forked Linux Experiment",
+      "turnCount" : 1,
+      "updatedAt" : 781693400,
+      "workingDirectory" : "/workspace/other"
+    }
+  ],
+  "ftsQueryMigration" : [
+    {
+      "activeModelID" : "gpt-5.4",
+      "activeProviderID" : "codex",
+      "activeReasoningEffort" : "high",
+      "createdAt" : 781692800.25,
+      "id" : "11111111-2222-4333-8444-555555555555",
+      "isArchived" : false,
+      "isPinned" : true,
+      "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+      "title" : "Rust Migration Thread",
+      "turnCount" : 1,
+      "updatedAt" : 781692920.5,
+      "workingDirectory" : "/workspace/santty"
+    }
+  ],
+  "schemaVersion" : 5,
+  "thread1" : {
+    "providerBindings" : {
+      "codex" : {
+        "lastSyncedTurnID" : "turn-1",
+        "nativeSessionID" : "codex-sess-1",
+        "providerID" : "codex",
+        "updatedAt" : 781692920.5
+      }
+    },
+    "summary" : {
+      "activeModelID" : "gpt-5.4",
+      "activeProviderID" : "codex",
+      "activeReasoningEffort" : "high",
+      "createdAt" : 781692800.25,
+      "id" : "11111111-2222-4333-8444-555555555555",
+      "isArchived" : false,
+      "isPinned" : true,
+      "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+      "title" : "Rust Migration Thread",
+      "turnCount" : 1,
+      "updatedAt" : 781692920.5,
+      "workingDirectory" : "/workspace/santty"
+    },
+    "turns" : [
+      {
+        "changesSummary" : {
+          "files" : [
+            {
+              "addedLines" : 1,
+              "isBinary" : false,
+              "kind" : "modified",
+              "path" : "Cargo.toml",
+              "removedLines" : 0,
+              "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+            }
+          ],
+          "repoRootPath" : "/workspace/santty",
+          "totalAddedLines" : 1,
+          "totalRemovedLines" : 0
+        },
+        "finishedAt" : 781692920.5,
+        "id" : "turn-1",
+        "items" : [
+          {
+            "thinking" : {
+              "durationSeconds" : 1.5,
+              "id" : "th1",
+              "text" : "Designing four-layer verification"
+            }
+          },
+          {
+            "toolCall" : {
+              "_0" : {
+                "diffs" : [
+                  {
+                    "newText" : "[workspace]\nresolver = \"2\"\n",
+                    "oldText" : "[workspace]\n",
+                    "path" : "Cargo.toml",
+                    "startLine" : 1,
+                    "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                  }
+                ],
+                "id" : "tc-1",
+                "kind" : "edit",
+                "locations" : [
+                  "Cargo.toml"
+                ],
+                "outputText" : "Updated successfully",
+                "status" : "completed",
+                "title" : "Edit Cargo.toml"
+              }
+            }
+          },
+          {
+            "resolvedApproval" : {
+              "id" : "appr-1",
+              "outcomeLabel" : "Allow once",
+              "title" : "Run cargo test"
+            }
+          },
+          {
+            "resolvedQuestion" : {
+              "request" : {
+                "expiresAt" : 781693400,
+                "id" : "q-1",
+                "questions" : [
+                  {
+                    "allowsOther" : true,
+                    "defaultValue" : "linux",
+                    "header" : "Target",
+                    "id" : "item-1",
+                    "inputKind" : "singleSelect",
+                    "isRequired" : true,
+                    "isSecret" : false,
+                    "options" : [
+                      {
+                        "description" : "Static musl",
+                        "id" : "linux",
+                        "label" : "Linux"
+                      },
+                      {
+                        "description" : "Universal",
+                        "id" : "macos",
+                        "label" : "macOS"
+                      }
+                    ],
+                    "placeholder" : "Enter target",
+                    "prompt" : "Select deployment target"
+                  }
+                ],
+                "title" : "Choose target",
+                "toolCallID" : "tc-2"
+              },
+              "resolution" : {
+                "answered" : {
+                  "_0" : [
+                    {
+                      "displayValues" : [
+                        "Linux"
+                      ],
+                      "questionID" : "item-1",
+                      "selectedOptionIDs" : [
+                        "linux"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "plan" : {
+              "entries" : [
+                {
+                  "content" : "Export corpus",
+                  "priority" : "high",
+                  "status" : "completed"
+                }
+              ],
+              "id" : "p1"
+            }
+          },
+          {
+            "handoff" : {
+              "fromProvider" : "codex",
+              "id" : "h1",
+              "toProvider" : "claude-acp"
+            }
+          },
+          {
+            "notice" : {
+              "id" : "n1",
+              "text" : "Corpus verified"
+            }
+          },
+          {
+            "assistantText" : {
+              "id" : "a1",
+              "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+            }
+          }
+        ],
+        "modelID" : "gpt-5.4",
+        "providerID" : "codex",
+        "startedAt" : 781692800.25,
+        "status" : {
+          "completed" : {
+            "_0" : "endTurn"
+          }
+        },
+        "usage" : {
+          "cachedTokens" : 20,
+          "costUSD" : 0.004,
+          "inputTokens" : 120,
+          "outputTokens" : 45
+        },
+        "userImages" : [
+          "abc123.png"
+        ],
+        "userText" : "Plan the santtyd Rust migration with zero manual verification"
+      }
+    ],
+    "version" : 1
+  },
+  "thread1ReadNoTools" : {
+    "endTurn" : 1,
+    "startTurn" : 1,
+    "text" : "### Turn 1 (Codex)\nUser:\nPlan the santtyd Rust migration with zero manual verification\nAttachments: [1 image(s): abc123.png]\nTools:\n- Edit Cargo.toml [completed] (edited: Cargo.toml)\nQuestions:\n- Q: Select deployment target\n  A: Linux\nAssistant:\nImplemented Rust protocol corpus and SQLite v5 compatibility.",
+    "threadID" : "11111111-2222-4333-8444-555555555555",
+    "title" : "Rust Migration Thread",
+    "totalTurns" : 1,
+    "truncated" : false,
+    "version" : 2
+  },
+  "thread1ReadWithTools" : {
+    "endTurn" : 1,
+    "startTurn" : 1,
+    "text" : "### Turn 1 (Codex)\nUser:\nPlan the santtyd Rust migration with zero manual verification\nAttachments: [1 image(s): abc123.png]\nTools:\n- Edit Cargo.toml [completed] (edited: Cargo.toml)\n  Output:\nUpdated successfully\n  Diff (Cargo.toml):\n@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\nQuestions:\n- Q: Select deployment target\n  A: Linux\nAssistant:\nImplemented Rust protocol corpus and SQLite v5 compatibility.",
+    "threadID" : "11111111-2222-4333-8444-555555555555",
+    "title" : "Rust Migration Thread",
+    "totalTurns" : 1,
+    "truncated" : false,
+    "version" : 2
+  },
+  "thread1SessionEvents" : [
+    {
+      "epoch" : 1,
+      "event" : {
+        "turnStarted" : {
+          "turnID" : "turn-1"
+        }
+      },
+      "seq" : 1,
+      "threadID" : "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "epoch" : 1,
+      "event" : {
+        "textDelta" : {
+          "delta" : "Migrating santtyd to Rust",
+          "itemID" : "a1",
+          "turnID" : "turn-1"
+        }
+      },
+      "seq" : 2,
+      "threadID" : "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "epoch" : 1,
+      "event" : {
+        "turnCompleted" : {
+          "stopReason" : "endTurn",
+          "turnID" : "turn-1",
+          "usage" : {
+            "cachedTokens" : 20,
+            "costUSD" : 0.004,
+            "inputTokens" : 120,
+            "outputTokens" : 45
+          }
+        }
+      },
+      "seq" : 3,
+      "threadID" : "11111111-2222-4333-8444-555555555555"
+    }
+  ],
+  "thread2" : {
+    "forkOrigin" : {
+      "threadID" : "11111111-2222-4333-8444-555555555555",
+      "title" : "Rust Migration Thread",
+      "turnID" : "turn-1",
+      "turnNumber" : 1
+    },
+    "providerBindings" : {
+
+    },
+    "summary" : {
+      "activeModelID" : "claude-sonnet-4-6",
+      "activeProviderID" : "claude-acp",
+      "createdAt" : 781692920.5,
+      "id" : "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
+      "isArchived" : false,
+      "isPinned" : false,
+      "lastPreview" : "Forked branch ready for mDNS testing.",
+      "title" : "Forked Linux Experiment",
+      "turnCount" : 1,
+      "updatedAt" : 781693400,
+      "workingDirectory" : "/workspace/other"
+    },
+    "turns" : [
+      {
+        "finishedAt" : 781693400,
+        "id" : "turn-fork-1",
+        "items" : [
+          {
+            "assistantText" : {
+              "id" : "a2",
+              "text" : "Forked branch ready for mDNS testing."
+            }
+          }
+        ],
+        "modelID" : "claude-sonnet-4-6",
+        "providerID" : "claude-acp",
+        "startedAt" : 781692920.5,
+        "status" : {
+          "completed" : {
+            "_0" : "endTurn"
+          }
+        },
+        "userText" : "Try pure Rust mdns-sd discovery"
+      }
+    ],
+    "version" : 1
+  }
+}

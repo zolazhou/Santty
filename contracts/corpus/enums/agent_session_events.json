@@ -1,0 +1,397 @@
+[
+  {
+    "sessionReady" : {
+      "capabilities" : {
+        "supportedPermissionModes" : [
+          "ask",
+          "autoEdit",
+          "auto",
+          "fullAccess"
+        ],
+        "supportsImageInput" : true,
+        "supportsModelSelection" : true,
+        "supportsPermissionModes" : true,
+        "supportsResume" : true,
+        "supportsSessionList" : true,
+        "supportsSlashCommands" : true,
+        "supportsSteering" : true
+      },
+      "models" : [
+        {
+          "defaultReasoningID" : "high",
+          "detail" : "Flagship",
+          "displayName" : "GPT-5.4",
+          "id" : "gpt-5.4",
+          "reasoningOptions" : [
+            {
+              "id" : "high",
+              "label" : "High"
+            }
+          ]
+        }
+      ],
+      "selectedModelID" : "gpt-5.4",
+      "selectedReasoningEffort" : "high",
+      "serverName" : "Codex",
+      "serverVersion" : "0.172.0",
+      "sessionID" : "sess-1"
+    }
+  },
+  {
+    "commandsUpdated" : {
+      "_0" : [
+        {
+          "description" : "Plan work",
+          "inputHint" : "<goal>",
+          "insertionText" : "/plan ",
+          "kind" : "command",
+          "name" : "plan"
+        },
+        {
+          "description" : "Santty skill",
+          "insertionText" : "/skill:santty ",
+          "kind" : "skill",
+          "name" : "skill:santty"
+        }
+      ]
+    }
+  },
+  {
+    "modelChanged" : {
+      "modelID" : "gpt-5.4",
+      "reasoningEffort" : "medium"
+    }
+  },
+  {
+    "permissionModeChanged" : {
+      "_0" : "autoEdit"
+    }
+  },
+  {
+    "subscriptionUsageUpdated" : {
+      "_0" : {
+        "checkedAt" : 781692800.25,
+        "plan" : "Pro",
+        "windows" : [
+          {
+            "id" : "win-1",
+            "label" : "5 hours",
+            "minutes" : 300,
+            "model" : "gpt-5.4",
+            "pool" : "default",
+            "resetsAt" : 781693400,
+            "usedPercent" : 42.5
+          }
+        ]
+      }
+    }
+  },
+  {
+    "subscriptionUsageUpdated" : {
+
+    }
+  },
+  {
+    "contextUsageUpdated" : {
+      "_0" : {
+        "contextWindow" : 200000,
+        "costUSD" : 0.05,
+        "usedTokens" : 12000
+      }
+    }
+  },
+  {
+    "providerSwitched" : {
+      "fromProvider" : "codex",
+      "pendingHandoff" : {
+        "delta" : {
+          "fromProvider" : "codex",
+          "sinceTurnID" : "turn-1"
+        }
+      },
+      "toProvider" : "claude-acp"
+    }
+  },
+  {
+    "userTurnSubmitted" : {
+      "imagePaths" : [
+        "/home/zola/.santty/threads/attachments/abc.png"
+      ],
+      "modelID" : "gpt-5.4",
+      "providerID" : "codex",
+      "text" : "Build Rust daemon",
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "turnStarted" : {
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "textDelta" : {
+      "delta" : "Hello ",
+      "itemID" : "item-1",
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "thinkingDelta" : {
+      "delta" : "Planning...",
+      "itemID" : "think-1",
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "toolCallStarted" : {
+      "call" : {
+        "diffs" : [
+          {
+            "newText" : "[workspace]\nresolver = \"2\"\n",
+            "oldText" : "[workspace]\n",
+            "path" : "Cargo.toml",
+            "startLine" : 1,
+            "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+          }
+        ],
+        "id" : "tc-1",
+        "kind" : "edit",
+        "locations" : [
+          "Cargo.toml"
+        ],
+        "outputText" : "Updated successfully",
+        "rawInput" : {
+          "path" : "Cargo.toml"
+        },
+        "status" : "completed",
+        "title" : "Edit Cargo.toml"
+      },
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "toolCallUpdated" : {
+      "callID" : "tc-1",
+      "diffs" : [
+        {
+          "newText" : "[workspace]\nresolver = \"2\"\n",
+          "oldText" : "[workspace]\n",
+          "path" : "Cargo.toml",
+          "startLine" : 1,
+          "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+        }
+      ],
+      "kind" : "edit",
+      "locations" : [
+        "Cargo.toml"
+      ],
+      "outputText" : "OK",
+      "rawInput" : {
+        "path" : "Cargo.toml"
+      },
+      "status" : "completed",
+      "title" : "Edit Cargo.toml",
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "approvalRequested" : {
+      "_0" : {
+        "detail" : "cargo test --workspace",
+        "diffs" : [
+          {
+            "newText" : "b",
+            "oldText" : "a",
+            "path" : "Cargo.toml",
+            "startLine" : 1,
+            "unifiedPatch" : "@@ -1 +1 @@\n-a\n+b\n"
+          }
+        ],
+        "expiresAt" : 781693400,
+        "id" : "appr-1",
+        "kind" : "execute",
+        "options" : [
+          {
+            "id" : "allow_once",
+            "kind" : "allowOnce",
+            "label" : "Allow once"
+          },
+          {
+            "id" : "reject_once",
+            "kind" : "rejectOnce",
+            "label" : "Reject"
+          }
+        ],
+        "subtitle" : "Shell command",
+        "title" : "Run cargo test",
+        "toolCallID" : "tc-1"
+      }
+    }
+  },
+  {
+    "approvalAutoApproved" : {
+      "_0" : {
+        "detail" : "cargo test --workspace",
+        "diffs" : [
+          {
+            "newText" : "b",
+            "oldText" : "a",
+            "path" : "Cargo.toml",
+            "startLine" : 1,
+            "unifiedPatch" : "@@ -1 +1 @@\n-a\n+b\n"
+          }
+        ],
+        "expiresAt" : 781693400,
+        "id" : "appr-1",
+        "kind" : "execute",
+        "options" : [
+          {
+            "id" : "allow_once",
+            "kind" : "allowOnce",
+            "label" : "Allow once"
+          },
+          {
+            "id" : "reject_once",
+            "kind" : "rejectOnce",
+            "label" : "Reject"
+          }
+        ],
+        "subtitle" : "Shell command",
+        "title" : "Run cargo test",
+        "toolCallID" : "tc-1"
+      },
+      "decision" : {
+        "selected" : {
+          "optionID" : "allow_once"
+        }
+      }
+    }
+  },
+  {
+    "approvalResolved" : {
+      "decision" : {
+        "selected" : {
+          "optionID" : "allow_once"
+        }
+      },
+      "requestID" : "appr-1",
+      "timedOut" : false
+    }
+  },
+  {
+    "questionRequested" : {
+      "_0" : {
+        "expiresAt" : 781693400,
+        "id" : "q-1",
+        "questions" : [
+          {
+            "allowsOther" : true,
+            "defaultValue" : "linux",
+            "header" : "Target",
+            "id" : "item-1",
+            "inputKind" : "singleSelect",
+            "isRequired" : true,
+            "isSecret" : false,
+            "options" : [
+              {
+                "description" : "Static musl",
+                "id" : "linux",
+                "label" : "Linux"
+              },
+              {
+                "description" : "Universal",
+                "id" : "macos",
+                "label" : "macOS"
+              }
+            ],
+            "placeholder" : "Enter target",
+            "prompt" : "Select deployment target"
+          }
+        ],
+        "title" : "Choose target",
+        "toolCallID" : "tc-2"
+      }
+    }
+  },
+  {
+    "questionResolved" : {
+      "requestID" : "q-1",
+      "resolution" : {
+        "answered" : {
+          "_0" : [
+            {
+              "displayValues" : [
+                "Linux"
+              ],
+              "questionID" : "item-1",
+              "selectedOptionIDs" : [
+                "linux"
+              ]
+            }
+          ]
+        }
+      },
+      "timedOut" : false
+    }
+  },
+  {
+    "planUpdated" : {
+      "entries" : [
+        {
+          "content" : "Write protocol crate",
+          "priority" : "high",
+          "status" : "inProgress"
+        }
+      ],
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "turnCompleted" : {
+      "stopReason" : "endTurn",
+      "turnID" : "turn-1",
+      "usage" : {
+        "cachedTokens" : 20,
+        "costUSD" : 0.002,
+        "inputTokens" : 100,
+        "outputTokens" : 50
+      }
+    }
+  },
+  {
+    "turnChangesSummaryUpdated" : {
+      "summary" : {
+        "files" : [
+          {
+            "addedLines" : 1,
+            "isBinary" : false,
+            "kind" : "modified",
+            "path" : "Cargo.toml",
+            "removedLines" : 0,
+            "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+          }
+        ],
+        "repoRootPath" : "/workspace/santty",
+        "totalAddedLines" : 1,
+        "totalRemovedLines" : 0
+      },
+      "turnID" : "turn-1"
+    }
+  },
+  {
+    "notice" : {
+      "_0" : "Reconnected cleanly"
+    }
+  },
+  {
+    "error" : {
+      "message" : "Temporary timeout",
+      "recoverable" : true
+    }
+  },
+  {
+    "disconnected" : {
+      "reason" : "EOF"
+    }
+  }
+]

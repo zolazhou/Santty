@@ -1,0 +1,502 @@
+[
+  {
+    "adapter" : "acp",
+    "expectedEvents" : [
+      {
+        "sessionReady" : {
+          "capabilities" : {
+            "supportedPermissionModes" : [
+              "ask",
+              "autoEdit",
+              "fullAccess"
+            ],
+            "supportsImageInput" : true,
+            "supportsModelSelection" : true,
+            "supportsPermissionModes" : true,
+            "supportsResume" : true,
+            "supportsSessionList" : false,
+            "supportsSlashCommands" : true,
+            "supportsSteering" : false
+          },
+          "models" : [
+            {
+              "displayName" : "Gemini Pro",
+              "id" : "gemini-pro",
+              "reasoningOptions" : [
+
+              ]
+            }
+          ],
+          "selectedModelID" : "gemini-pro",
+          "serverName" : "Antigravity ACP Server",
+          "serverVersion" : "1.5.22",
+          "sessionID" : "sess-42"
+        }
+      },
+      {
+        "turnStarted" : {
+          "turnID" : "turn-acp-1"
+        }
+      },
+      {
+        "thinkingDelta" : {
+          "delta" : "Checking files...",
+          "turnID" : "turn-acp-1"
+        }
+      },
+      {
+        "toolCallStarted" : {
+          "call" : {
+            "diffs" : [
+
+            ],
+            "id" : "tc-1",
+            "kind" : "execute",
+            "locations" : [
+
+            ],
+            "rawInput" : {
+              "command" : "cargo test"
+            },
+            "status" : "inProgress",
+            "title" : "Run cargo test"
+          },
+          "turnID" : "turn-acp-1"
+        }
+      },
+      {
+        "toolCallUpdated" : {
+          "callID" : "tc-1",
+          "outputText" : "ok",
+          "status" : "completed",
+          "turnID" : "turn-acp-1"
+        }
+      },
+      {
+        "textDelta" : {
+          "delta" : "All tests passed.",
+          "turnID" : "turn-acp-1"
+        }
+      },
+      {
+        "turnCompleted" : {
+          "stopReason" : "endTurn",
+          "turnID" : "turn-acp-1"
+        }
+      }
+    ],
+    "promptText" : "Run tests",
+    "promptTurnID" : "turn-acp-1",
+    "providerID" : "antigravity",
+    "responsesByTrigger" : {
+      "initialize" : [
+        {
+          "result" : {
+            "agentCapabilities" : {
+              "loadSession" : true,
+              "promptCapabilities" : {
+                "image" : true
+              }
+            },
+            "agentInfo" : {
+              "name" : "Antigravity ACP Server",
+              "version" : "1.5.22"
+            },
+            "protocolVersion" : 1
+          }
+        }
+      ],
+      "session/new" : [
+        {
+          "result" : {
+            "models" : {
+              "availableModels" : [
+                {
+                  "modelId" : "gemini-pro",
+                  "name" : "Gemini Pro"
+                }
+              ],
+              "currentModelId" : "gemini-pro"
+            },
+            "sessionId" : "sess-42"
+          }
+        }
+      ],
+      "session/prompt" : [
+        {
+          "jsonrpc" : "2.0",
+          "method" : "session/update",
+          "params" : {
+            "sessionId" : "sess-42",
+            "update" : {
+              "content" : {
+                "text" : "Checking files...",
+                "type" : "text"
+              },
+              "sessionUpdate" : "agent_thought_chunk"
+            }
+          }
+        },
+        {
+          "jsonrpc" : "2.0",
+          "method" : "session/update",
+          "params" : {
+            "sessionId" : "sess-42",
+            "update" : {
+              "kind" : "execute",
+              "rawInput" : {
+                "command" : "cargo test"
+              },
+              "sessionUpdate" : "tool_call",
+              "status" : "in_progress",
+              "title" : "Run cargo test",
+              "toolCallId" : "tc-1"
+            }
+          }
+        },
+        {
+          "jsonrpc" : "2.0",
+          "method" : "session/update",
+          "params" : {
+            "sessionId" : "sess-42",
+            "update" : {
+              "content" : [
+                {
+                  "content" : {
+                    "text" : "ok",
+                    "type" : "text"
+                  },
+                  "type" : "content"
+                }
+              ],
+              "sessionUpdate" : "tool_call_update",
+              "status" : "completed",
+              "toolCallId" : "tc-1"
+            }
+          }
+        },
+        {
+          "jsonrpc" : "2.0",
+          "method" : "session/update",
+          "params" : {
+            "sessionId" : "sess-42",
+            "update" : {
+              "content" : {
+                "text" : "All tests passed.",
+                "type" : "text"
+              },
+              "sessionUpdate" : "agent_message_chunk"
+            }
+          }
+        },
+        {
+          "result" : {
+            "stopReason" : "end_turn"
+          }
+        }
+      ]
+    },
+    "workingDirectory" : "/tmp/replay-acp"
+  },
+  {
+    "adapter" : "codex",
+    "expectedEvents" : [
+      {
+        "sessionReady" : {
+          "capabilities" : {
+            "supportedPermissionModes" : [
+              "ask",
+              "autoEdit",
+              "auto",
+              "fullAccess"
+            ],
+            "supportsImageInput" : true,
+            "supportsModelSelection" : true,
+            "supportsPermissionModes" : true,
+            "supportsResume" : true,
+            "supportsSessionList" : true,
+            "supportsSlashCommands" : false,
+            "supportsSteering" : true
+          },
+          "models" : [
+            {
+              "displayName" : "GPT-5.4",
+              "id" : "gpt-5.4",
+              "reasoningOptions" : [
+
+              ]
+            }
+          ],
+          "selectedModelID" : "gpt-5.4",
+          "serverName" : "Codex App Server",
+          "serverVersion" : "codex-cli/0.172.0",
+          "sessionID" : "thr_abc"
+        }
+      },
+      {
+        "turnStarted" : {
+          "turnID" : "turn-codex-1"
+        }
+      },
+      {
+        "thinkingDelta" : {
+          "delta" : "Inspecting...",
+          "itemID" : "rsn_1",
+          "turnID" : "turn-codex-1"
+        }
+      },
+      {
+        "textDelta" : {
+          "delta" : "Done.",
+          "itemID" : "msg_1",
+          "turnID" : "turn-codex-1"
+        }
+      },
+      {
+        "turnCompleted" : {
+          "stopReason" : "endTurn",
+          "turnID" : "turn-codex-1"
+        }
+      }
+    ],
+    "promptText" : "Check",
+    "promptTurnID" : "turn-codex-1",
+    "providerID" : "codex",
+    "responsesByTrigger" : {
+      "initialize" : [
+        {
+          "result" : {
+            "userAgent" : "codex-cli/0.172.0"
+          }
+        }
+      ],
+      "model/list" : [
+        {
+          "result" : {
+            "data" : [
+              {
+                "displayName" : "GPT-5.4",
+                "id" : "gpt-5.4",
+                "isDefault" : true
+              }
+            ]
+          }
+        }
+      ],
+      "skills/list" : [
+        {
+          "result" : {
+            "data" : [
+
+            ]
+          }
+        }
+      ],
+      "thread/start" : [
+        {
+          "result" : {
+            "thread" : {
+              "id" : "thr_abc"
+            }
+          }
+        }
+      ],
+      "turn/start" : [
+        {
+          "result" : {
+            "turn" : {
+              "id" : "srv_turn_1"
+            }
+          }
+        },
+        {
+          "jsonrpc" : "2.0",
+          "method" : "item/reasoning/summaryTextDelta",
+          "params" : {
+            "delta" : "Inspecting...",
+            "itemId" : "rsn_1",
+            "threadId" : "thr_abc",
+            "turnId" : "srv_turn_1"
+          }
+        },
+        {
+          "jsonrpc" : "2.0",
+          "method" : "item/agentMessage/delta",
+          "params" : {
+            "delta" : "Done.",
+            "itemId" : "msg_1",
+            "threadId" : "thr_abc",
+            "turnId" : "srv_turn_1"
+          }
+        },
+        {
+          "jsonrpc" : "2.0",
+          "method" : "turn/completed",
+          "params" : {
+            "threadId" : "thr_abc",
+            "turn" : {
+              "id" : "srv_turn_1",
+              "status" : "completed"
+            }
+          }
+        }
+      ]
+    },
+    "workingDirectory" : "/tmp/replay-codex"
+  },
+  {
+    "adapter" : "pi",
+    "expectedEvents" : [
+      {
+        "sessionReady" : {
+          "capabilities" : {
+            "supportedPermissionModes" : [
+
+            ],
+            "supportsImageInput" : false,
+            "supportsModelSelection" : true,
+            "supportsPermissionModes" : false,
+            "supportsResume" : true,
+            "supportsSessionList" : false,
+            "supportsSlashCommands" : false,
+            "supportsSteering" : true
+          },
+          "models" : [
+            {
+              "defaultReasoningID" : "medium",
+              "detail" : "anthropic",
+              "displayName" : "Claude Sonnet 4.5",
+              "id" : "anthropic/claude-sonnet-4-5",
+              "reasoningOptions" : [
+                {
+                  "id" : "off",
+                  "label" : "Off"
+                },
+                {
+                  "id" : "minimal",
+                  "label" : "Minimal"
+                },
+                {
+                  "id" : "low",
+                  "label" : "Low"
+                },
+                {
+                  "id" : "medium",
+                  "label" : "Medium"
+                },
+                {
+                  "id" : "high",
+                  "label" : "High"
+                },
+                {
+                  "id" : "xhigh",
+                  "label" : "XHigh"
+                }
+              ]
+            }
+          ],
+          "selectedModelID" : "anthropic/claude-sonnet-4-5",
+          "serverName" : "pi RPC",
+          "sessionID" : "/tmp/pi-sess-1.jsonl"
+        }
+      },
+      {
+        "turnStarted" : {
+          "turnID" : "turn-pi-1"
+        }
+      },
+      {
+        "thinkingDelta" : {
+          "delta" : "Reading...",
+          "turnID" : "turn-pi-1"
+        }
+      },
+      {
+        "textDelta" : {
+          "delta" : "Looks good.",
+          "turnID" : "turn-pi-1"
+        }
+      },
+      {
+        "turnCompleted" : {
+          "stopReason" : "endTurn",
+          "turnID" : "turn-pi-1"
+        }
+      }
+    ],
+    "promptText" : "Review",
+    "promptTurnID" : "turn-pi-1",
+    "providerID" : "pi",
+    "responsesByTrigger" : {
+      "get_available_models" : [
+        {
+          "data" : {
+            "models" : [
+              {
+                "id" : "claude-sonnet-4-5",
+                "name" : "Claude Sonnet 4.5",
+                "provider" : "anthropic"
+              }
+            ]
+          }
+        }
+      ],
+      "get_commands" : [
+        {
+          "data" : {
+            "commands" : [
+
+            ]
+          }
+        }
+      ],
+      "get_session_stats" : [
+        {
+          "data" : {
+
+          }
+        }
+      ],
+      "get_state" : [
+        {
+          "data" : {
+            "model" : {
+              "id" : "claude-sonnet-4-5",
+              "provider" : "anthropic"
+            },
+            "sessionFile" : "/tmp/pi-sess-1.jsonl",
+            "sessionId" : "pi-sess-1"
+          }
+        }
+      ],
+      "prompt" : [
+        {
+          "data" : {
+
+          }
+        },
+        {
+          "assistantMessageEvent" : {
+            "delta" : "Reading...",
+            "type" : "thinking_delta"
+          },
+          "type" : "message_update"
+        },
+        {
+          "assistantMessageEvent" : {
+            "delta" : "Looks good.",
+            "type" : "text_delta"
+          },
+          "type" : "message_update"
+        },
+        {
+          "messages" : [
+
+          ],
+          "type" : "agent_end"
+        }
+      ]
+    },
+    "workingDirectory" : "/tmp/replay-pi"
+  }
+]

@@ -1,0 +1,3026 @@
+{
+  "methods" : {
+    "approval.respond" : {
+      "params" : {
+        "decision" : {
+          "selected" : {
+            "optionID" : "allow_once"
+          }
+        },
+        "requestID" : "appr-1",
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "status" : "applied"
+      }
+    },
+    "attachment.archiveImage" : {
+      "params" : {
+        "path" : "/tmp/screenshot.png"
+      },
+      "result" : {
+        "path" : "/home/zola/.santty/threads/attachments/abc123.png"
+      }
+    },
+    "attachment.get" : {
+      "params" : {
+        "pathOrID" : "abc123.png"
+      },
+      "result" : {
+        "attachmentID" : "abc123.png",
+        "base64Data" : "iVBORw==",
+        "mimeType" : "image/png"
+      }
+    },
+    "attachment.upload" : {
+      "params" : {
+        "base64Data" : "iVBORw==",
+        "filename" : "demo.png"
+      },
+      "result" : {
+        "attachment" : {
+          "attachmentID" : "abc123.png",
+          "path" : "/home/zola/.santty/threads/attachments/abc123.png"
+        }
+      }
+    },
+    "daemon.drain" : {
+      "result" : {
+        "drainedImmediately" : false
+      }
+    },
+    "daemon.hello" : {
+      "result" : {
+        "activeSessionCount" : 1,
+        "binaryVersion" : "1.5.5",
+        "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
+        "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+        "isDraining" : false,
+        "isInProcess" : false,
+        "pid" : 12345,
+        "protocolVersion" : 2,
+        "runningTurnCount" : 0,
+        "socketPath" : "/home/zola/.santty/run/santtyd.sock"
+      }
+    },
+    "git.cancelAction" : {
+      "params" : {
+        "actionID" : "act-1"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "git.generateCommitMessage" : {
+      "params" : {
+        "filePaths" : [
+          "SanttyDaemon/src/main.rs"
+        ],
+        "includeBranch" : true,
+        "preferredProviderID" : "codex",
+        "settings" : {
+          "customInstructions" : "Keep concise",
+          "followChangeRequestTemplates" : true,
+          "modelOverride" : "gpt-5.4",
+          "styleMode" : "conventional_commits",
+          "writerCLI" : "codex"
+        },
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "body" : "- adds initial workspace",
+        "branch" : "feat/rust-santtyd",
+        "commitMessage" : "feat: rust santtyd\n\n- adds initial workspace",
+        "subject" : "feat: rust santtyd",
+        "writerUsed" : "codex"
+      }
+    },
+    "git.runStackedAction" : {
+      "params" : {
+        "action" : "commit_push_pr",
+        "actionID" : "act-1",
+        "commitMessage" : "feat: rust santtyd",
+        "customBranchName" : "feat/rust-santtyd",
+        "expectedBranch" : "main",
+        "featureBranch" : true,
+        "filePaths" : [
+          "SanttyDaemon/src/main.rs"
+        ],
+        "preferredProviderID" : "codex",
+        "settings" : {
+          "followChangeRequestTemplates" : true,
+          "styleMode" : "conventional_commits",
+          "writerCLI" : "auto"
+        },
+        "threadID" : "11111111-2222-4333-8444-555555555555",
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "action" : "commit_push_pr",
+        "branch" : {
+          "name" : "feat/rust-santtyd",
+          "status" : "created"
+        },
+        "commit" : {
+          "commitSha" : "abcdef1234567890",
+          "indexSyncFailed" : false,
+          "status" : "created",
+          "subject" : "feat: rust santtyd"
+        },
+        "pr" : {
+          "baseBranch" : "main",
+          "headBranch" : "feat/rust-santtyd",
+          "hostKind" : "github",
+          "number" : 128,
+          "status" : "created",
+          "title" : "feat: rust santtyd",
+          "url" : "https://github.com/zolazhou/Santty/pull/128"
+        },
+        "push" : {
+          "branchName" : "feat/rust-santtyd",
+          "remoteName" : "origin",
+          "status" : "pushed",
+          "upstreamRef" : "origin/feat/rust-santtyd"
+        },
+        "summaryDetail" : "feat/rust-santtyd",
+        "summaryTitle" : "Committed, pushed & created PR #128"
+      }
+    },
+    "git.status" : {
+      "params" : {
+        "includeRemotePRLookup" : true,
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "aheadCount" : 2,
+        "behindCount" : 0,
+        "branch" : "feat/rust-santtyd",
+        "defaultBranch" : "main",
+        "existingPullRequest" : {
+          "baseBranch" : "main",
+          "headBranch" : "feat/rust-santtyd",
+          "hostKind" : "github",
+          "number" : 128,
+          "title" : "feat: rust santtyd",
+          "url" : "https://github.com/zolazhou/Santty/pull/128"
+        },
+        "files" : [
+          {
+            "addedLines" : 42,
+            "isBinary" : false,
+            "isStaged" : true,
+            "isUnmerged" : false,
+            "isUnstaged" : false,
+            "isUntracked" : false,
+            "kind" : "added",
+            "path" : "SanttyDaemon/src/main.rs",
+            "removedLines" : 0
+          }
+        ],
+        "hasMergeConflicts" : false,
+        "hostKind" : "github",
+        "isDetachedHead" : false,
+        "isGitRepository" : true,
+        "isUnbornHead" : false,
+        "repoRoot" : "/workspace/santty",
+        "upstreamRef" : "origin/feat/rust-santtyd"
+      }
+    },
+    "herdr.events.subscribe" : {
+      "result" : {
+        "coreID" : "local-core-01",
+        "coreName" : "MacBook Pro",
+        "kind" : "snapshot",
+        "machines" : [
+          {
+            "host" : "100.64.0.10",
+            "id" : "remote-core-01",
+            "name" : "linux-box",
+            "state" : "connected",
+            "target" : "zola@100.64.0.10",
+            "version" : "0.9.0"
+          }
+        ],
+        "terminal" : {
+          "address" : "t1",
+          "cols" : 120,
+          "coreID" : "local-core-01",
+          "cwd" : "/workspace/santty",
+          "foreground" : {
+            "cwd" : "/workspace/santty",
+            "name" : "cargo",
+            "pid" : 4300
+          },
+          "pid" : 4242,
+          "records" : {
+            "child-1" : {
+              "app" : "claude",
+              "kind" : "agent",
+              "msg" : "LGTM",
+              "progress" : 100,
+              "state" : "done",
+              "title" : "Review"
+            }
+          },
+          "remote" : false,
+          "reported" : true,
+          "rows" : 40,
+          "state" : "live",
+          "status" : {
+            "app" : "codex",
+            "kind" : "agent",
+            "msg" : "Running cargo test",
+            "progress" : 60,
+            "state" : "working",
+            "title" : "Building"
+          },
+          "statusMs" : 1760000000000,
+          "template" : "default",
+          "title" : "zsh",
+          "turn" : 4
+        },
+        "terminals" : [
+          {
+            "address" : "t1",
+            "cols" : 120,
+            "coreID" : "local-core-01",
+            "cwd" : "/workspace/santty",
+            "foreground" : {
+              "cwd" : "/workspace/santty",
+              "name" : "cargo",
+              "pid" : 4300
+            },
+            "pid" : 4242,
+            "records" : {
+              "child-1" : {
+                "app" : "claude",
+                "kind" : "agent",
+                "msg" : "LGTM",
+                "progress" : 100,
+                "state" : "done",
+                "title" : "Review"
+              }
+            },
+            "remote" : false,
+            "reported" : true,
+            "rows" : 40,
+            "state" : "live",
+            "status" : {
+              "app" : "codex",
+              "kind" : "agent",
+              "msg" : "Running cargo test",
+              "progress" : 60,
+              "state" : "working",
+              "title" : "Building"
+            },
+            "statusMs" : 1760000000000,
+            "template" : "default",
+            "title" : "zsh",
+            "turn" : 4
+          }
+        ]
+      }
+    },
+    "herdr.status" : {
+      "result" : {
+        "available" : true,
+        "coreID" : "local-core-01",
+        "coreName" : "MacBook Pro",
+        "machines" : [
+          {
+            "host" : "100.64.0.10",
+            "id" : "remote-core-01",
+            "name" : "linux-box",
+            "state" : "connected",
+            "target" : "zola@100.64.0.10",
+            "version" : "0.9.0"
+          }
+        ],
+        "version" : "0.9.0"
+      }
+    },
+    "herdr.terminal.attach" : {
+      "params" : {
+        "address" : "t1",
+        "cols" : 120,
+        "coreID" : "local-core-01",
+        "display" : {
+          "bg" : "#000000",
+          "fg" : "#ffffff"
+        },
+        "historyLines" : 2000,
+        "observe" : false,
+        "remote" : false,
+        "rows" : 40
+      },
+      "result" : {
+        "channel" : 1,
+        "terminal" : {
+          "address" : "t1",
+          "cols" : 120,
+          "coreID" : "local-core-01",
+          "cwd" : "/workspace/santty",
+          "foreground" : {
+            "cwd" : "/workspace/santty",
+            "name" : "cargo",
+            "pid" : 4300
+          },
+          "pid" : 4242,
+          "records" : {
+            "child-1" : {
+              "app" : "claude",
+              "kind" : "agent",
+              "msg" : "LGTM",
+              "progress" : 100,
+              "state" : "done",
+              "title" : "Review"
+            }
+          },
+          "remote" : false,
+          "reported" : true,
+          "rows" : 40,
+          "state" : "live",
+          "status" : {
+            "app" : "codex",
+            "kind" : "agent",
+            "msg" : "Running cargo test",
+            "progress" : 60,
+            "state" : "working",
+            "title" : "Building"
+          },
+          "statusMs" : 1760000000000,
+          "template" : "default",
+          "title" : "zsh",
+          "turn" : 4
+        }
+      }
+    },
+    "herdr.terminal.detach" : {
+      "params" : {
+        "channel" : 1
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "herdr.terminal.kill" : {
+      "params" : {
+        "address" : "t1",
+        "coreID" : "local-core-01",
+        "remote" : false
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "herdr.terminal.list" : {
+      "params" : {
+        "coreID" : "local-core-01",
+        "includeFinished" : false
+      },
+      "result" : {
+        "coreID" : "local-core-01",
+        "terminals" : [
+          {
+            "address" : "t1",
+            "cols" : 120,
+            "coreID" : "local-core-01",
+            "cwd" : "/workspace/santty",
+            "foreground" : {
+              "cwd" : "/workspace/santty",
+              "name" : "cargo",
+              "pid" : 4300
+            },
+            "pid" : 4242,
+            "records" : {
+              "child-1" : {
+                "app" : "claude",
+                "kind" : "agent",
+                "msg" : "LGTM",
+                "progress" : 100,
+                "state" : "done",
+                "title" : "Review"
+              }
+            },
+            "remote" : false,
+            "reported" : true,
+            "rows" : 40,
+            "state" : "live",
+            "status" : {
+              "app" : "codex",
+              "kind" : "agent",
+              "msg" : "Running cargo test",
+              "progress" : 60,
+              "state" : "working",
+              "title" : "Building"
+            },
+            "statusMs" : 1760000000000,
+            "template" : "default",
+            "title" : "zsh",
+            "turn" : 4
+          }
+        ]
+      }
+    },
+    "herdr.terminal.run" : {
+      "params" : {
+        "paneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "terminal" : {
+          "address" : "t1",
+          "cols" : 120,
+          "coreID" : "local-core-01",
+          "cwd" : "/workspace/santty",
+          "foreground" : {
+            "cwd" : "/workspace/santty",
+            "name" : "cargo",
+            "pid" : 4300
+          },
+          "pid" : 4242,
+          "records" : {
+            "child-1" : {
+              "app" : "claude",
+              "kind" : "agent",
+              "msg" : "LGTM",
+              "progress" : 100,
+              "state" : "done",
+              "title" : "Review"
+            }
+          },
+          "remote" : false,
+          "reported" : true,
+          "rows" : 40,
+          "state" : "live",
+          "status" : {
+            "app" : "codex",
+            "kind" : "agent",
+            "msg" : "Running cargo test",
+            "progress" : 60,
+            "state" : "working",
+            "title" : "Building"
+          },
+          "statusMs" : 1760000000000,
+          "template" : "default",
+          "title" : "zsh",
+          "turn" : 4
+        }
+      }
+    },
+    "mobile.configure" : {
+      "params" : {
+        "bindHost" : "0.0.0.0",
+        "enabled" : true,
+        "port" : 47821,
+        "relayClientToken" : "sr_client_secret",
+        "relayEnabled" : true,
+        "relayHostToken" : "sr_host_secret",
+        "relayURL" : "https://relay.example.com"
+      },
+      "result" : {
+        "addresses" : [
+          "192.168.1.25",
+          "100.64.0.9"
+        ],
+        "bindHost" : "0.0.0.0",
+        "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
+        "devices" : [
+          {
+            "createdAtMs" : 1760000000000,
+            "id" : "DEV-0001",
+            "lastSeenAtMs" : 1760000100000,
+            "name" : "iPhone 17 Pro"
+          }
+        ],
+        "enabled" : true,
+        "endpoints" : [
+          {
+            "host" : "192.168.1.25",
+            "interfaceName" : "en0",
+            "kind" : "lan",
+            "label" : "Wi-Fi",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "100.64.0.9",
+            "interfaceName" : "utun4",
+            "kind" : "tailscale",
+            "label" : "Tailscale",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "relay.example.com",
+            "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind" : "relay",
+            "label" : "Relay",
+            "path" : "/v1/hosts/0123456789abcdef0123456789abcdef/ws",
+            "port" : 443,
+            "relayHostID" : "0123456789abcdef0123456789abcdef",
+            "relayToken" : "client-tok",
+            "relayURL" : "https://relay.example.com",
+            "useTLS" : true
+          }
+        ],
+        "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+        "hostName" : "linux-dev",
+        "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "listening" : true,
+        "port" : 47821,
+        "relay" : {
+          "activeStreams" : 1,
+          "enabled" : true,
+          "hasClientToken" : true,
+          "hasHostToken" : true,
+          "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "latencyMs" : 24,
+          "relayHostID" : "0123456789abcdef0123456789abcdef",
+          "relayURL" : "https://relay.example.com",
+          "state" : "connected"
+        },
+        "relayHostID" : "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "mobile.device.revoke" : {
+      "params" : {
+        "deviceID" : "DEV-0001"
+      },
+      "result" : {
+        "addresses" : [
+          "192.168.1.25",
+          "100.64.0.9"
+        ],
+        "bindHost" : "0.0.0.0",
+        "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
+        "devices" : [
+          {
+            "createdAtMs" : 1760000000000,
+            "id" : "DEV-0001",
+            "lastSeenAtMs" : 1760000100000,
+            "name" : "iPhone 17 Pro"
+          }
+        ],
+        "enabled" : true,
+        "endpoints" : [
+          {
+            "host" : "192.168.1.25",
+            "interfaceName" : "en0",
+            "kind" : "lan",
+            "label" : "Wi-Fi",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "100.64.0.9",
+            "interfaceName" : "utun4",
+            "kind" : "tailscale",
+            "label" : "Tailscale",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "relay.example.com",
+            "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind" : "relay",
+            "label" : "Relay",
+            "path" : "/v1/hosts/0123456789abcdef0123456789abcdef/ws",
+            "port" : 443,
+            "relayHostID" : "0123456789abcdef0123456789abcdef",
+            "relayToken" : "client-tok",
+            "relayURL" : "https://relay.example.com",
+            "useTLS" : true
+          }
+        ],
+        "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+        "hostName" : "linux-dev",
+        "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "listening" : true,
+        "port" : 47821,
+        "relay" : {
+          "activeStreams" : 1,
+          "enabled" : true,
+          "hasClientToken" : true,
+          "hasHostToken" : true,
+          "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "latencyMs" : 24,
+          "relayHostID" : "0123456789abcdef0123456789abcdef",
+          "relayURL" : "https://relay.example.com",
+          "state" : "connected"
+        },
+        "relayHostID" : "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "mobile.endpoints" : {
+      "result" : {
+        "endpoints" : [
+          {
+            "host" : "192.168.1.25",
+            "interfaceName" : "en0",
+            "kind" : "lan",
+            "label" : "Wi-Fi",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "100.64.0.9",
+            "interfaceName" : "utun4",
+            "kind" : "tailscale",
+            "label" : "Tailscale",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "relay.example.com",
+            "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind" : "relay",
+            "label" : "Relay",
+            "path" : "/v1/hosts/0123456789abcdef0123456789abcdef/ws",
+            "port" : 443,
+            "relayHostID" : "0123456789abcdef0123456789abcdef",
+            "relayToken" : "client-tok",
+            "relayURL" : "https://relay.example.com",
+            "useTLS" : true
+          }
+        ],
+        "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+        "hostName" : "linux-dev",
+        "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "port" : 47821,
+        "relayHostID" : "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "mobile.pair.create" : {
+      "result" : {
+        "expiresAtMs" : 1760000300000,
+        "payload" : {
+          "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
+          "endpoints" : [
+            {
+              "host" : "192.168.1.25",
+              "interfaceName" : "en0",
+              "kind" : "lan",
+              "label" : "Wi-Fi",
+              "path" : "/ws",
+              "port" : 47821,
+              "useTLS" : false
+            },
+            {
+              "host" : "100.64.0.9",
+              "interfaceName" : "utun4",
+              "kind" : "tailscale",
+              "label" : "Tailscale",
+              "path" : "/ws",
+              "port" : 47821,
+              "useTLS" : false
+            },
+            {
+              "host" : "relay.example.com",
+              "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "kind" : "relay",
+              "label" : "Relay",
+              "path" : "/v1/hosts/0123456789abcdef0123456789abcdef/ws",
+              "port" : 443,
+              "relayHostID" : "0123456789abcdef0123456789abcdef",
+              "relayToken" : "client-tok",
+              "relayURL" : "https://relay.example.com",
+              "useTLS" : true
+            }
+          ],
+          "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+          "hostName" : "linux-dev",
+          "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "hosts" : [
+            "192.168.1.25",
+            "100.64.0.9"
+          ],
+          "pairingCode" : "123-456",
+          "port" : 47821,
+          "relayHostID" : "0123456789abcdef0123456789abcdef",
+          "version" : 1
+        }
+      }
+    },
+    "mobile.status" : {
+      "result" : {
+        "addresses" : [
+          "192.168.1.25",
+          "100.64.0.9"
+        ],
+        "bindHost" : "0.0.0.0",
+        "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
+        "devices" : [
+          {
+            "createdAtMs" : 1760000000000,
+            "id" : "DEV-0001",
+            "lastSeenAtMs" : 1760000100000,
+            "name" : "iPhone 17 Pro"
+          }
+        ],
+        "enabled" : true,
+        "endpoints" : [
+          {
+            "host" : "192.168.1.25",
+            "interfaceName" : "en0",
+            "kind" : "lan",
+            "label" : "Wi-Fi",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "100.64.0.9",
+            "interfaceName" : "utun4",
+            "kind" : "tailscale",
+            "label" : "Tailscale",
+            "path" : "/ws",
+            "port" : 47821,
+            "useTLS" : false
+          },
+          {
+            "host" : "relay.example.com",
+            "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind" : "relay",
+            "label" : "Relay",
+            "path" : "/v1/hosts/0123456789abcdef0123456789abcdef/ws",
+            "port" : 443,
+            "relayHostID" : "0123456789abcdef0123456789abcdef",
+            "relayToken" : "client-tok",
+            "relayURL" : "https://relay.example.com",
+            "useTLS" : true
+          }
+        ],
+        "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+        "hostName" : "linux-dev",
+        "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "listening" : true,
+        "port" : 47821,
+        "relay" : {
+          "activeStreams" : 1,
+          "enabled" : true,
+          "hasClientToken" : true,
+          "hasHostToken" : true,
+          "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "latencyMs" : 24,
+          "relayHostID" : "0123456789abcdef0123456789abcdef",
+          "relayURL" : "https://relay.example.com",
+          "state" : "connected"
+        },
+        "relayHostID" : "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "models.catalog" : {
+      "result" : {
+        "favorites" : [
+          {
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex"
+          }
+        ],
+        "modelsByProvider" : {
+          "codex" : [
+            {
+              "defaultReasoningID" : "high",
+              "detail" : "Reasoning model",
+              "displayName" : "GPT-5.4",
+              "id" : "gpt-5.4",
+              "reasoningOptions" : [
+                {
+                  "id" : "low",
+                  "label" : "Low"
+                },
+                {
+                  "id" : "high",
+                  "label" : "High",
+                  "variantModelID" : "gpt-5.4-high"
+                }
+              ]
+            }
+          ]
+        },
+        "revision" : 3
+      }
+    },
+    "models.probe" : {
+      "params" : {
+        "providerID" : "codex"
+      },
+      "result" : {
+        "favorites" : [
+          {
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex"
+          }
+        ],
+        "modelsByProvider" : {
+          "codex" : [
+            {
+              "defaultReasoningID" : "high",
+              "detail" : "Reasoning model",
+              "displayName" : "GPT-5.4",
+              "id" : "gpt-5.4",
+              "reasoningOptions" : [
+                {
+                  "id" : "low",
+                  "label" : "Low"
+                },
+                {
+                  "id" : "high",
+                  "label" : "High",
+                  "variantModelID" : "gpt-5.4-high"
+                }
+              ]
+            }
+          ]
+        },
+        "revision" : 3
+      }
+    },
+    "models.setFavorite" : {
+      "params" : {
+        "isFavorite" : true,
+        "modelID" : "gpt-5.4",
+        "providerID" : "codex"
+      },
+      "result" : {
+        "favorites" : [
+          {
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex"
+          }
+        ],
+        "modelsByProvider" : {
+          "codex" : [
+            {
+              "defaultReasoningID" : "high",
+              "detail" : "Reasoning model",
+              "displayName" : "GPT-5.4",
+              "id" : "gpt-5.4",
+              "reasoningOptions" : [
+                {
+                  "id" : "low",
+                  "label" : "Low"
+                },
+                {
+                  "id" : "high",
+                  "label" : "High",
+                  "variantModelID" : "gpt-5.4-high"
+                }
+              ]
+            }
+          ]
+        },
+        "revision" : 3
+      }
+    },
+    "models.subscribe" : {
+      "result" : {
+        "favorites" : [
+          {
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex"
+          }
+        ],
+        "modelsByProvider" : {
+          "codex" : [
+            {
+              "defaultReasoningID" : "high",
+              "detail" : "Reasoning model",
+              "displayName" : "GPT-5.4",
+              "id" : "gpt-5.4",
+              "reasoningOptions" : [
+                {
+                  "id" : "low",
+                  "label" : "Low"
+                },
+                {
+                  "id" : "high",
+                  "label" : "High",
+                  "variantModelID" : "gpt-5.4-high"
+                }
+              ]
+            }
+          ]
+        },
+        "revision" : 3
+      }
+    },
+    "models.updateCache" : {
+      "params" : {
+        "models" : [
+          {
+            "defaultReasoningID" : "high",
+            "detail" : "Reasoning model",
+            "displayName" : "GPT-5.4",
+            "id" : "gpt-5.4",
+            "reasoningOptions" : [
+              {
+                "id" : "low",
+                "label" : "Low"
+              },
+              {
+                "id" : "high",
+                "label" : "High",
+                "variantModelID" : "gpt-5.4-high"
+              }
+            ]
+          }
+        ],
+        "providerID" : "codex"
+      },
+      "result" : {
+        "favorites" : [
+          {
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex"
+          }
+        ],
+        "modelsByProvider" : {
+          "codex" : [
+            {
+              "defaultReasoningID" : "high",
+              "detail" : "Reasoning model",
+              "displayName" : "GPT-5.4",
+              "id" : "gpt-5.4",
+              "reasoningOptions" : [
+                {
+                  "id" : "low",
+                  "label" : "Low"
+                },
+                {
+                  "id" : "high",
+                  "label" : "High",
+                  "variantModelID" : "gpt-5.4-high"
+                }
+              ]
+            }
+          ]
+        },
+        "revision" : 3
+      }
+    },
+    "providers.list" : {
+      "result" : [
+        {
+          "defaultArguments" : [
+            "app-server",
+            "--stdio"
+          ],
+          "displayName" : "Codex",
+          "executableName" : "codex",
+          "installed" : true,
+          "isManagedAdapter" : false,
+          "protocolKind" : "codexAppServer",
+          "providerID" : "codex",
+          "resolvedExecutablePath" : "/usr/local/bin/codex"
+        }
+      ]
+    },
+    "question.respond" : {
+      "params" : {
+        "requestID" : "q-1",
+        "resolution" : {
+          "answered" : {
+            "_0" : [
+              {
+                "displayValues" : [
+                  "Option A"
+                ],
+                "questionID" : "item-1",
+                "selectedOptionIDs" : [
+                  "opt-a"
+                ]
+              }
+            ]
+          }
+        },
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "status" : "applied"
+      }
+    },
+    "session.ensure" : {
+      "params" : {
+        "initialThread" : {
+          "providerBindings" : {
+            "codex" : {
+              "lastSyncedTurnID" : "turn-1",
+              "nativeSessionID" : "codex-sess-1",
+              "providerID" : "codex",
+              "updatedAt" : 781692920.5
+            }
+          },
+          "summary" : {
+            "activeModelID" : "gpt-5.4",
+            "activeProviderID" : "codex",
+            "activeReasoningEffort" : "high",
+            "createdAt" : 781692800.25,
+            "id" : "11111111-2222-4333-8444-555555555555",
+            "isArchived" : false,
+            "isPinned" : true,
+            "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+            "title" : "Rust Migration Thread",
+            "turnCount" : 1,
+            "updatedAt" : 781692920.5,
+            "workingDirectory" : "/workspace/santty"
+          },
+          "turns" : [
+            {
+              "changesSummary" : {
+                "files" : [
+                  {
+                    "addedLines" : 1,
+                    "isBinary" : false,
+                    "kind" : "modified",
+                    "path" : "Cargo.toml",
+                    "removedLines" : 0,
+                    "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                  }
+                ],
+                "repoRootPath" : "/workspace/santty",
+                "totalAddedLines" : 1,
+                "totalRemovedLines" : 0
+              },
+              "finishedAt" : 781692920.5,
+              "id" : "turn-1",
+              "items" : [
+                {
+                  "thinking" : {
+                    "durationSeconds" : 1.5,
+                    "id" : "th1",
+                    "text" : "Designing four-layer verification"
+                  }
+                },
+                {
+                  "toolCall" : {
+                    "_0" : {
+                      "diffs" : [
+                        {
+                          "newText" : "[workspace]\nresolver = \"2\"\n",
+                          "oldText" : "[workspace]\n",
+                          "path" : "Cargo.toml",
+                          "startLine" : 1,
+                          "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                        }
+                      ],
+                      "id" : "tc-1",
+                      "kind" : "edit",
+                      "locations" : [
+                        "Cargo.toml"
+                      ],
+                      "outputText" : "Updated successfully",
+                      "status" : "completed",
+                      "title" : "Edit Cargo.toml"
+                    }
+                  }
+                },
+                {
+                  "resolvedApproval" : {
+                    "id" : "appr-1",
+                    "outcomeLabel" : "Allow once",
+                    "title" : "Run cargo test"
+                  }
+                },
+                {
+                  "resolvedQuestion" : {
+                    "request" : {
+                      "expiresAt" : 781693400,
+                      "id" : "q-1",
+                      "questions" : [
+                        {
+                          "allowsOther" : true,
+                          "defaultValue" : "linux",
+                          "header" : "Target",
+                          "id" : "item-1",
+                          "inputKind" : "singleSelect",
+                          "isRequired" : true,
+                          "isSecret" : false,
+                          "options" : [
+                            {
+                              "description" : "Static musl",
+                              "id" : "linux",
+                              "label" : "Linux"
+                            },
+                            {
+                              "description" : "Universal",
+                              "id" : "macos",
+                              "label" : "macOS"
+                            }
+                          ],
+                          "placeholder" : "Enter target",
+                          "prompt" : "Select deployment target"
+                        }
+                      ],
+                      "title" : "Choose target",
+                      "toolCallID" : "tc-2"
+                    },
+                    "resolution" : {
+                      "answered" : {
+                        "_0" : [
+                          {
+                            "displayValues" : [
+                              "Linux"
+                            ],
+                            "questionID" : "item-1",
+                            "selectedOptionIDs" : [
+                              "linux"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "plan" : {
+                    "entries" : [
+                      {
+                        "content" : "Export corpus",
+                        "priority" : "high",
+                        "status" : "completed"
+                      }
+                    ],
+                    "id" : "p1"
+                  }
+                },
+                {
+                  "handoff" : {
+                    "fromProvider" : "codex",
+                    "id" : "h1",
+                    "toProvider" : "claude-acp"
+                  }
+                },
+                {
+                  "notice" : {
+                    "id" : "n1",
+                    "text" : "Corpus verified"
+                  }
+                },
+                {
+                  "assistantText" : {
+                    "id" : "a1",
+                    "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+                  }
+                }
+              ],
+              "modelID" : "gpt-5.4",
+              "providerID" : "codex",
+              "startedAt" : 781692800.25,
+              "status" : {
+                "completed" : {
+                  "_0" : "endTurn"
+                }
+              },
+              "usage" : {
+                "cachedTokens" : 20,
+                "costUSD" : 0.004,
+                "inputTokens" : 120,
+                "outputTokens" : 45
+              },
+              "userImages" : [
+                "abc123.png"
+              ],
+              "userText" : "Plan the santtyd Rust migration with zero manual verification"
+            }
+          ],
+          "version" : 1
+        },
+        "launchSpec" : {
+          "defaultArguments" : [
+            "app-server",
+            "--stdio"
+          ],
+          "displayName" : "Codex",
+          "executableName" : "codex",
+          "executableOverridePath" : "/usr/local/bin/codex",
+          "extraArguments" : [
+            "--profile",
+            "default"
+          ],
+          "extraEnvironment" : {
+            "TERM_PROGRAM" : "Santty"
+          },
+          "protocolKind" : "codexAppServer",
+          "providerID" : "codex"
+        },
+        "modelID" : "gpt-5.4",
+        "permissionMode" : "autoEdit",
+        "reasoningEffort" : "high",
+        "resumeSessionID" : "codex-sess-1",
+        "threadID" : "11111111-2222-4333-8444-555555555555",
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "epoch" : 1,
+        "latestSeq" : 12,
+        "snapshot" : {
+          "availableCommands" : [
+
+          ],
+          "availableModels" : [
+
+          ],
+          "capabilities" : {
+            "supportedPermissionModes" : [
+
+            ],
+            "supportsImageInput" : false,
+            "supportsModelSelection" : false,
+            "supportsPermissionModes" : false,
+            "supportsResume" : false,
+            "supportsSessionList" : false,
+            "supportsSlashCommands" : false,
+            "supportsSteering" : false
+          },
+          "connectionState" : {
+            "ready" : {
+              "sessionID" : "codex-sess-1"
+            }
+          },
+          "createdAt" : 781692800.25,
+          "generatedItemCounter" : 0,
+          "isPinned" : true,
+          "pendingApprovals" : [
+
+          ],
+          "pendingQuestions" : [
+
+          ],
+          "permissionMode" : "autoEdit",
+          "providerBindings" : [
+            "codex",
+            {
+              "lastSyncedTurnID" : "turn-1",
+              "nativeSessionID" : "codex-sess-1",
+              "providerID" : "codex",
+              "updatedAt" : 781692920.5
+            }
+          ],
+          "providerID" : "codex",
+          "revision" : 5,
+          "selectedModelID" : "gpt-5.4",
+          "selectedReasoningEffort" : "high",
+          "serverName" : "Codex",
+          "serverVersion" : "0.172.0",
+          "sessionID" : "codex-sess-1",
+          "threadID" : "11111111-2222-4333-8444-555555555555",
+          "title" : "Rust Migration Thread",
+          "turns" : [
+            {
+              "changesSummary" : {
+                "files" : [
+                  {
+                    "addedLines" : 1,
+                    "isBinary" : false,
+                    "kind" : "modified",
+                    "path" : "Cargo.toml",
+                    "removedLines" : 0,
+                    "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                  }
+                ],
+                "repoRootPath" : "/workspace/santty",
+                "totalAddedLines" : 1,
+                "totalRemovedLines" : 0
+              },
+              "finishedAt" : 781692920.5,
+              "id" : "turn-1",
+              "items" : [
+                {
+                  "thinking" : {
+                    "durationSeconds" : 1.5,
+                    "id" : "th1",
+                    "isStreaming" : false,
+                    "text" : "Designing four-layer verification"
+                  }
+                },
+                {
+                  "toolCall" : {
+                    "_0" : {
+                      "diffs" : [
+                        {
+                          "newText" : "[workspace]\nresolver = \"2\"\n",
+                          "oldText" : "[workspace]\n",
+                          "path" : "Cargo.toml",
+                          "startLine" : 1,
+                          "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                        }
+                      ],
+                      "id" : "tc-1",
+                      "kind" : "edit",
+                      "locations" : [
+                        "Cargo.toml"
+                      ],
+                      "outputText" : "Updated successfully",
+                      "status" : "completed",
+                      "title" : "Edit Cargo.toml"
+                    }
+                  }
+                },
+                {
+                  "approval" : {
+                    "request" : {
+                      "diffs" : [
+
+                      ],
+                      "id" : "appr-1",
+                      "kind" : "other",
+                      "options" : [
+                        {
+                          "id" : "Allow once",
+                          "kind" : "other",
+                          "label" : "Allow once"
+                        }
+                      ],
+                      "title" : "Run cargo test"
+                    },
+                    "resolution" : {
+                      "selected" : {
+                        "optionID" : "Allow once"
+                      }
+                    }
+                  }
+                },
+                {
+                  "question" : {
+                    "request" : {
+                      "expiresAt" : 781693400,
+                      "id" : "q-1",
+                      "questions" : [
+                        {
+                          "allowsOther" : true,
+                          "defaultValue" : "linux",
+                          "header" : "Target",
+                          "id" : "item-1",
+                          "inputKind" : "singleSelect",
+                          "isRequired" : true,
+                          "isSecret" : false,
+                          "options" : [
+                            {
+                              "description" : "Static musl",
+                              "id" : "linux",
+                              "label" : "Linux"
+                            },
+                            {
+                              "description" : "Universal",
+                              "id" : "macos",
+                              "label" : "macOS"
+                            }
+                          ],
+                          "placeholder" : "Enter target",
+                          "prompt" : "Select deployment target"
+                        }
+                      ],
+                      "title" : "Choose target",
+                      "toolCallID" : "tc-2"
+                    },
+                    "resolution" : {
+                      "answered" : {
+                        "_0" : [
+                          {
+                            "displayValues" : [
+                              "Linux"
+                            ],
+                            "questionID" : "item-1",
+                            "selectedOptionIDs" : [
+                              "linux"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "plan" : {
+                    "entries" : [
+                      {
+                        "content" : "Export corpus",
+                        "priority" : "high",
+                        "status" : "completed"
+                      }
+                    ],
+                    "id" : "p1"
+                  }
+                },
+                {
+                  "handoff" : {
+                    "fromProvider" : "codex",
+                    "id" : "h1",
+                    "toProvider" : "claude-acp"
+                  }
+                },
+                {
+                  "notice" : {
+                    "id" : "n1",
+                    "text" : "Corpus verified"
+                  }
+                },
+                {
+                  "assistantText" : {
+                    "id" : "a1",
+                    "isStreaming" : false,
+                    "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+                  }
+                }
+              ],
+              "modelID" : "gpt-5.4",
+              "providerID" : "codex",
+              "startedAt" : 781692800.25,
+              "status" : {
+                "completed" : {
+                  "_0" : "endTurn"
+                }
+              },
+              "usage" : {
+                "cachedTokens" : 20,
+                "costUSD" : 0.004,
+                "inputTokens" : 120,
+                "outputTokens" : 45
+              },
+              "userImages" : [
+                "abc123.png"
+              ],
+              "userText" : "Plan the santtyd Rust migration with zero manual verification"
+            }
+          ],
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        },
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    "session.list" : {
+      "result" : [
+        {
+          "connectionState" : {
+            "ready" : {
+              "sessionID" : "codex-sess-1"
+            }
+          },
+          "epoch" : 1,
+          "hasPendingApproval" : false,
+          "hasPendingQuestion" : false,
+          "isBusy" : false,
+          "lastAssistantSummary" : "Implemented schema tests.",
+          "lastNotableEvent" : {
+            "body" : "Implemented schema tests.",
+            "deduplicationKey" : "turn-1:completed",
+            "kind" : "turnCompleted",
+            "verb" : "Completed"
+          },
+          "latestSeq" : 12,
+          "providerDisplayName" : "Codex",
+          "providerID" : "codex",
+          "subscriberCount" : 2,
+          "threadID" : "11111111-2222-4333-8444-555555555555",
+          "title" : "Rust Migration Thread",
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        }
+      ]
+    },
+    "session.refreshSubscriptionUsage" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "session.setModel" : {
+      "params" : {
+        "modelID" : "gpt-5.4",
+        "reasoningEffort" : "high",
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "session.setPermissionMode" : {
+      "params" : {
+        "mode" : "auto",
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "session.stop" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "session.subscribe" : {
+      "params" : {
+        "afterSeq" : 10,
+        "epoch" : 1,
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "epoch" : 1,
+        "latestSeq" : 13,
+        "replayedEvents" : [
+          {
+            "epoch" : 1,
+            "event" : {
+              "textDelta" : {
+                "delta" : "Hello",
+                "itemID" : "item-1",
+                "turnID" : "turn-2"
+              }
+            },
+            "seq" : 13,
+            "threadID" : "11111111-2222-4333-8444-555555555555"
+          }
+        ],
+        "snapshot" : {
+          "availableCommands" : [
+
+          ],
+          "availableModels" : [
+
+          ],
+          "capabilities" : {
+            "supportedPermissionModes" : [
+
+            ],
+            "supportsImageInput" : false,
+            "supportsModelSelection" : false,
+            "supportsPermissionModes" : false,
+            "supportsResume" : false,
+            "supportsSessionList" : false,
+            "supportsSlashCommands" : false,
+            "supportsSteering" : false
+          },
+          "connectionState" : {
+            "ready" : {
+              "sessionID" : "codex-sess-1"
+            }
+          },
+          "createdAt" : 781692800.25,
+          "generatedItemCounter" : 0,
+          "isPinned" : true,
+          "pendingApprovals" : [
+
+          ],
+          "pendingQuestions" : [
+
+          ],
+          "permissionMode" : "autoEdit",
+          "providerBindings" : [
+            "codex",
+            {
+              "lastSyncedTurnID" : "turn-1",
+              "nativeSessionID" : "codex-sess-1",
+              "providerID" : "codex",
+              "updatedAt" : 781692920.5
+            }
+          ],
+          "providerID" : "codex",
+          "revision" : 5,
+          "selectedModelID" : "gpt-5.4",
+          "selectedReasoningEffort" : "high",
+          "serverName" : "Codex",
+          "serverVersion" : "0.172.0",
+          "sessionID" : "codex-sess-1",
+          "threadID" : "11111111-2222-4333-8444-555555555555",
+          "title" : "Rust Migration Thread",
+          "turns" : [
+            {
+              "changesSummary" : {
+                "files" : [
+                  {
+                    "addedLines" : 1,
+                    "isBinary" : false,
+                    "kind" : "modified",
+                    "path" : "Cargo.toml",
+                    "removedLines" : 0,
+                    "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                  }
+                ],
+                "repoRootPath" : "/workspace/santty",
+                "totalAddedLines" : 1,
+                "totalRemovedLines" : 0
+              },
+              "finishedAt" : 781692920.5,
+              "id" : "turn-1",
+              "items" : [
+                {
+                  "thinking" : {
+                    "durationSeconds" : 1.5,
+                    "id" : "th1",
+                    "isStreaming" : false,
+                    "text" : "Designing four-layer verification"
+                  }
+                },
+                {
+                  "toolCall" : {
+                    "_0" : {
+                      "diffs" : [
+                        {
+                          "newText" : "[workspace]\nresolver = \"2\"\n",
+                          "oldText" : "[workspace]\n",
+                          "path" : "Cargo.toml",
+                          "startLine" : 1,
+                          "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                        }
+                      ],
+                      "id" : "tc-1",
+                      "kind" : "edit",
+                      "locations" : [
+                        "Cargo.toml"
+                      ],
+                      "outputText" : "Updated successfully",
+                      "status" : "completed",
+                      "title" : "Edit Cargo.toml"
+                    }
+                  }
+                },
+                {
+                  "approval" : {
+                    "request" : {
+                      "diffs" : [
+
+                      ],
+                      "id" : "appr-1",
+                      "kind" : "other",
+                      "options" : [
+                        {
+                          "id" : "Allow once",
+                          "kind" : "other",
+                          "label" : "Allow once"
+                        }
+                      ],
+                      "title" : "Run cargo test"
+                    },
+                    "resolution" : {
+                      "selected" : {
+                        "optionID" : "Allow once"
+                      }
+                    }
+                  }
+                },
+                {
+                  "question" : {
+                    "request" : {
+                      "expiresAt" : 781693400,
+                      "id" : "q-1",
+                      "questions" : [
+                        {
+                          "allowsOther" : true,
+                          "defaultValue" : "linux",
+                          "header" : "Target",
+                          "id" : "item-1",
+                          "inputKind" : "singleSelect",
+                          "isRequired" : true,
+                          "isSecret" : false,
+                          "options" : [
+                            {
+                              "description" : "Static musl",
+                              "id" : "linux",
+                              "label" : "Linux"
+                            },
+                            {
+                              "description" : "Universal",
+                              "id" : "macos",
+                              "label" : "macOS"
+                            }
+                          ],
+                          "placeholder" : "Enter target",
+                          "prompt" : "Select deployment target"
+                        }
+                      ],
+                      "title" : "Choose target",
+                      "toolCallID" : "tc-2"
+                    },
+                    "resolution" : {
+                      "answered" : {
+                        "_0" : [
+                          {
+                            "displayValues" : [
+                              "Linux"
+                            ],
+                            "questionID" : "item-1",
+                            "selectedOptionIDs" : [
+                              "linux"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "plan" : {
+                    "entries" : [
+                      {
+                        "content" : "Export corpus",
+                        "priority" : "high",
+                        "status" : "completed"
+                      }
+                    ],
+                    "id" : "p1"
+                  }
+                },
+                {
+                  "handoff" : {
+                    "fromProvider" : "codex",
+                    "id" : "h1",
+                    "toProvider" : "claude-acp"
+                  }
+                },
+                {
+                  "notice" : {
+                    "id" : "n1",
+                    "text" : "Corpus verified"
+                  }
+                },
+                {
+                  "assistantText" : {
+                    "id" : "a1",
+                    "isStreaming" : false,
+                    "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+                  }
+                }
+              ],
+              "modelID" : "gpt-5.4",
+              "providerID" : "codex",
+              "startedAt" : 781692800.25,
+              "status" : {
+                "completed" : {
+                  "_0" : "endTurn"
+                }
+              },
+              "usage" : {
+                "cachedTokens" : 20,
+                "costUSD" : 0.004,
+                "inputTokens" : 120,
+                "outputTokens" : 45
+              },
+              "userImages" : [
+                "abc123.png"
+              ],
+              "userText" : "Plan the santtyd Rust migration with zero manual verification"
+            }
+          ],
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        },
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    "session.switchProvider" : {
+      "params" : {
+        "launchSpec" : {
+          "defaultArguments" : [
+            "app-server",
+            "--stdio"
+          ],
+          "displayName" : "Codex",
+          "executableName" : "codex",
+          "executableOverridePath" : "/usr/local/bin/codex",
+          "extraArguments" : [
+            "--profile",
+            "default"
+          ],
+          "extraEnvironment" : {
+            "TERM_PROGRAM" : "Santty"
+          },
+          "protocolKind" : "codexAppServer",
+          "providerID" : "codex"
+        },
+        "modelID" : "gpt-5.4",
+        "permissionMode" : "ask",
+        "reasoningEffort" : "medium",
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "epoch" : 1,
+        "latestSeq" : 12,
+        "snapshot" : {
+          "availableCommands" : [
+
+          ],
+          "availableModels" : [
+
+          ],
+          "capabilities" : {
+            "supportedPermissionModes" : [
+
+            ],
+            "supportsImageInput" : false,
+            "supportsModelSelection" : false,
+            "supportsPermissionModes" : false,
+            "supportsResume" : false,
+            "supportsSessionList" : false,
+            "supportsSlashCommands" : false,
+            "supportsSteering" : false
+          },
+          "connectionState" : {
+            "ready" : {
+              "sessionID" : "codex-sess-1"
+            }
+          },
+          "createdAt" : 781692800.25,
+          "generatedItemCounter" : 0,
+          "isPinned" : true,
+          "pendingApprovals" : [
+
+          ],
+          "pendingQuestions" : [
+
+          ],
+          "permissionMode" : "autoEdit",
+          "providerBindings" : [
+            "codex",
+            {
+              "lastSyncedTurnID" : "turn-1",
+              "nativeSessionID" : "codex-sess-1",
+              "providerID" : "codex",
+              "updatedAt" : 781692920.5
+            }
+          ],
+          "providerID" : "codex",
+          "revision" : 5,
+          "selectedModelID" : "gpt-5.4",
+          "selectedReasoningEffort" : "high",
+          "serverName" : "Codex",
+          "serverVersion" : "0.172.0",
+          "sessionID" : "codex-sess-1",
+          "threadID" : "11111111-2222-4333-8444-555555555555",
+          "title" : "Rust Migration Thread",
+          "turns" : [
+            {
+              "changesSummary" : {
+                "files" : [
+                  {
+                    "addedLines" : 1,
+                    "isBinary" : false,
+                    "kind" : "modified",
+                    "path" : "Cargo.toml",
+                    "removedLines" : 0,
+                    "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                  }
+                ],
+                "repoRootPath" : "/workspace/santty",
+                "totalAddedLines" : 1,
+                "totalRemovedLines" : 0
+              },
+              "finishedAt" : 781692920.5,
+              "id" : "turn-1",
+              "items" : [
+                {
+                  "thinking" : {
+                    "durationSeconds" : 1.5,
+                    "id" : "th1",
+                    "isStreaming" : false,
+                    "text" : "Designing four-layer verification"
+                  }
+                },
+                {
+                  "toolCall" : {
+                    "_0" : {
+                      "diffs" : [
+                        {
+                          "newText" : "[workspace]\nresolver = \"2\"\n",
+                          "oldText" : "[workspace]\n",
+                          "path" : "Cargo.toml",
+                          "startLine" : 1,
+                          "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                        }
+                      ],
+                      "id" : "tc-1",
+                      "kind" : "edit",
+                      "locations" : [
+                        "Cargo.toml"
+                      ],
+                      "outputText" : "Updated successfully",
+                      "status" : "completed",
+                      "title" : "Edit Cargo.toml"
+                    }
+                  }
+                },
+                {
+                  "approval" : {
+                    "request" : {
+                      "diffs" : [
+
+                      ],
+                      "id" : "appr-1",
+                      "kind" : "other",
+                      "options" : [
+                        {
+                          "id" : "Allow once",
+                          "kind" : "other",
+                          "label" : "Allow once"
+                        }
+                      ],
+                      "title" : "Run cargo test"
+                    },
+                    "resolution" : {
+                      "selected" : {
+                        "optionID" : "Allow once"
+                      }
+                    }
+                  }
+                },
+                {
+                  "question" : {
+                    "request" : {
+                      "expiresAt" : 781693400,
+                      "id" : "q-1",
+                      "questions" : [
+                        {
+                          "allowsOther" : true,
+                          "defaultValue" : "linux",
+                          "header" : "Target",
+                          "id" : "item-1",
+                          "inputKind" : "singleSelect",
+                          "isRequired" : true,
+                          "isSecret" : false,
+                          "options" : [
+                            {
+                              "description" : "Static musl",
+                              "id" : "linux",
+                              "label" : "Linux"
+                            },
+                            {
+                              "description" : "Universal",
+                              "id" : "macos",
+                              "label" : "macOS"
+                            }
+                          ],
+                          "placeholder" : "Enter target",
+                          "prompt" : "Select deployment target"
+                        }
+                      ],
+                      "title" : "Choose target",
+                      "toolCallID" : "tc-2"
+                    },
+                    "resolution" : {
+                      "answered" : {
+                        "_0" : [
+                          {
+                            "displayValues" : [
+                              "Linux"
+                            ],
+                            "questionID" : "item-1",
+                            "selectedOptionIDs" : [
+                              "linux"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "plan" : {
+                    "entries" : [
+                      {
+                        "content" : "Export corpus",
+                        "priority" : "high",
+                        "status" : "completed"
+                      }
+                    ],
+                    "id" : "p1"
+                  }
+                },
+                {
+                  "handoff" : {
+                    "fromProvider" : "codex",
+                    "id" : "h1",
+                    "toProvider" : "claude-acp"
+                  }
+                },
+                {
+                  "notice" : {
+                    "id" : "n1",
+                    "text" : "Corpus verified"
+                  }
+                },
+                {
+                  "assistantText" : {
+                    "id" : "a1",
+                    "isStreaming" : false,
+                    "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+                  }
+                }
+              ],
+              "modelID" : "gpt-5.4",
+              "providerID" : "codex",
+              "startedAt" : 781692800.25,
+              "status" : {
+                "completed" : {
+                  "_0" : "endTurn"
+                }
+              },
+              "usage" : {
+                "cachedTokens" : 20,
+                "costUSD" : 0.004,
+                "inputTokens" : 120,
+                "outputTokens" : 45
+              },
+              "userImages" : [
+                "abc123.png"
+              ],
+              "userText" : "Plan the santtyd Rust migration with zero manual verification"
+            }
+          ],
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        },
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      }
+    },
+    "session.unsubscribe" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "sessions.subscribe" : {
+      "result" : [
+        {
+          "connectionState" : {
+            "ready" : {
+              "sessionID" : "codex-sess-1"
+            }
+          },
+          "epoch" : 1,
+          "hasPendingApproval" : false,
+          "hasPendingQuestion" : false,
+          "isBusy" : false,
+          "lastAssistantSummary" : "Implemented schema tests.",
+          "lastNotableEvent" : {
+            "body" : "Implemented schema tests.",
+            "deduplicationKey" : "turn-1:completed",
+            "kind" : "turnCompleted",
+            "verb" : "Completed"
+          },
+          "latestSeq" : 12,
+          "providerDisplayName" : "Codex",
+          "providerID" : "codex",
+          "subscriberCount" : 2,
+          "threadID" : "11111111-2222-4333-8444-555555555555",
+          "title" : "Rust Migration Thread",
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        }
+      ]
+    },
+    "sessions.unsubscribe" : {
+      "result" : {
+        "ok" : true
+      }
+    },
+    "thread.delete" : {
+      "params" : {
+        "threadID" : "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "thread.fork" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555",
+        "throughTurnID" : "turn-1"
+      },
+      "result" : {
+        "activeModelID" : "claude-sonnet-4-6",
+        "activeProviderID" : "claude-acp",
+        "createdAt" : 781692920.5,
+        "id" : "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
+        "isArchived" : false,
+        "isPinned" : false,
+        "lastPreview" : "Forked branch ready for mDNS testing.",
+        "title" : "Forked Linux Experiment",
+        "turnCount" : 1,
+        "updatedAt" : 781693400,
+        "workingDirectory" : "/workspace/other"
+      }
+    },
+    "thread.get" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "providerBindings" : {
+          "codex" : {
+            "lastSyncedTurnID" : "turn-1",
+            "nativeSessionID" : "codex-sess-1",
+            "providerID" : "codex",
+            "updatedAt" : 781692920.5
+          }
+        },
+        "summary" : {
+          "activeModelID" : "gpt-5.4",
+          "activeProviderID" : "codex",
+          "activeReasoningEffort" : "high",
+          "createdAt" : 781692800.25,
+          "id" : "11111111-2222-4333-8444-555555555555",
+          "isArchived" : false,
+          "isPinned" : true,
+          "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+          "title" : "Rust Migration Thread",
+          "turnCount" : 1,
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        },
+        "turns" : [
+          {
+            "changesSummary" : {
+              "files" : [
+                {
+                  "addedLines" : 1,
+                  "isBinary" : false,
+                  "kind" : "modified",
+                  "path" : "Cargo.toml",
+                  "removedLines" : 0,
+                  "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                }
+              ],
+              "repoRootPath" : "/workspace/santty",
+              "totalAddedLines" : 1,
+              "totalRemovedLines" : 0
+            },
+            "finishedAt" : 781692920.5,
+            "id" : "turn-1",
+            "items" : [
+              {
+                "thinking" : {
+                  "durationSeconds" : 1.5,
+                  "id" : "th1",
+                  "text" : "Designing four-layer verification"
+                }
+              },
+              {
+                "toolCall" : {
+                  "_0" : {
+                    "diffs" : [
+                      {
+                        "newText" : "[workspace]\nresolver = \"2\"\n",
+                        "oldText" : "[workspace]\n",
+                        "path" : "Cargo.toml",
+                        "startLine" : 1,
+                        "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                      }
+                    ],
+                    "id" : "tc-1",
+                    "kind" : "edit",
+                    "locations" : [
+                      "Cargo.toml"
+                    ],
+                    "outputText" : "Updated successfully",
+                    "status" : "completed",
+                    "title" : "Edit Cargo.toml"
+                  }
+                }
+              },
+              {
+                "resolvedApproval" : {
+                  "id" : "appr-1",
+                  "outcomeLabel" : "Allow once",
+                  "title" : "Run cargo test"
+                }
+              },
+              {
+                "resolvedQuestion" : {
+                  "request" : {
+                    "expiresAt" : 781693400,
+                    "id" : "q-1",
+                    "questions" : [
+                      {
+                        "allowsOther" : true,
+                        "defaultValue" : "linux",
+                        "header" : "Target",
+                        "id" : "item-1",
+                        "inputKind" : "singleSelect",
+                        "isRequired" : true,
+                        "isSecret" : false,
+                        "options" : [
+                          {
+                            "description" : "Static musl",
+                            "id" : "linux",
+                            "label" : "Linux"
+                          },
+                          {
+                            "description" : "Universal",
+                            "id" : "macos",
+                            "label" : "macOS"
+                          }
+                        ],
+                        "placeholder" : "Enter target",
+                        "prompt" : "Select deployment target"
+                      }
+                    ],
+                    "title" : "Choose target",
+                    "toolCallID" : "tc-2"
+                  },
+                  "resolution" : {
+                    "answered" : {
+                      "_0" : [
+                        {
+                          "displayValues" : [
+                            "Linux"
+                          ],
+                          "questionID" : "item-1",
+                          "selectedOptionIDs" : [
+                            "linux"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "plan" : {
+                  "entries" : [
+                    {
+                      "content" : "Export corpus",
+                      "priority" : "high",
+                      "status" : "completed"
+                    }
+                  ],
+                  "id" : "p1"
+                }
+              },
+              {
+                "handoff" : {
+                  "fromProvider" : "codex",
+                  "id" : "h1",
+                  "toProvider" : "claude-acp"
+                }
+              },
+              {
+                "notice" : {
+                  "id" : "n1",
+                  "text" : "Corpus verified"
+                }
+              },
+              {
+                "assistantText" : {
+                  "id" : "a1",
+                  "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+                }
+              }
+            ],
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex",
+            "startedAt" : 781692800.25,
+            "status" : {
+              "completed" : {
+                "_0" : "endTurn"
+              }
+            },
+            "usage" : {
+              "cachedTokens" : 20,
+              "costUSD" : 0.004,
+              "inputTokens" : 120,
+              "outputTokens" : 45
+            },
+            "userImages" : [
+              "abc123.png"
+            ],
+            "userText" : "Plan the santtyd Rust migration with zero manual verification"
+          }
+        ],
+        "version" : 1
+      }
+    },
+    "thread.list" : {
+      "params" : {
+        "includeAllDirectories" : false,
+        "query" : "migration",
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : [
+        {
+          "activeModelID" : "gpt-5.4",
+          "activeProviderID" : "codex",
+          "activeReasoningEffort" : "high",
+          "createdAt" : 781692800.25,
+          "id" : "11111111-2222-4333-8444-555555555555",
+          "isArchived" : false,
+          "isPinned" : true,
+          "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+          "title" : "Rust Migration Thread",
+          "turnCount" : 1,
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        }
+      ]
+    },
+    "thread.read" : {
+      "params" : {
+        "endTurn" : 2,
+        "includeTools" : true,
+        "startTurn" : 1,
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "endTurn" : 1,
+        "startTurn" : 1,
+        "text" : "### Turn 1 (Codex)\nUser:\nPlan the santtyd Rust migration with zero manual verification\nAttachments: [1 image(s): abc123.png]\nTools:\n- Edit Cargo.toml [completed] (edited: Cargo.toml)\n  Output:\nUpdated successfully\n  Diff (Cargo.toml):\n@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\nQuestions:\n- Q: Select deployment target\n  A: Linux\nAssistant:\nImplemented Rust protocol corpus and SQLite v5 compatibility.",
+        "threadID" : "11111111-2222-4333-8444-555555555555",
+        "title" : "Rust Migration Thread",
+        "totalTurns" : 1,
+        "truncated" : false,
+        "version" : 2
+      }
+    },
+    "thread.save" : {
+      "params" : {
+        "providerBindings" : {
+          "codex" : {
+            "lastSyncedTurnID" : "turn-1",
+            "nativeSessionID" : "codex-sess-1",
+            "providerID" : "codex",
+            "updatedAt" : 781692920.5
+          }
+        },
+        "summary" : {
+          "activeModelID" : "gpt-5.4",
+          "activeProviderID" : "codex",
+          "activeReasoningEffort" : "high",
+          "createdAt" : 781692800.25,
+          "id" : "11111111-2222-4333-8444-555555555555",
+          "isArchived" : false,
+          "isPinned" : true,
+          "lastPreview" : "Implemented Rust protocol corpus and SQLite v5 compatibility.",
+          "title" : "Rust Migration Thread",
+          "turnCount" : 1,
+          "updatedAt" : 781692920.5,
+          "workingDirectory" : "/workspace/santty"
+        },
+        "turns" : [
+          {
+            "changesSummary" : {
+              "files" : [
+                {
+                  "addedLines" : 1,
+                  "isBinary" : false,
+                  "kind" : "modified",
+                  "path" : "Cargo.toml",
+                  "removedLines" : 0,
+                  "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                }
+              ],
+              "repoRootPath" : "/workspace/santty",
+              "totalAddedLines" : 1,
+              "totalRemovedLines" : 0
+            },
+            "finishedAt" : 781692920.5,
+            "id" : "turn-1",
+            "items" : [
+              {
+                "thinking" : {
+                  "durationSeconds" : 1.5,
+                  "id" : "th1",
+                  "text" : "Designing four-layer verification"
+                }
+              },
+              {
+                "toolCall" : {
+                  "_0" : {
+                    "diffs" : [
+                      {
+                        "newText" : "[workspace]\nresolver = \"2\"\n",
+                        "oldText" : "[workspace]\n",
+                        "path" : "Cargo.toml",
+                        "startLine" : 1,
+                        "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+                      }
+                    ],
+                    "id" : "tc-1",
+                    "kind" : "edit",
+                    "locations" : [
+                      "Cargo.toml"
+                    ],
+                    "outputText" : "Updated successfully",
+                    "status" : "completed",
+                    "title" : "Edit Cargo.toml"
+                  }
+                }
+              },
+              {
+                "resolvedApproval" : {
+                  "id" : "appr-1",
+                  "outcomeLabel" : "Allow once",
+                  "title" : "Run cargo test"
+                }
+              },
+              {
+                "resolvedQuestion" : {
+                  "request" : {
+                    "expiresAt" : 781693400,
+                    "id" : "q-1",
+                    "questions" : [
+                      {
+                        "allowsOther" : true,
+                        "defaultValue" : "linux",
+                        "header" : "Target",
+                        "id" : "item-1",
+                        "inputKind" : "singleSelect",
+                        "isRequired" : true,
+                        "isSecret" : false,
+                        "options" : [
+                          {
+                            "description" : "Static musl",
+                            "id" : "linux",
+                            "label" : "Linux"
+                          },
+                          {
+                            "description" : "Universal",
+                            "id" : "macos",
+                            "label" : "macOS"
+                          }
+                        ],
+                        "placeholder" : "Enter target",
+                        "prompt" : "Select deployment target"
+                      }
+                    ],
+                    "title" : "Choose target",
+                    "toolCallID" : "tc-2"
+                  },
+                  "resolution" : {
+                    "answered" : {
+                      "_0" : [
+                        {
+                          "displayValues" : [
+                            "Linux"
+                          ],
+                          "questionID" : "item-1",
+                          "selectedOptionIDs" : [
+                            "linux"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "plan" : {
+                  "entries" : [
+                    {
+                      "content" : "Export corpus",
+                      "priority" : "high",
+                      "status" : "completed"
+                    }
+                  ],
+                  "id" : "p1"
+                }
+              },
+              {
+                "handoff" : {
+                  "fromProvider" : "codex",
+                  "id" : "h1",
+                  "toProvider" : "claude-acp"
+                }
+              },
+              {
+                "notice" : {
+                  "id" : "n1",
+                  "text" : "Corpus verified"
+                }
+              },
+              {
+                "assistantText" : {
+                  "id" : "a1",
+                  "text" : "Implemented Rust protocol corpus and SQLite v5 compatibility."
+                }
+              }
+            ],
+            "modelID" : "gpt-5.4",
+            "providerID" : "codex",
+            "startedAt" : 781692800.25,
+            "status" : {
+              "completed" : {
+                "_0" : "endTurn"
+              }
+            },
+            "usage" : {
+              "cachedTokens" : 20,
+              "costUSD" : 0.004,
+              "inputTokens" : 120,
+              "outputTokens" : 45
+            },
+            "userImages" : [
+              "abc123.png"
+            ],
+            "userText" : "Plan the santtyd Rust migration with zero manual verification"
+          }
+        ],
+        "version" : 1
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "thread.togglePin" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "turn.cancel" : {
+      "params" : {
+        "threadID" : "11111111-2222-4333-8444-555555555555"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "turn.send" : {
+      "params" : {
+        "attachments" : [
+          {
+            "displayName" : "abc123.png",
+            "id" : "12345678-1234-4234-8234-1234567890AB",
+            "isImage" : true,
+            "mimeType" : "image/png",
+            "url" : "file:///home/zola/.santty/threads/attachments/abc123.png"
+          }
+        ],
+        "delivery" : "standard",
+        "displayText" : "Run tests",
+        "imagePaths" : [
+          "/home/zola/.santty/threads/attachments/abc123.png"
+        ],
+        "threadID" : "11111111-2222-4333-8444-555555555555",
+        "turnID" : "turn-2",
+        "wireText" : "Run tests"
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "workspace.listFiles" : {
+      "params" : {
+        "limit" : 50,
+        "query" : "main",
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "files" : [
+          "SanttyDaemon/src/main.rs",
+          "SanttyRelay/src/main.rs"
+        ]
+      }
+    },
+    "workspace.openInNeovim" : {
+      "params" : {
+        "column" : 4,
+        "line" : 12,
+        "path" : "Cargo.toml",
+        "preferredPIDs" : [
+          4242
+        ],
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "matchedPreferredPID" : 4242,
+        "opened" : true,
+        "pid" : 4242,
+        "resolvedPath" : "/workspace/santty/Cargo.toml",
+        "socketPath" : "/run/user/1000/nvim.4242.0",
+        "workingDirectory" : "/workspace/santty"
+      }
+    },
+    "workspace.readFile" : {
+      "params" : {
+        "maxBytes" : 65536,
+        "path" : "Cargo.toml",
+        "workingDirectory" : "/workspace/santty"
+      },
+      "result" : {
+        "file" : {
+          "byteCount" : 12,
+          "content" : "[workspace]\n",
+          "isBinary" : false,
+          "resolvedPath" : "/workspace/santty/Cargo.toml",
+          "truncated" : false
+        }
+      }
+    },
+    "workspace.snapshot" : {
+      "result" : {
+        "available" : true,
+        "revision" : 1,
+        "selectedWorkspaceID" : "22222222-3333-4444-8555-666666666666",
+        "updatedAtMs" : 1760000000000,
+        "workspaces" : [
+          {
+            "id" : "22222222-3333-4444-8555-666666666666",
+            "isSidebar" : false,
+            "kind" : "herdr",
+            "name" : "Main Dev",
+            "selectedTabID" : "44444444-5555-4666-8777-888888888888",
+            "tabs" : [
+              {
+                "focusedPaneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+                "id" : "44444444-5555-4666-8777-888888888888",
+                "layout" : {
+                  "split" : {
+                    "axis" : "horizontal",
+                    "children" : [
+                      {
+                        "panel" : {
+                          "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+                        }
+                      },
+                      {
+                        "panel" : {
+                          "_0" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB"
+                        }
+                      }
+                    ],
+                    "fractions" : [
+                      0.5,
+                      0.5
+                    ]
+                  }
+                },
+                "panes" : [
+                  {
+                    "cwd" : "/workspace/santty",
+                    "herdr" : {
+                      "address" : "t1",
+                      "coreID" : "core-local-1",
+                      "remote" : false,
+                      "viewerOnly" : false
+                    },
+                    "id" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+                    "kind" : "herdrTerminal",
+                    "name" : "API Shell",
+                    "title" : "zsh"
+                  },
+                  {
+                    "agentSession" : {
+                      "modelID" : "gpt-5.4",
+                      "permissionMode" : "autoEdit",
+                      "providerID" : "codex",
+                      "reasoningEffort" : "high",
+                      "threadID" : "11111111-2222-4333-8444-555555555555"
+                    },
+                    "cwd" : "/workspace/santty",
+                    "id" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB",
+                    "kind" : "agentSession",
+                    "title" : "Codex"
+                  }
+                ],
+                "title" : "Backend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "workspace.subscribe" : {
+      "result" : {
+        "available" : true,
+        "revision" : 1,
+        "selectedWorkspaceID" : "22222222-3333-4444-8555-666666666666",
+        "updatedAtMs" : 1760000000000,
+        "workspaces" : [
+          {
+            "id" : "22222222-3333-4444-8555-666666666666",
+            "isSidebar" : false,
+            "kind" : "herdr",
+            "name" : "Main Dev",
+            "selectedTabID" : "44444444-5555-4666-8777-888888888888",
+            "tabs" : [
+              {
+                "focusedPaneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+                "id" : "44444444-5555-4666-8777-888888888888",
+                "layout" : {
+                  "split" : {
+                    "axis" : "horizontal",
+                    "children" : [
+                      {
+                        "panel" : {
+                          "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+                        }
+                      },
+                      {
+                        "panel" : {
+                          "_0" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB"
+                        }
+                      }
+                    ],
+                    "fractions" : [
+                      0.5,
+                      0.5
+                    ]
+                  }
+                },
+                "panes" : [
+                  {
+                    "cwd" : "/workspace/santty",
+                    "herdr" : {
+                      "address" : "t1",
+                      "coreID" : "core-local-1",
+                      "remote" : false,
+                      "viewerOnly" : false
+                    },
+                    "id" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+                    "kind" : "herdrTerminal",
+                    "name" : "API Shell",
+                    "title" : "zsh"
+                  },
+                  {
+                    "agentSession" : {
+                      "modelID" : "gpt-5.4",
+                      "permissionMode" : "autoEdit",
+                      "providerID" : "codex",
+                      "reasoningEffort" : "high",
+                      "threadID" : "11111111-2222-4333-8444-555555555555"
+                    },
+                    "cwd" : "/workspace/santty",
+                    "id" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB",
+                    "kind" : "agentSession",
+                    "title" : "Codex"
+                  }
+                ],
+                "title" : "Backend"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "notifications" : {
+    "daemon.heartbeat" : {
+      "ts" : 1760000000
+    },
+    "git.progress" : {
+      "action" : "commit_push_pr",
+      "actionID" : "act-1",
+      "createdBranch" : "feat/rust-santtyd",
+      "kind" : "phase_started",
+      "label" : "Committing changes",
+      "phase" : "commit",
+      "phases" : [
+        "branch",
+        "commit",
+        "push",
+        "pr"
+      ],
+      "workingDirectory" : "/workspace/santty"
+    },
+    "herdr.event" : {
+      "coreID" : "local-core-01",
+      "coreName" : "MacBook Pro",
+      "kind" : "snapshot",
+      "machines" : [
+        {
+          "host" : "100.64.0.10",
+          "id" : "remote-core-01",
+          "name" : "linux-box",
+          "state" : "connected",
+          "target" : "zola@100.64.0.10",
+          "version" : "0.9.0"
+        }
+      ],
+      "terminal" : {
+        "address" : "t1",
+        "cols" : 120,
+        "coreID" : "local-core-01",
+        "cwd" : "/workspace/santty",
+        "foreground" : {
+          "cwd" : "/workspace/santty",
+          "name" : "cargo",
+          "pid" : 4300
+        },
+        "pid" : 4242,
+        "records" : {
+          "child-1" : {
+            "app" : "claude",
+            "kind" : "agent",
+            "msg" : "LGTM",
+            "progress" : 100,
+            "state" : "done",
+            "title" : "Review"
+          }
+        },
+        "remote" : false,
+        "reported" : true,
+        "rows" : 40,
+        "state" : "live",
+        "status" : {
+          "app" : "codex",
+          "kind" : "agent",
+          "msg" : "Running cargo test",
+          "progress" : 60,
+          "state" : "working",
+          "title" : "Building"
+        },
+        "statusMs" : 1760000000000,
+        "template" : "default",
+        "title" : "zsh",
+        "turn" : 4
+      },
+      "terminals" : [
+        {
+          "address" : "t1",
+          "cols" : 120,
+          "coreID" : "local-core-01",
+          "cwd" : "/workspace/santty",
+          "foreground" : {
+            "cwd" : "/workspace/santty",
+            "name" : "cargo",
+            "pid" : 4300
+          },
+          "pid" : 4242,
+          "records" : {
+            "child-1" : {
+              "app" : "claude",
+              "kind" : "agent",
+              "msg" : "LGTM",
+              "progress" : 100,
+              "state" : "done",
+              "title" : "Review"
+            }
+          },
+          "remote" : false,
+          "reported" : true,
+          "rows" : 40,
+          "state" : "live",
+          "status" : {
+            "app" : "codex",
+            "kind" : "agent",
+            "msg" : "Running cargo test",
+            "progress" : 60,
+            "state" : "working",
+            "title" : "Building"
+          },
+          "statusMs" : 1760000000000,
+          "template" : "default",
+          "title" : "zsh",
+          "turn" : 4
+        }
+      ]
+    },
+    "models.updated" : {
+      "favorites" : [
+        {
+          "modelID" : "gpt-5.4",
+          "providerID" : "codex"
+        }
+      ],
+      "modelsByProvider" : {
+        "codex" : [
+          {
+            "defaultReasoningID" : "high",
+            "detail" : "Reasoning model",
+            "displayName" : "GPT-5.4",
+            "id" : "gpt-5.4",
+            "reasoningOptions" : [
+              {
+                "id" : "low",
+                "label" : "Low"
+              },
+              {
+                "id" : "high",
+                "label" : "High",
+                "variantModelID" : "gpt-5.4-high"
+              }
+            ]
+          }
+        ]
+      },
+      "revision" : 3
+    },
+    "session.event" : {
+      "epoch" : 1,
+      "event" : {
+        "textDelta" : {
+          "delta" : "Hello",
+          "itemID" : "item-1",
+          "turnID" : "turn-2"
+        }
+      },
+      "seq" : 13,
+      "threadID" : "11111111-2222-4333-8444-555555555555"
+    },
+    "sessions.updated" : [
+      {
+        "connectionState" : {
+          "ready" : {
+            "sessionID" : "codex-sess-1"
+          }
+        },
+        "epoch" : 1,
+        "hasPendingApproval" : false,
+        "hasPendingQuestion" : false,
+        "isBusy" : false,
+        "lastAssistantSummary" : "Implemented schema tests.",
+        "lastNotableEvent" : {
+          "body" : "Implemented schema tests.",
+          "deduplicationKey" : "turn-1:completed",
+          "kind" : "turnCompleted",
+          "verb" : "Completed"
+        },
+        "latestSeq" : 12,
+        "providerDisplayName" : "Codex",
+        "providerID" : "codex",
+        "subscriberCount" : 2,
+        "threadID" : "11111111-2222-4333-8444-555555555555",
+        "title" : "Rust Migration Thread",
+        "updatedAt" : 781692920.5,
+        "workingDirectory" : "/workspace/santty"
+      }
+    ],
+    "workspaces.updated" : {
+      "available" : true,
+      "revision" : 1,
+      "selectedWorkspaceID" : "22222222-3333-4444-8555-666666666666",
+      "updatedAtMs" : 1760000000000,
+      "workspaces" : [
+        {
+          "id" : "22222222-3333-4444-8555-666666666666",
+          "isSidebar" : false,
+          "kind" : "herdr",
+          "name" : "Main Dev",
+          "selectedTabID" : "44444444-5555-4666-8777-888888888888",
+          "tabs" : [
+            {
+              "focusedPaneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+              "id" : "44444444-5555-4666-8777-888888888888",
+              "layout" : {
+                "split" : {
+                  "axis" : "horizontal",
+                  "children" : [
+                    {
+                      "panel" : {
+                        "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+                      }
+                    },
+                    {
+                      "panel" : {
+                        "_0" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB"
+                      }
+                    }
+                  ],
+                  "fractions" : [
+                    0.5,
+                    0.5
+                  ]
+                }
+              },
+              "panes" : [
+                {
+                  "cwd" : "/workspace/santty",
+                  "herdr" : {
+                    "address" : "t1",
+                    "coreID" : "core-local-1",
+                    "remote" : false,
+                    "viewerOnly" : false
+                  },
+                  "id" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+                  "kind" : "herdrTerminal",
+                  "name" : "API Shell",
+                  "title" : "zsh"
+                },
+                {
+                  "agentSession" : {
+                    "modelID" : "gpt-5.4",
+                    "permissionMode" : "autoEdit",
+                    "providerID" : "codex",
+                    "reasoningEffort" : "high",
+                    "threadID" : "11111111-2222-4333-8444-555555555555"
+                  },
+                  "cwd" : "/workspace/santty",
+                  "id" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB",
+                  "kind" : "agentSession",
+                  "title" : "Codex"
+                }
+              ],
+              "title" : "Backend"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

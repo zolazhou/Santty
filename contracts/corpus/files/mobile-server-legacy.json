@@ -1,0 +1,8 @@
+{
+  "bindHost" : "0.0.0.0",
+  "devices" : [
+
+  ],
+  "enabled" : true,
+  "port" : 47821
+}

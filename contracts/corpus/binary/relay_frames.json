@@ -1,0 +1,163 @@
+{
+  "e2eAuthOK" : {
+    "deviceID" : "DEV-0001",
+    "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+    "protocolVersion" : 2
+  },
+  "e2eAuthRequest" : {
+    "token" : "bearer-secret-token"
+  },
+  "e2eErrorPayload" : {
+    "message" : "Invalid Bearer token",
+    "status" : 401
+  },
+  "frames" : [
+    {
+      "encodedBase64" : "AQEBAAAADQAAAHsibW9kZSI6IndzIn0=",
+      "encodedHex" : "0101010000000d0000007b226d6f6465223a227773227d",
+      "kind" : 1,
+      "name" : "open",
+      "payloadBase64" : "eyJtb2RlIjoid3MifQ==",
+      "streamID" : 1
+    },
+    {
+      "encodedBase64" : "AQIBAAAABAAAAAAAIAA=",
+      "encodedHex" : "0102010000000400000000002000",
+      "kind" : 2,
+      "name" : "openAck",
+      "payloadBase64" : "AAAgAA==",
+      "streamID" : 1
+    },
+    {
+      "encodedBase64" : "AQMBAAAAEQAAAG9wYXF1ZS1jaXBoZXJ0ZXh0",
+      "encodedHex" : "010301000000110000006f70617175652d63697068657274657874",
+      "kind" : 3,
+      "name" : "data",
+      "payloadBase64" : "b3BhcXVlLWNpcGhlcnRleHQ=",
+      "streamID" : 1
+    },
+    {
+      "encodedBase64" : "AQQBAAAABAAAAAAABAA=",
+      "encodedHex" : "0104010000000400000000000400",
+      "kind" : 4,
+      "name" : "credit",
+      "payloadBase64" : "AAAEAA==",
+      "streamID" : 1
+    },
+    {
+      "encodedBase64" : "AQUBAAAABgAAAL0PYnVzeQ==",
+      "encodedHex" : "01050100000006000000bd0f62757379",
+      "kind" : 5,
+      "name" : "close",
+      "payloadBase64" : "vQ9idXN5",
+      "streamID" : 1
+    },
+    {
+      "encodedBase64" : "AQYAAAAACAAAACoAAAAAAAAA",
+      "encodedHex" : "010600000000080000002a00000000000000",
+      "kind" : 6,
+      "name" : "ping",
+      "payloadBase64" : "KgAAAAAAAAA=",
+      "streamID" : 0
+    },
+    {
+      "encodedBase64" : "AQcAAAAACAAAACoAAAAAAAAA",
+      "encodedHex" : "010700000000080000002a00000000000000",
+      "kind" : 7,
+      "name" : "pong",
+      "payloadBase64" : "KgAAAAAAAAA=",
+      "streamID" : 0
+    },
+    {
+      "encodedBase64" : "AQgAAAAADAAAAHJhdGVfbGltaXRlZA==",
+      "encodedHex" : "0108000000000c000000726174655f6c696d69746564",
+      "kind" : 8,
+      "name" : "error",
+      "payloadBase64" : "cmF0ZV9saW1pdGVk",
+      "streamID" : 0
+    }
+  ],
+  "hostAuth" : {
+    "hostName" : "linux-dev",
+    "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "maxConcurrentStreams" : 32,
+    "protocolVersion" : 1,
+    "signature" : "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "type" : "auth"
+  },
+  "hostAuthError" : {
+    "code" : "invalid_signature",
+    "message" : "Ed25519 verification failed",
+    "type" : "error"
+  },
+  "hostChallenge" : {
+    "nonce" : "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "protocolVersion" : 1,
+    "serverTimeMs" : 1760000000000,
+    "type" : "challenge"
+  },
+  "hostReady" : {
+    "heartbeatIntervalMs" : 20000,
+    "initialStreamWindowBytes" : 2097152,
+    "maxFrameBytes" : 4194304,
+    "relayHostId" : "0123456789abcdef0123456789abcdef",
+    "type" : "ready"
+  },
+  "openStreamMetadata" : {
+    "mode" : "ws"
+  },
+  "pairRequest" : {
+    "deviceName" : "iPhone 17 Pro",
+    "pairingCode" : "123-456"
+  },
+  "pairResponse" : {
+    "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
+    "deviceID" : "DEV-0001",
+    "endpoints" : [
+      {
+        "host" : "192.168.1.25",
+        "kind" : "lan",
+        "label" : "LAN",
+        "path" : "/ws",
+        "port" : 47821,
+        "useTLS" : false
+      }
+    ],
+    "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+    "hostName" : "linux-dev",
+    "hostPubKey" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "protocolVersion" : 2,
+    "relayHostID" : "0123456789abcdef0123456789abcdef",
+    "token" : "tok-123"
+  },
+  "urlVectors" : [
+    {
+      "clientConnectPairURL" : "wss://relay.example.com/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=pair",
+      "clientConnectWSURL" : "wss://relay.example.com/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=ws",
+      "hostConnectURL" : "wss://relay.example.com/v1/host/connect",
+      "input" : "https://relay.example.com/",
+      "normalizedBaseURL" : "https://relay.example.com"
+    },
+    {
+      "clientConnectPairURL" : "ws://127.0.0.1:8080/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=pair",
+      "clientConnectWSURL" : "ws://127.0.0.1:8080/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=ws",
+      "hostConnectURL" : "ws://127.0.0.1:8080/v1/host/connect",
+      "input" : "http://127.0.0.1:8080",
+      "normalizedBaseURL" : "http://127.0.0.1:8080"
+    },
+    {
+      "clientConnectPairURL" : "wss://relay.example.com:8443/base/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=pair",
+      "clientConnectWSURL" : "wss://relay.example.com:8443/base/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=ws",
+      "hostConnectURL" : "wss://relay.example.com:8443/base/v1/host/connect",
+      "input" : "wss://relay.example.com:8443/base/",
+      "normalizedBaseURL" : "wss://relay.example.com:8443/base"
+    },
+    {
+      "clientConnectPairURL" : "wss://relay.example.com:8443/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=pair",
+      "clientConnectWSURL" : "wss://relay.example.com:8443/v1/hosts/0123456789abcdef0123456789abcdef/ws?mode=ws",
+      "hostConnectURL" : "wss://relay.example.com:8443/v1/host/connect",
+      "input" : "relay.example.com:8443",
+      "normalizedBaseURL" : "https://relay.example.com:8443"
+    }
+  ]
+}

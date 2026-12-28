@@ -1,0 +1,40 @@
+{
+  "favorites" : [
+    {
+      "modelID" : "gpt-5.4",
+      "providerID" : "codex"
+    }
+  ],
+  "modelsByProvider" : {
+    "codex" : [
+      {
+        "defaultReasoningID" : "medium",
+        "detail" : "Default flagship",
+        "displayName" : "GPT-5.4",
+        "id" : "gpt-5.4",
+        "reasoningOptions" : [
+          {
+            "id" : "low",
+            "label" : "Low"
+          },
+          {
+            "id" : "medium",
+            "label" : "Medium"
+          },
+          {
+            "id" : "high",
+            "label" : "High"
+          }
+        ]
+      },
+      {
+        "displayName" : "GPT-5.4 Mini",
+        "id" : "gpt-5.4-mini",
+        "reasoningOptions" : [
+
+        ]
+      }
+    ]
+  },
+  "version" : 1
+}

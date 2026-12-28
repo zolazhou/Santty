@@ -1,0 +1,61 @@
+{
+  "errorWithKind" : {
+    "error" : {
+      "code" : -32000,
+      "kind" : "unauthorized",
+      "message" : "Invalid Bearer token"
+    },
+    "id" : 2,
+    "jsonrpc" : "2.0"
+  },
+  "errorWithoutKind" : {
+    "error" : {
+      "code" : -32004,
+      "message" : "Agent thread not found."
+    },
+    "id" : 3,
+    "jsonrpc" : "2.0"
+  },
+  "notification" : {
+    "jsonrpc" : "2.0",
+    "method" : "daemon.heartbeat",
+    "params" : {
+      "ts" : 1760000000
+    }
+  },
+  "request" : {
+    "id" : 7,
+    "jsonrpc" : "2.0",
+    "method" : "thread.get",
+    "params" : {
+      "threadID" : "11111111-2222-4333-8444-555555555555"
+    }
+  },
+  "requestNoParams" : {
+    "id" : 1,
+    "jsonrpc" : "2.0",
+    "method" : "daemon.hello"
+  },
+  "successResponse" : {
+    "id" : 1,
+    "jsonrpc" : "2.0",
+    "result" : {
+      "ok" : true
+    }
+  },
+  "threadReadErrorCodes" : {
+    "invalid" : -32602,
+    "notFound" : -32004
+  },
+  "transportErrorKinds" : [
+    "notInstalled",
+    "invalidExecutable",
+    "launchFailed",
+    "closed",
+    "timeout",
+    "protocolError",
+    "remoteError",
+    "unsupported",
+    "unauthorized"
+  ]
+}

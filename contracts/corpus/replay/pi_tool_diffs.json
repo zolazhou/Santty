@@ -1,0 +1,90 @@
+[
+  {
+    "args" : {
+      "edits" : [
+        {
+          "newText" : "new-1",
+          "oldText" : "old-1"
+        },
+        {
+          "newText" : "new-2",
+          "oldText" : "old-2"
+        }
+      ],
+      "path" : "README.md"
+    },
+    "expectedDiffs" : [
+      {
+        "newText" : "new-1",
+        "oldText" : "old-1",
+        "path" : "README.md"
+      },
+      {
+        "newText" : "new-2",
+        "oldText" : "old-2",
+        "path" : "README.md"
+      }
+    ],
+    "locations" : [
+      "README.md"
+    ],
+    "name" : "multi_edit",
+    "toolName" : "edit"
+  },
+  {
+    "args" : {
+      "newText" : "let x = 2;",
+      "oldText" : "let x = 1;",
+      "path" : "src/main.rs"
+    },
+    "expectedDiffs" : [
+      {
+        "newText" : "let x = 2;",
+        "oldText" : "let x = 1;",
+        "path" : "src/main.rs",
+        "startLine" : 42
+      }
+    ],
+    "locations" : [
+      "src/main.rs"
+    ],
+    "name" : "single_edit_with_line",
+    "result" : {
+      "details" : {
+        "firstChangedLine" : 42
+      }
+    },
+    "toolName" : "edit"
+  },
+  {
+    "args" : {
+      "content" : "# Hello\n",
+      "path" : "notes.md"
+    },
+    "expectedDiffs" : [
+      {
+        "newText" : "# Hello\n",
+        "path" : "notes.md",
+        "startLine" : 1
+      }
+    ],
+    "locations" : [
+      "notes.md"
+    ],
+    "name" : "write_new_file",
+    "toolName" : "write"
+  },
+  {
+    "args" : {
+      "path" : "README.md"
+    },
+    "expectedDiffs" : [
+
+    ],
+    "locations" : [
+      "README.md"
+    ],
+    "name" : "read_produces_no_diffs",
+    "toolName" : "read"
+  }
+]

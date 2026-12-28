@@ -1,0 +1,119 @@
+{
+  "backgroundWorkspaces" : [
+    {
+      "herdrRemote" : {
+        "id" : "remote-core-01",
+        "name" : "linux-box"
+      },
+      "id" : "33333333-4444-4555-8666-777777777777",
+      "name" : "Linux Box",
+      "selectedTabID" : "55555555-6666-4777-8888-999999999999",
+      "tabs" : [
+        {
+          "customTitle" : "Remote",
+          "focusedPaneID" : "99999999-AAAA-4BBB-8CCC-DDDDDDDDDDDD",
+          "id" : "55555555-6666-4777-8888-999999999999",
+          "panes" : [
+            {
+              "browserURL" : "https://docs.rs",
+              "id" : "99999999-AAAA-4BBB-8CCC-DDDDDDDDDDDD",
+              "kind" : "browser",
+              "title" : "Docs"
+            }
+          ]
+        }
+      ],
+      "workspaceKind" : "herdr"
+    }
+  ],
+  "localWorkspaceID" : "22222222-3333-4444-8555-666666666666",
+  "localWorkspaceName" : "Main Dev",
+  "selectedTabID" : "44444444-5555-4666-8777-888888888888",
+  "tabs" : [
+    {
+      "autoResize" : {
+
+      },
+      "customTitle" : "Backend",
+      "detachedPaneIDs" : [
+
+      ],
+      "floatingSizes" : {
+
+      },
+      "focusedPaneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+      "id" : "44444444-5555-4666-8777-888888888888",
+      "layout" : {
+        "split" : {
+          "axis" : "horizontal",
+          "children" : [
+            {
+              "panel" : {
+                "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+              }
+            },
+            {
+              "split" : {
+                "axis" : "vertical",
+                "children" : [
+                  {
+                    "panel" : {
+                      "_0" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB"
+                    }
+                  },
+                  {
+                    "panel" : {
+                      "_0" : "88888888-9999-4AAA-8BBB-CCCCCCCCCCCC"
+                    }
+                  }
+                ],
+                "fractions" : [
+                  0.47999999999999998,
+                  0.52000000000000002
+                ]
+              }
+            }
+          ],
+          "fractions" : [
+            0.55000000000000004,
+            0.45000000000000001
+          ]
+        }
+      },
+      "panes" : [
+        {
+          "cwd" : "/workspace/santty",
+          "herdr" : {
+            "address" : "t1",
+            "coreID" : "core-local-1",
+            "remote" : false
+          },
+          "id" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+          "kind" : "herdrTerminal",
+          "name" : "API Shell",
+          "title" : "zsh"
+        },
+        {
+          "agentSession" : {
+            "modelID" : "gpt-5.4",
+            "permissionMode" : "autoEdit",
+            "providerID" : "codex",
+            "reasoningEffort" : "high",
+            "threadID" : "11111111-2222-4333-8444-555555555555"
+          },
+          "cwd" : "/workspace/santty",
+          "id" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB",
+          "kind" : "agentSession",
+          "title" : "Codex"
+        },
+        {
+          "id" : "88888888-9999-4AAA-8BBB-CCCCCCCCCCCC",
+          "kind" : "localTerminal",
+          "title" : "Local Shell"
+        }
+      ]
+    }
+  ],
+  "version" : 10,
+  "workspaceKind" : "herdr"
+}

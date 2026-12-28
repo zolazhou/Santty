@@ -245,15 +245,13 @@ final class RelayTunnelTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let debugBin = repoRoot.appendingPathComponent("SanttyRelay/target/debug/santty-relay")
-        if FileManager.default.isExecutableFile(atPath: debugBin.path) {
-            return debugBin
-        }
-        let releaseBin = repoRoot.appendingPathComponent("SanttyRelay/target/release/santty-relay")
-        if FileManager.default.isExecutableFile(atPath: releaseBin.path) {
-            return releaseBin
-        }
-        return nil
+        let candidates = [
+            repoRoot.appendingPathComponent("target/debug/santty-relay"),
+            repoRoot.appendingPathComponent("target/release/santty-relay"),
+            repoRoot.appendingPathComponent("SanttyRelay/target/debug/santty-relay"),
+            repoRoot.appendingPathComponent("SanttyRelay/target/release/santty-relay"),
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
     private static func pickUnusedLocalPort() throws -> UInt16 {

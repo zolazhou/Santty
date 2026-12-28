@@ -1,0 +1,42 @@
+[
+  {
+    "channel" : 1,
+    "encodedBase64" : "AQAAAAAJAAAAZWNobyBoaQ0K",
+    "encodedHex" : "0100000000090000006563686f2068690d0a",
+    "kind" : 0,
+    "name" : "data",
+    "payloadBase64" : "ZWNobyBoaQ0K"
+  },
+  {
+    "channel" : 2,
+    "encodedBase64" : "AgAAAAEEAAAAAAABAA==",
+    "encodedHex" : "02000000010400000000000100",
+    "kind" : 1,
+    "name" : "credit",
+    "payloadBase64" : "AAABAA=="
+  },
+  {
+    "channel" : 3,
+    "encodedBase64" : "AwAAAAIAAAAA",
+    "encodedHex" : "030000000200000000",
+    "kind" : 2,
+    "name" : "detach",
+    "payloadBase64" : ""
+  },
+  {
+    "channel" : 4,
+    "encodedBase64" : "BAAAAAMEAAAAhAArAA==",
+    "encodedHex" : "04000000030400000084002b00",
+    "kind" : 3,
+    "name" : "resize",
+    "payloadBase64" : "hAArAA=="
+  },
+  {
+    "channel" : 5,
+    "encodedBase64" : "BQAAAAUQAAAAeyJiZyI6IiMwMDAwMDAifQ==",
+    "encodedHex" : "0500000005100000007b226267223a2223303030303030227d",
+    "kind" : 5,
+    "name" : "displayFacts",
+    "payloadBase64" : "eyJiZyI6IiMwMDAwMDAifQ=="
+  }
+]

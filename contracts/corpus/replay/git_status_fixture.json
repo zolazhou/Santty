@@ -1,0 +1,62 @@
+{
+  "branch" : "main",
+  "expectedStatus" : {
+    "aheadCount" : 0,
+    "behindCount" : 0,
+    "branch" : "main",
+    "defaultBranch" : "main",
+    "files" : [
+      {
+        "addedLines" : 1,
+        "isBinary" : false,
+        "isStaged" : true,
+        "isUnmerged" : false,
+        "isUnstaged" : false,
+        "isUntracked" : false,
+        "kind" : "modified",
+        "path" : "a.txt",
+        "removedLines" : 0
+      },
+      {
+        "addedLines" : 1,
+        "isBinary" : false,
+        "isStaged" : false,
+        "isUnmerged" : false,
+        "isUnstaged" : true,
+        "isUntracked" : false,
+        "kind" : "modified",
+        "path" : "b.txt",
+        "removedLines" : 1
+      },
+      {
+        "addedLines" : 1,
+        "isBinary" : false,
+        "isStaged" : false,
+        "isUnmerged" : false,
+        "isUnstaged" : false,
+        "isUntracked" : true,
+        "kind" : "added",
+        "path" : "c.txt",
+        "removedLines" : 0
+      }
+    ],
+    "hasMergeConflicts" : false,
+    "isDetachedHead" : false,
+    "isGitRepository" : true,
+    "isUnbornHead" : false,
+    "repoRoot" : "<REPO_ROOT>"
+  },
+  "initialFiles" : {
+    "a.txt" : "alpha\nbeta\n",
+    "b.txt" : "one\ntwo\n"
+  },
+  "modifiedStagedFiles" : {
+    "a.txt" : "alpha\nbeta\ngamma\n"
+  },
+  "modifiedUnstagedFiles" : {
+    "b.txt" : "one\nchanged\n"
+  },
+  "untrackedFiles" : {
+    "c.txt" : "brand new\n"
+  }
+}

@@ -212,7 +212,7 @@ let project = Project(
             bundleId: "\(bundleIdentifier).daemon",
             deploymentTargets: .macOS("14.0"),
             infoPlist: nil,
-            sources: ["SanttyDaemon/**"],
+            sources: ["SanttyDaemon/SanttyDaemonMain.swift"],
             dependencies: [
                 .package(product: "SanttyAgentRuntime"),
                 .sdk(name: "sqlite3", type: .library),

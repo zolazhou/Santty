@@ -1,0 +1,22 @@
+{
+  "bindHost" : "0.0.0.0",
+  "devices" : [
+    {
+      "createdAtMs" : 1760000000000,
+      "id" : "DEV-0001",
+      "lastSeenAtMs" : 1760000100000,
+      "name" : "Zola's iPhone",
+      "tokenHashHex" : "2f49eaac273c3b5f8360c005bf93f5c202ec6e817b9310ef9b70236d4e902505"
+    }
+  ],
+  "enabled" : true,
+  "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
+  "hostIdentitySeed" : "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+  "port" : 47821,
+  "relay" : {
+    "clientToken" : "sr_client_secret",
+    "enabled" : true,
+    "hostToken" : "sr_host_secret",
+    "relayURL" : "https://relay.example.com"
+  }
+}

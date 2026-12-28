@@ -1,0 +1,92 @@
+{
+  "available" : true,
+  "revision" : 1,
+  "selectedWorkspaceID" : "22222222-3333-4444-8555-666666666666",
+  "updatedAtMs" : 0,
+  "workspaces" : [
+    {
+      "id" : "22222222-3333-4444-8555-666666666666",
+      "isSidebar" : false,
+      "kind" : "herdr",
+      "name" : "Main Dev",
+      "selectedTabID" : "44444444-5555-4666-8777-888888888888",
+      "tabs" : [
+        {
+          "focusedPaneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+          "id" : "44444444-5555-4666-8777-888888888888",
+          "layout" : {
+            "split" : {
+              "axis" : "horizontal",
+              "children" : [
+                {
+                  "panel" : {
+                    "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+                  }
+                },
+                {
+                  "split" : {
+                    "axis" : "vertical",
+                    "children" : [
+                      {
+                        "panel" : {
+                          "_0" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB"
+                        }
+                      },
+                      {
+                        "panel" : {
+                          "_0" : "88888888-9999-4AAA-8BBB-CCCCCCCCCCCC"
+                        }
+                      }
+                    ],
+                    "fractions" : [
+                      0.48,
+                      0.52
+                    ]
+                  }
+                }
+              ],
+              "fractions" : [
+                0.55,
+                0.45
+              ]
+            }
+          },
+          "panes" : [
+            {
+              "cwd" : "/workspace/santty",
+              "herdr" : {
+                "address" : "t1",
+                "coreID" : "core-local-1",
+                "remote" : false,
+                "viewerOnly" : false
+              },
+              "id" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
+              "kind" : "herdrTerminal",
+              "name" : "API Shell",
+              "title" : "zsh"
+            },
+            {
+              "agentSession" : {
+                "modelID" : "gpt-5.4",
+                "permissionMode" : "autoEdit",
+                "providerID" : "codex",
+                "reasoningEffort" : "high",
+                "threadID" : "11111111-2222-4333-8444-555555555555"
+              },
+              "cwd" : "/workspace/santty",
+              "id" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB",
+              "kind" : "agentSession",
+              "title" : "Codex"
+            },
+            {
+              "id" : "88888888-9999-4AAA-8BBB-CCCCCCCCCCCC",
+              "kind" : "localTerminal",
+              "title" : "Local Shell"
+            }
+          ],
+          "title" : "Backend"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,625 @@
+{
+  "approvalDecisions" : [
+    {
+      "selected" : {
+        "optionID" : "allow_once"
+      }
+    },
+    {
+      "cancelled" : {
+
+      }
+    }
+  ],
+  "connectionStates" : [
+    {
+      "idle" : {
+
+      }
+    },
+    {
+      "connecting" : {
+
+      }
+    },
+    {
+      "ready" : {
+        "sessionID" : "sess-1"
+      }
+    },
+    {
+      "failed" : {
+        "_0" : "process exited"
+      }
+    },
+    {
+      "closed" : {
+
+      }
+    }
+  ],
+  "jsonValues" : [
+    null,
+    true,
+    42,
+    3.5,
+    "hello",
+    [
+      1,
+      "two"
+    ],
+    {
+      "k" : false
+    }
+  ],
+  "layoutNodes" : [
+    {
+      "panel" : {
+        "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+      }
+    },
+    {
+      "split" : {
+        "axis" : "horizontal",
+        "children" : [
+          {
+            "panel" : {
+              "_0" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
+            }
+          },
+          {
+            "split" : {
+              "axis" : "vertical",
+              "children" : [
+                {
+                  "panel" : {
+                    "_0" : "77777777-8888-4999-8AAA-BBBBBBBBBBBB"
+                  }
+                },
+                {
+                  "panel" : {
+                    "_0" : "88888888-9999-4AAA-8BBB-CCCCCCCCCCCC"
+                  }
+                }
+              ],
+              "fractions" : [
+                0.5,
+                0.5
+              ]
+            }
+          }
+        ],
+        "fractions" : [
+          0.6,
+          0.4
+        ]
+      }
+    }
+  ],
+  "notableTransitions" : [
+    {
+      "waitingApproval" : {
+        "request" : {
+          "detail" : "cargo test --workspace",
+          "diffs" : [
+            {
+              "newText" : "b",
+              "oldText" : "a",
+              "path" : "Cargo.toml",
+              "startLine" : 1,
+              "unifiedPatch" : "@@ -1 +1 @@\n-a\n+b\n"
+            }
+          ],
+          "expiresAt" : 781693400,
+          "id" : "appr-1",
+          "kind" : "execute",
+          "options" : [
+            {
+              "id" : "allow_once",
+              "kind" : "allowOnce",
+              "label" : "Allow once"
+            },
+            {
+              "id" : "reject_once",
+              "kind" : "rejectOnce",
+              "label" : "Reject"
+            }
+          ],
+          "subtitle" : "Shell command",
+          "title" : "Run cargo test",
+          "toolCallID" : "tc-1"
+        }
+      }
+    },
+    {
+      "waitingQuestion" : {
+        "request" : {
+          "expiresAt" : 781693400,
+          "id" : "q-1",
+          "questions" : [
+            {
+              "allowsOther" : true,
+              "defaultValue" : "linux",
+              "header" : "Target",
+              "id" : "item-1",
+              "inputKind" : "singleSelect",
+              "isRequired" : true,
+              "isSecret" : false,
+              "options" : [
+                {
+                  "description" : "Static musl",
+                  "id" : "linux",
+                  "label" : "Linux"
+                },
+                {
+                  "description" : "Universal",
+                  "id" : "macos",
+                  "label" : "macOS"
+                }
+              ],
+              "placeholder" : "Enter target",
+              "prompt" : "Select deployment target"
+            }
+          ],
+          "title" : "Choose target",
+          "toolCallID" : "tc-2"
+        }
+      }
+    },
+    {
+      "turnCompleted" : {
+        "stopReason" : "endTurn",
+        "turnID" : "turn-1"
+      }
+    },
+    {
+      "turnFailed" : {
+        "message" : "failed",
+        "turnID" : "turn-1"
+      }
+    }
+  ],
+  "pendingHandoffs" : [
+    {
+      "full" : {
+        "fromProvider" : "codex"
+      }
+    },
+    {
+      "full" : {
+
+      }
+    },
+    {
+      "delta" : {
+        "fromProvider" : "codex",
+        "sinceTurnID" : "turn-1"
+      }
+    }
+  ],
+  "persistedTimelineItems" : [
+    {
+      "assistantText" : {
+        "id" : "a1",
+        "text" : "Done"
+      }
+    },
+    {
+      "thinking" : {
+        "durationSeconds" : 2.5,
+        "id" : "th1",
+        "text" : "Reasoning"
+      }
+    },
+    {
+      "toolCall" : {
+        "_0" : {
+          "diffs" : [
+            {
+              "newText" : "[workspace]\nresolver = \"2\"\n",
+              "oldText" : "[workspace]\n",
+              "path" : "Cargo.toml",
+              "startLine" : 1,
+              "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+            }
+          ],
+          "id" : "tc-1",
+          "kind" : "edit",
+          "locations" : [
+            "Cargo.toml"
+          ],
+          "outputText" : "Updated successfully",
+          "status" : "completed",
+          "title" : "Edit Cargo.toml"
+        }
+      }
+    },
+    {
+      "resolvedApproval" : {
+        "id" : "appr-1",
+        "outcomeLabel" : "Allow once",
+        "title" : "Run cargo test"
+      }
+    },
+    {
+      "resolvedQuestion" : {
+        "request" : {
+          "expiresAt" : 781693400,
+          "id" : "q-1",
+          "questions" : [
+            {
+              "allowsOther" : true,
+              "defaultValue" : "linux",
+              "header" : "Target",
+              "id" : "item-1",
+              "inputKind" : "singleSelect",
+              "isRequired" : true,
+              "isSecret" : false,
+              "options" : [
+                {
+                  "description" : "Static musl",
+                  "id" : "linux",
+                  "label" : "Linux"
+                },
+                {
+                  "description" : "Universal",
+                  "id" : "macos",
+                  "label" : "macOS"
+                }
+              ],
+              "placeholder" : "Enter target",
+              "prompt" : "Select deployment target"
+            }
+          ],
+          "title" : "Choose target",
+          "toolCallID" : "tc-2"
+        },
+        "resolution" : {
+          "answered" : {
+            "_0" : [
+              {
+                "displayValues" : [
+                  "Linux"
+                ],
+                "questionID" : "item-1",
+                "selectedOptionIDs" : [
+                  "linux"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "plan" : {
+        "entries" : [
+          {
+            "content" : "Step 1",
+            "priority" : "high",
+            "status" : "completed"
+          }
+        ],
+        "id" : "p1"
+      }
+    },
+    {
+      "handoff" : {
+        "fromProvider" : "codex",
+        "id" : "h1",
+        "toProvider" : "claude-acp"
+      }
+    },
+    {
+      "notice" : {
+        "id" : "n1",
+        "text" : "Note"
+      }
+    },
+    {
+      "error" : {
+        "id" : "e1",
+        "text" : "Oops"
+      }
+    }
+  ],
+  "persistedTurnStatuses" : [
+    {
+      "completed" : {
+        "_0" : "endTurn"
+      }
+    },
+    {
+      "completed" : {
+        "_0" : "maxTokens"
+      }
+    },
+    {
+      "failed" : {
+        "_0" : "crash"
+      }
+    }
+  ],
+  "questionResolutions" : [
+    {
+      "answered" : {
+        "_0" : [
+          {
+            "displayValues" : [
+              "Linux"
+            ],
+            "questionID" : "item-1",
+            "selectedOptionIDs" : [
+              "linux"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cancelled" : {
+
+      }
+    }
+  ],
+  "timelineItems" : [
+    {
+      "assistantText" : {
+        "id" : "a1",
+        "isStreaming" : false,
+        "text" : "Done"
+      }
+    },
+    {
+      "thinking" : {
+        "durationSeconds" : 2.5,
+        "id" : "th1",
+        "isStreaming" : false,
+        "startedAt" : 781692800.25,
+        "text" : "Reasoning"
+      }
+    },
+    {
+      "toolCall" : {
+        "_0" : {
+          "diffs" : [
+            {
+              "newText" : "[workspace]\nresolver = \"2\"\n",
+              "oldText" : "[workspace]\n",
+              "path" : "Cargo.toml",
+              "startLine" : 1,
+              "unifiedPatch" : "@@ -1 +1,2 @@\n [workspace]\n+resolver = \"2\"\n"
+            }
+          ],
+          "id" : "tc-1",
+          "kind" : "edit",
+          "locations" : [
+            "Cargo.toml"
+          ],
+          "outputText" : "Updated successfully",
+          "rawInput" : {
+            "path" : "Cargo.toml"
+          },
+          "status" : "completed",
+          "title" : "Edit Cargo.toml"
+        }
+      }
+    },
+    {
+      "approval" : {
+        "request" : {
+          "detail" : "cargo test --workspace",
+          "diffs" : [
+            {
+              "newText" : "b",
+              "oldText" : "a",
+              "path" : "Cargo.toml",
+              "startLine" : 1,
+              "unifiedPatch" : "@@ -1 +1 @@\n-a\n+b\n"
+            }
+          ],
+          "expiresAt" : 781693400,
+          "id" : "appr-1",
+          "kind" : "execute",
+          "options" : [
+            {
+              "id" : "allow_once",
+              "kind" : "allowOnce",
+              "label" : "Allow once"
+            },
+            {
+              "id" : "reject_once",
+              "kind" : "rejectOnce",
+              "label" : "Reject"
+            }
+          ],
+          "subtitle" : "Shell command",
+          "title" : "Run cargo test",
+          "toolCallID" : "tc-1"
+        },
+        "resolution" : {
+          "selected" : {
+            "optionID" : "allow_once"
+          }
+        }
+      }
+    },
+    {
+      "approval" : {
+        "request" : {
+          "detail" : "cargo test --workspace",
+          "diffs" : [
+            {
+              "newText" : "b",
+              "oldText" : "a",
+              "path" : "Cargo.toml",
+              "startLine" : 1,
+              "unifiedPatch" : "@@ -1 +1 @@\n-a\n+b\n"
+            }
+          ],
+          "expiresAt" : 781693400,
+          "id" : "appr-1",
+          "kind" : "execute",
+          "options" : [
+            {
+              "id" : "allow_once",
+              "kind" : "allowOnce",
+              "label" : "Allow once"
+            },
+            {
+              "id" : "reject_once",
+              "kind" : "rejectOnce",
+              "label" : "Reject"
+            }
+          ],
+          "subtitle" : "Shell command",
+          "title" : "Run cargo test",
+          "toolCallID" : "tc-1"
+        }
+      }
+    },
+    {
+      "question" : {
+        "request" : {
+          "expiresAt" : 781693400,
+          "id" : "q-1",
+          "questions" : [
+            {
+              "allowsOther" : true,
+              "defaultValue" : "linux",
+              "header" : "Target",
+              "id" : "item-1",
+              "inputKind" : "singleSelect",
+              "isRequired" : true,
+              "isSecret" : false,
+              "options" : [
+                {
+                  "description" : "Static musl",
+                  "id" : "linux",
+                  "label" : "Linux"
+                },
+                {
+                  "description" : "Universal",
+                  "id" : "macos",
+                  "label" : "macOS"
+                }
+              ],
+              "placeholder" : "Enter target",
+              "prompt" : "Select deployment target"
+            }
+          ],
+          "title" : "Choose target",
+          "toolCallID" : "tc-2"
+        },
+        "resolution" : {
+          "answered" : {
+            "_0" : [
+              {
+                "displayValues" : [
+                  "Linux"
+                ],
+                "questionID" : "item-1",
+                "selectedOptionIDs" : [
+                  "linux"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "question" : {
+        "request" : {
+          "expiresAt" : 781693400,
+          "id" : "q-1",
+          "questions" : [
+            {
+              "allowsOther" : true,
+              "defaultValue" : "linux",
+              "header" : "Target",
+              "id" : "item-1",
+              "inputKind" : "singleSelect",
+              "isRequired" : true,
+              "isSecret" : false,
+              "options" : [
+                {
+                  "description" : "Static musl",
+                  "id" : "linux",
+                  "label" : "Linux"
+                },
+                {
+                  "description" : "Universal",
+                  "id" : "macos",
+                  "label" : "macOS"
+                }
+              ],
+              "placeholder" : "Enter target",
+              "prompt" : "Select deployment target"
+            }
+          ],
+          "title" : "Choose target",
+          "toolCallID" : "tc-2"
+        }
+      }
+    },
+    {
+      "plan" : {
+        "entries" : [
+          {
+            "content" : "Step 1",
+            "priority" : "high",
+            "status" : "completed"
+          }
+        ],
+        "id" : "p1"
+      }
+    },
+    {
+      "handoff" : {
+        "fromProvider" : "codex",
+        "id" : "h1",
+        "toProvider" : "claude-acp"
+      }
+    },
+    {
+      "notice" : {
+        "id" : "n1",
+        "text" : "Note"
+      }
+    },
+    {
+      "error" : {
+        "id" : "e1",
+        "text" : "Oops"
+      }
+    }
+  ],
+  "turnStatuses" : [
+    {
+      "running" : {
+
+      }
+    },
+    {
+      "waitingApproval" : {
+
+      }
+    },
+    {
+      "completed" : {
+        "_0" : "endTurn"
+      }
+    },
+    {
+      "completed" : {
+        "_0" : "cancelled"
+      }
+    },
+    {
+      "failed" : {
+        "_0" : "timeout"
+      }
+    }
+  ]
+}

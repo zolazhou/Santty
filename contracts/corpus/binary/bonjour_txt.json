@@ -1,0 +1,122 @@
+{
+  "classifyCases" : [
+    {
+      "host" : "192.168.1.25",
+      "kind" : "lan"
+    },
+    {
+      "host" : "10.0.0.8",
+      "kind" : "lan"
+    },
+    {
+      "host" : "172.16.4.2",
+      "kind" : "lan"
+    },
+    {
+      "host" : "macbook.local",
+      "kind" : "lan"
+    },
+    {
+      "host" : "100.64.12.9",
+      "kind" : "tailscale"
+    },
+    {
+      "host" : "linux-box.tail1234.ts.net",
+      "kind" : "tailscale"
+    },
+    {
+      "host" : "santty.example.com",
+      "kind" : "custom"
+    }
+  ],
+  "hostID" : "8F4E62B0-1234-4567-89AB-CDEF01234567",
+  "prioritizeExpected" : [
+    {
+      "interfaceName" : "wlan0",
+      "ip" : "192.168.1.40",
+      "kind" : "lan",
+      "label" : "Wi-Fi"
+    },
+    {
+      "interfaceName" : "eth0",
+      "ip" : "10.3.0.19",
+      "kind" : "lan",
+      "label" : "Ethernet"
+    },
+    {
+      "interfaceName" : "tailscale0",
+      "ip" : "100.98.75.80",
+      "kind" : "tailscale",
+      "label" : "Tailscale"
+    },
+    {
+      "interfaceName" : "wg0",
+      "ip" : "10.8.0.2",
+      "kind" : "lan",
+      "label" : "WireGuard"
+    },
+    {
+      "interfaceName" : "virbr0",
+      "ip" : "192.168.122.1",
+      "kind" : "lan",
+      "label" : "Bridge"
+    },
+    {
+      "interfaceName" : "docker0",
+      "ip" : "172.17.0.1",
+      "kind" : "lan",
+      "label" : "Container"
+    },
+    {
+      "interfaceName" : "eth1",
+      "ip" : "203.0.113.5",
+      "kind" : "custom",
+      "label" : "Ethernet"
+    }
+  ],
+  "prioritizeInput" : [
+    {
+      "interfaceName" : "utun9",
+      "ip" : "198.18.0.1"
+    },
+    {
+      "interfaceName" : "lo",
+      "ip" : "127.0.0.1"
+    },
+    {
+      "interfaceName" : "virbr0",
+      "ip" : "192.168.122.1"
+    },
+    {
+      "interfaceName" : "docker0",
+      "ip" : "172.17.0.1"
+    },
+    {
+      "interfaceName" : "tailscale0",
+      "ip" : "100.98.75.80"
+    },
+    {
+      "interfaceName" : "wg0",
+      "ip" : "10.8.0.2"
+    },
+    {
+      "interfaceName" : "wlan0",
+      "ip" : "192.168.1.40"
+    },
+    {
+      "interfaceName" : "eth0",
+      "ip" : "10.3.0.19"
+    },
+    {
+      "interfaceName" : "eth1",
+      "ip" : "203.0.113.5"
+    }
+  ],
+  "protocolVersion" : 2,
+  "txtEncodedBase64" : "KGhpZD04RjRFNjJCMC0xMjM0LTQ1NjctODlBQi1DREVGMDEyMzQ1NjcDdj0y",
+  "txtEncodedHex" : "286869643d38463445363242302d313233342d343536372d383941422d43444546303132333435363703763d32",
+  "txtParsed" : {
+    "hid" : "8F4E62B0-1234-4567-89AB-CDEF01234567",
+    "v" : "2"
+  }
+}

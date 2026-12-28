@@ -1,0 +1,7 @@
+{
+  "expectedDeviceID" : "DEV-0001",
+  "expectedHostPubKey" : "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+  "expectedRelayHostID" : "bbda2baadec89a4d286d06ab33fcea68",
+  "expectedTokenHashHex" : "2f49eaac273c3b5f8360c005bf93f5c202ec6e817b9310ef9b70236d4e902505",
+  "knownBearerToken" : "santty-corpus-bearer-token-0123456789abcdef"
+}

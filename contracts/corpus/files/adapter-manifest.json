@@ -1,0 +1,11 @@
+{
+  "arguments" : [
+    "acp"
+  ],
+  "environment" : {
+    "OPENCODE_MODE" : "test"
+  },
+  "executablePath" : "/usr/local/bin/opencode",
+  "id" : "opencode",
+  "name" : "OpenCode"
+}
