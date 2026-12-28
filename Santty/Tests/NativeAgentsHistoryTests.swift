@@ -92,50 +92,6 @@ private actor HistoryMockAdapter: AgentProviderAdapter {
     }
 }
 
-private final class HistoryInMemoryTransport: AgentLineTransport, @unchecked Sendable {
-    let incomingLines: AsyncStream<Data>
-    private let continuation: AsyncStream<Data>.Continuation
-    private let lock = NSLock()
-    private var sentLines: [Data] = []
-    private var onSend: (@Sendable (Data) -> Void)?
-
-    init() {
-        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
-        self.incomingLines = stream
-        self.continuation = continuation
-    }
-
-    func setOnSend(_ handler: @escaping @Sendable (Data) -> Void) {
-        lock.withLock { onSend = handler }
-    }
-
-    func pushIncoming(_ object: [String: Any]) throws {
-        let data = try JSONSerialization.data(withJSONObject: object)
-        continuation.yield(data)
-    }
-
-    func recordedMethods() -> [String] {
-        let lines = lock.withLock { sentLines }
-        return lines.compactMap {
-            (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["method"] as? String
-        }
-    }
-
-    func sendLine(_ line: Data) async throws {
-        let handler = lock.withLock { () -> (@Sendable (Data) -> Void)? in
-            sentLines.append(line)
-            return onSend
-        }
-        handler?(line)
-    }
-
-    func recentStderr() async -> String { "" }
-
-    func close() async {
-        continuation.finish()
-    }
-}
-
 final class NativeAgentsHistoryTests: XCTestCase {
     private var tempDir: URL!
 
@@ -913,7 +869,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
             AgentTurn(id: "three", userText: "futureonly", status: .completed(.endTurn)),
         ]
         try await store.saveThread(parent.snapshotForPersistence())
-        let service = InProcessAgentSessionService(threadStore: store)
+        let service = MockAgentService(threadStore: store)
         let fork = try await service.forkThread(threadID: parent.threadID, throughTurnID: "two")
         XCTAssertNotEqual(fork.id, parent.threadID)
         XCTAssertEqual(fork.turnCount, 2)
@@ -1129,113 +1085,6 @@ final class NativeAgentsHistoryTests: XCTestCase {
 
     // MARK: - ACP session/resume & replay suppression
 
-    func testACPAdapterPrefersSessionResumeAndSuppressesLoadReplay() async throws {
-        // Case 1: Agent advertises sessionCapabilities.resume -> calls session/resume.
-        let transport1 = HistoryInMemoryTransport()
-        transport1.setOnSend { line in
-            guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  let id = json["id"],
-                  let method = json["method"] as? String else { return }
-            switch method {
-            case "initialize":
-                try? transport1.pushIncoming([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": [
-                        "protocolVersion": 1,
-                        "agentCapabilities": [
-                            "loadSession": true,
-                            "sessionCapabilities": ["resume": [:]],
-                        ],
-                    ],
-                ])
-            case "session/resume":
-                try? transport1.pushIncoming([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": ["sessionId": "resumed-1"],
-                ])
-            default:
-                break
-            }
-        }
-        let adapter1 = ACPAdapter(providerID: .antigravity, transportFactory: { _ in transport1 })
-        let res1 = try await adapter1.startSession(.init(
-            workingDirectory: tempDir.path,
-            resumeSessionID: "resumed-1",
-            suppressHistoryReplay: true,
-            permissionMode: .ask
-        ))
-        XCTAssertEqual(res1.sessionID, "resumed-1")
-        XCTAssertFalse(res1.didFallbackToNewSession)
-        XCTAssertEqual(transport1.recordedMethods(), ["initialize", "session/resume"])
-        await adapter1.stop()
-
-        // Case 2: Agent only supports session/load -> suppresses replayed message chunks during load.
-        let transport2 = HistoryInMemoryTransport()
-        transport2.setOnSend { line in
-            guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  let id = json["id"],
-                  let method = json["method"] as? String else { return }
-            switch method {
-            case "initialize":
-                try? transport2.pushIncoming([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": [
-                        "protocolVersion": 1,
-                        "agentCapabilities": ["loadSession": true],
-                    ],
-                ])
-            case "session/load":
-                try? transport2.pushIncoming([
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": [
-                        "sessionId": "loaded-1",
-                        "update": [
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": ["type": "text", "text": "REPLAYED_NOISE"],
-                        ],
-                    ],
-                ])
-                try? transport2.pushIncoming([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": ["sessionId": "loaded-1"],
-                ])
-            default:
-                break
-            }
-        }
-        let adapter2 = ACPAdapter(providerID: .antigravity, transportFactory: { _ in transport2 })
-        let collector = Task { () -> [AgentSessionEvent] in
-            var received: [AgentSessionEvent] = []
-            for await ev in adapter2.events {
-                received.append(ev)
-            }
-            return received
-        }
-        let res2 = try await adapter2.startSession(.init(
-            workingDirectory: tempDir.path,
-            resumeSessionID: "loaded-1",
-            suppressHistoryReplay: true,
-            permissionMode: .ask
-        ))
-        XCTAssertEqual(res2.sessionID, "loaded-1")
-        XCTAssertFalse(res2.didFallbackToNewSession)
-        await adapter2.stop()
-        let receivedEvents = await collector.value
-
-        let leakedReplay = receivedEvents.contains {
-            if case let .textDelta(_, _, delta) = $0 { return delta.contains("REPLAYED_NOISE") }
-            return false
-        }
-        XCTAssertFalse(leakedReplay, "Replayed chunks during session/load must be suppressed when local history is already rendered")
-    }
-
-    // MARK: - SavedWorkspace v10 Backward Compatibility
-
     func testSavedWorkspaceV10AgentSessionThreadIDCompatibility() throws {
         let paneID = UUID()
         let tabID = UUID()
@@ -1334,7 +1183,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
         let sessionsPage = AgentSessionsPalettePage.makePage(
             workingDirectory: tempDir.path,
             activeThreadID: controller.state.threadID,
-            threadStore: store,
+            sessionService: MockAgentService(threadStore: store),
             onSelectThread: { _ in }
         )
         paletteController.showPage(sessionsPage, relativeTo: hostWindow)
@@ -1395,7 +1244,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
                 AgentSessionsPalettePage.makePage(
                     workingDirectory: "/tmp/folder-a",
                     activeThreadID: idA,
-                    threadStore: store,
+                    sessionService: MockAgentService(threadStore: store),
                     onSelectThread: { summary in openedSummary = summary }
                 )
             },
@@ -1461,7 +1310,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("StandalonePaletteStore", isDirectory: true))
         let page = AgentSessionsPalettePage.makePage(
             workingDirectory: tempDir.path,
-            threadStore: store,
+            sessionService: MockAgentService(threadStore: store),
             onSelectThread: { _ in }
         )
 
@@ -1600,7 +1449,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
             makeSessionsPage: {
                 AgentSessionsPalettePage.makePage(
                     workingDirectory: self.tempDir.path,
-                    threadStore: store,
+                    sessionService: MockAgentService(threadStore: store),
                     onSelectThread: { _ in }
                 )
             },
@@ -1726,7 +1575,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
     @MainActor
     func testWindowLeftMouseDownMonitorRespectsFloatingPaneZOrderOverSidebarAndTiledAgentPane() throws {
         let workspace = WorkspaceViewController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
             styleMask: [.titled, .closable, .resizable],
@@ -1768,152 +1617,6 @@ final class NativeAgentsHistoryTests: XCTestCase {
             XCTAssertEqual(workspace.debugActiveFloatingPaneState?.paneID, floatingAgentID)
             XCTAssertEqual(workspace.debugFocusedPaneID, floatingAgentID)
         }
-    }
-
-    func testLocalSkillNameIndexDiscoversFrontmatterSymlinksAndPlugins() throws {
-        let fm = FileManager.default
-        let fakeHome = tempDir.appendingPathComponent("FakeHome", isDirectory: true)
-        let fakeWorkspace = tempDir.appendingPathComponent("FakeWorkspace", isDirectory: true)
-        let externalSkillTarget = tempDir.appendingPathComponent("ExternalSkillTarget", isDirectory: true)
-
-        try fm.createDirectory(at: fakeHome.appendingPathComponent(".agents/skills", isDirectory: true), withIntermediateDirectories: true)
-        try fm.createDirectory(at: fakeHome.appendingPathComponent(".gemini/config/plugins/demo-plugin/skills/plugin-tool", isDirectory: true), withIntermediateDirectories: true)
-        try fm.createDirectory(at: fakeWorkspace.appendingPathComponent(".agents/skills/ws_skill_dir", isDirectory: true), withIntermediateDirectories: true)
-        try fm.createDirectory(at: externalSkillTarget, withIntermediateDirectories: true)
-
-        try """
-        ---
-        name: "workspace-custom-skill"
-        description: Workspace skill
-        ---
-        Body
-        """.write(
-            to: fakeWorkspace.appendingPathComponent(".agents/skills/ws_skill_dir/SKILL.md"),
-            atomically: true,
-            encoding: .utf8
-        )
-        try """
-        ---
-        name: plugin-tool-name
-        ---
-        Body
-        """.write(
-            to: fakeHome.appendingPathComponent(".gemini/config/plugins/demo-plugin/skills/plugin-tool/SKILL.md"),
-            atomically: true,
-            encoding: .utf8
-        )
-        try """
-        ---
-        name: symlinked-skill
-        ---
-        Body
-        """.write(
-            to: externalSkillTarget.appendingPathComponent("SKILL.md"),
-            atomically: true,
-            encoding: .utf8
-        )
-        try fm.createSymbolicLink(
-            at: fakeHome.appendingPathComponent(".agents/skills/linked-alias"),
-            withDestinationURL: externalSkillTarget
-        )
-
-        let discovered = LocalSkillNameIndex.discoverSkillNames(
-            workingDirectory: fakeWorkspace.path,
-            homeDirectory: fakeHome
-        )
-
-        XCTAssertTrue(discovered.contains("workspace-custom-skill"))
-        XCTAssertTrue(discovered.contains("ws_skill_dir"))
-        XCTAssertTrue(discovered.contains("plugin-tool-name"))
-        XCTAssertTrue(discovered.contains("symlinked-skill"))
-        XCTAssertTrue(discovered.contains("linked-alias"))
-        XCTAssertFalse(discovered.contains("compact"))
-    }
-
-    func testACPPiAndCodexSlashCommandSkillClassification() {
-        // 1. ACP available_commands_update classification via wire tags & known local skills.
-        let acpParams: AgentJSONValue = .object([
-            "update": .object([
-                "sessionUpdate": .string("available_commands_update"),
-                "availableCommands": .array([
-                    .object(["name": .string("compact"), "description": .string("Compact conversation")]),
-                    .object(["name": .string("caveman"), "description": .string("Terse replies")]),
-                    .object([
-                        "name": .string("explicit-meta"),
-                        "description": .string("Meta tagged skill"),
-                        "_meta": .object(["isSkill": .bool(true)]),
-                    ]),
-                    .object([
-                        "name": .string("skill:prefixed"),
-                        "description": .string("Prefixed skill"),
-                    ]),
-                ]),
-            ]),
-        ])
-        let acpEvent = ACPProtocol.parseSessionUpdate(
-            acpParams,
-            activeTurnID: nil,
-            knownSkillNames: ["caveman"]
-        )
-        guard case let .commandsUpdated(acpCommands) = acpEvent else {
-            return XCTFail("Expected commandsUpdated event")
-        }
-        XCTAssertEqual(acpCommands.map(\.displayName), ["compact", "caveman", "explicit-meta", "prefixed"])
-        XCTAssertEqual(acpCommands.map(\.kind), [.command, .skill, .skill, .skill])
-        XCTAssertEqual(acpCommands[3].resolvedInsertionText, "/skill:prefixed ")
-
-        // 2. pi RPC get_commands classification.
-        let piCommandsData: AgentJSONValue = .object([
-            "commands": .array([
-                .object(["name": .string("move"), "description": .string("Move session"), "source": .string("extension")]),
-                .object(["name": .string("skill:ego-browser"), "description": .string("Browser automation"), "source": .string("skill")]),
-            ]),
-        ])
-        let piCommands = PiRPCProtocol.parseAvailableCommands(piCommandsData)
-        XCTAssertEqual(piCommands.count, 2)
-        XCTAssertEqual(piCommands[0].displayName, "move")
-        XCTAssertEqual(piCommands[0].kind, .command)
-        XCTAssertEqual(piCommands[0].resolvedInsertionText, "/move ")
-        XCTAssertEqual(piCommands[1].displayName, "ego-browser")
-        XCTAssertEqual(piCommands[1].kind, .skill)
-        XCTAssertEqual(piCommands[1].resolvedInsertionText, "/skill:ego-browser ")
-
-        // 3. Codex skills/list parsing & leading invocation extraction.
-        let codexSkillsRaw: AgentJSONValue = .object([
-            "data": .array([
-                .object([
-                    "cwd": .string("/tmp/demo"),
-                    "skills": .array([
-                        .object([
-                            "name": .string("flowdeck"),
-                            "description": .string("Xcode build tool"),
-                            "path": .string("/skills/flowdeck/SKILL.md"),
-                            "enabled": .bool(true),
-                        ]),
-                        .object([
-                            "name": .string("disabled-skill"),
-                            "description": .string("Should be skipped"),
-                            "path": .string("/skills/disabled/SKILL.md"),
-                            "enabled": .bool(false),
-                        ]),
-                    ]),
-                ]),
-            ]),
-        ])
-        let codexSkills = CodexAppServerProtocol.parseSkills(codexSkillsRaw)
-        XCTAssertEqual(codexSkills.count, 1)
-        let codexCommands = CodexAppServerProtocol.slashCommands(from: codexSkills)
-        XCTAssertEqual(codexCommands.first?.kind, .skill)
-        XCTAssertEqual(codexCommands.first?.displayName, "flowdeck")
-        XCTAssertEqual(codexCommands.first?.resolvedInsertionText, "/flowdeck ")
-
-        let extracted = CodexAppServerProtocol.extractLeadingSkillInvocation(
-            from: "/flowdeck build tests",
-            skills: codexSkills
-        )
-        XCTAssertEqual(extracted?.skill.name, "flowdeck")
-        XCTAssertEqual(extracted?.skill.path, "/skills/flowdeck/SKILL.md")
-        XCTAssertEqual(extracted?.rewrittenText, "$flowdeck build tests")
     }
 
     @MainActor
@@ -2060,7 +1763,7 @@ final class NativeAgentsHistoryTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         workspace.view.layoutSubtreeIfNeeded()
 
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         workspace.debugLoadForTesting()
         workspace.newAgentSessionPane(nil)
 

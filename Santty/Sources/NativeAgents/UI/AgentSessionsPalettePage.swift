@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 
 /// Builds the Raycast-style `Agent Sessions` sub-page for Santty's unified Command Palette.
-/// Backed by SQLite FTS5 + CJK full-text search in `AgentThreadStore`.
 @MainActor
 enum AgentSessionsPalettePage {
     static let pageID = "agent.sessions"
@@ -17,9 +16,7 @@ enum AgentSessionsPalettePage {
     static func makePage(
         workingDirectory: String,
         activeThreadID: UUID? = nil,
-        threadStore: AgentThreadStore = .shared,
-        sessionService: (any AgentSessionService)? = nil,
-        allowLocalFallback: Bool = true,
+        sessionService: any AgentSessionService,
         beforeLoad: (@MainActor () async -> Void)? = nil,
         onSelectThread: @escaping @MainActor (AgentThreadSummary) -> Void,
         onDeleteThread: (@MainActor (UUID) async -> Void)? = nil
@@ -49,26 +46,11 @@ enum AgentSessionsPalettePage {
             loadItems: { query, filterIndex in
                 await beforeLoad?()
                 let includeAll = filterIndex == 1
-                let summaries: [AgentThreadSummary]
-                if let sessionService,
-                   let remote = try? await sessionService.listThreads(
-                       workingDirectory: workingDirectory,
-                       includeAllDirectories: includeAll,
-                       query: query
-                   ) {
-                    summaries = remote
-                } else if allowLocalFallback {
-                    summaries = await threadStore.listSummaries(
-                        workingDirectory: workingDirectory,
-                        includeAllDirectories: includeAll,
-                        query: query
-                    )
-                } else {
-                    summaries = []
-                }
+                let summaries = (try? await sessionService.listThreads(
+                    workingDirectory: workingDirectory, includeAllDirectories: includeAll, query: query
+                )) ?? []
                 let liveSessionMap: [UUID: AgentRuntimeSessionSummary]
-                if let sessionService,
-                   let live = try? await sessionService.listRuntimeSessions() {
+                if let live = try? await sessionService.listRuntimeSessions() {
                     liveSessionMap = Dictionary(uniqueKeysWithValues: live.map { ($0.threadID, $0) })
                 } else {
                     liveSessionMap = [:]
@@ -126,22 +108,16 @@ enum AgentSessionsPalettePage {
                 // ⌘P -> Toggle pin
                 if mods == .command, ch == "p" {
                     return {
-                        if let sessionService {
-                            try? await sessionService.togglePinThread(id: threadID)
-                        } else {
-                            try? await threadStore.togglePin(id: threadID)
-                        }
+                        do { try await sessionService.togglePinThread(id: threadID) }
+                        catch { NSSound.beep(); return false }
                         return true
                     }
                 }
                 // ⌘⌫ -> Delete session
                 if mods == .command, event.keyCode == 51 || event.keyCode == 117 {
                     return {
-                        if let sessionService {
-                            try? await sessionService.deleteThread(id: threadID)
-                        } else {
-                            try? await threadStore.deleteThread(id: threadID)
-                        }
+                        do { try await sessionService.deleteThread(id: threadID) }
+                        catch { NSSound.beep(); return false }
                         await onDeleteThread?(threadID)
                         return true
                     }

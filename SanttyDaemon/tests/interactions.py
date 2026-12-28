@@ -9,6 +9,9 @@ for kind in ["acp", "piRPC", "codexAppServer"]:
         a.call("turn.send", d.turn("ask"))
         ev = a.event("approvalRequested")
         req = ev["event"]["approvalRequested"]["_0"]
+        if kind != "piRPC":
+            assert req["subtitle"] == "check required"
+            assert req["detail"] == ("pnpm test" if kind == "acp" else "swift test")
         a.close()
         snap = b.call("session.subscribe", d.id)["snapshot"]
         assert snap["pendingApprovals"] == [req]
@@ -21,6 +24,15 @@ for kind in ["acp", "piRPC", "codexAppServer"]:
         result = b.call("question.respond", dict(**d.id, requestID=q["id"],
                                                  resolution={"answered": {"_0": [value]}}))
         assert result["status"] == "applied"
+        if kind == "acp":
+            form = b.event("questionRequested")["event"]["questionRequested"]["_0"]
+            field, = form["questions"]
+            assert not form.get("title") and field["header"] == "Choose a database"
+            assert field["id"] == "q1" and field["prompt"] == "Which database?"
+            assert field["allowsOther"] and field["placeholder"] == "Specify another database"
+            assert [(o["id"], o["label"]) for o in field["options"]] == [("1", "SQLite"), ("2", "PostgreSQL")]
+            value = dict(questionID="q1", selectedOptionIDs=[], displayValues=["DuckDB"], customText="DuckDB")
+            b.call("question.respond", dict(**d.id, requestID=form["id"], resolution={"answered": {"_0": [value]}}))
         b.event("turnCompleted")
         assert not b.call("session.list")[0]["isBusy"]
         stored = b.call("thread.get", d.id)["turns"][0]

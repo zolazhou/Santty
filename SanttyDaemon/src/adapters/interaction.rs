@@ -2,6 +2,14 @@
 //! delayed answer can never resolve a different request after a reconnect.
 use super::*;
 use santty_daemon_proto::{SwiftRefDate, SwiftUuid, UnixSecsF64};
+fn companion(properties: &Value, key: &str) -> Option<String> {
+    let other = format!("{key}_other");
+    let base = &properties[key];
+    ((base["enum"].is_array() || base["oneOf"].is_array())
+        && properties[&other]["type"] == "string")
+        .then_some(other)
+}
+
 impl Adapter {
     pub(super) async fn interaction(&mut self, msg: Value) -> Result<Option<Event>> {
         let pi = matches!(self.kind, Kind::PiRPC);
@@ -70,13 +78,15 @@ impl Adapter {
                         id: id.clone(),
                         toolCallID: call,
                         title: title.unwrap_or_else(|| "Permission requested".into()),
-                        subtitle: None,
-                        detail: string(&p["reason"]).or_else(|| string(&p["message"])),
+                        subtitle: string(&p["reason"]),
+                        detail: string(&p["command"])
+                            .or_else(|| string(&p["toolCall"]["rawInput"]["CommandLine"]))
+                            .or_else(|| string(&p["message"])),
                         kind: serde_json::from_value(p["toolCall"]["kind"].clone())
                             .unwrap_or(AgentToolCallKind::Other),
                         options,
                         expiresAt: expires,
-                        diffs: vec![],
+                        diffs: events::tool_diffs(p.get("toolCall").unwrap_or(p)),
                     },
                 }
             }
@@ -90,9 +100,30 @@ impl Adapter {
             | "select"
             | "editor" => {
                 let mut fields = p["questions"].as_array().cloned().unwrap_or_default();
-                if let Some(properties) = p["requestedSchema"]["properties"].as_object() {
-                    for (key, v) in properties {
-                        fields.push(json!({"id":key,"question":v["title"].as_str().unwrap_or(key),"options":v["enum"],"default":v["default"]}))
+                let schema = &p["requestedSchema"];
+                let properties = &schema["properties"];
+                let mut title = title;
+                if let Some(props) = properties.as_object() {
+                    for (key, v) in props {
+                        if key
+                            .strip_suffix("_other")
+                            .is_some_and(|base| companion(properties, base).is_some())
+                        {
+                            continue;
+                        }
+                        let other = companion(properties, key);
+                        let placeholder = other
+                            .as_ref()
+                            .and_then(|k| string(&properties[k]["description"]));
+                        let options = v.get("oneOf").unwrap_or(&v["enum"]);
+                        fields.push(
+                            json!({"id":key,"question":v["title"].as_str().unwrap_or(key),
+                            "options":options,"default":v["default"],"isOther":other.is_some(),
+                            "placeholder":placeholder}),
+                        )
+                    }
+                    if fields.len() == 1 {
+                        fields[0]["header"] = json!(title.take());
                     }
                 }
                 if fields.is_empty() && pi {
@@ -108,9 +139,13 @@ impl Adapter {
                             .into_iter()
                             .flatten()
                             .filter_map(|v| {
-                                let label = string(v).or_else(|| string(&v["label"]))?;
+                                let label = string(v)
+                                    .or_else(|| string(&v["label"]))
+                                    .or_else(|| string(&v["title"]))?;
                                 Some(AgentQuestionOption {
-                                    id: string(&v["id"]).unwrap_or_else(|| label.clone()),
+                                    id: string(&v["id"])
+                                        .or_else(|| string(&v["const"]))
+                                        .unwrap_or_else(|| label.clone()),
                                     label,
                                     description: string(&v["description"]),
                                 })
@@ -221,12 +256,28 @@ impl Adapter {
                 if pi {
                     result = json!({"value":values.first()})
                 } else if form {
-                    content[&a.questionID] = json!(values.first())
+                    let properties = &msg["params"]["requestedSchema"]["properties"];
+                    let key = &a.questionID;
+                    if let Some(other) = companion(properties, key) {
+                        if let Some(text) = &a.customText {
+                            content[other] = json!(text);
+                        }
+                        if let Some(value) = a.selectedOptionIDs.first() {
+                            content[key] = json!(value);
+                        }
+                    } else if let Some(value) = a
+                        .customText
+                        .as_ref()
+                        .or(a.selectedOptionIDs.first())
+                        .or(values.first())
+                    {
+                        content[key] = json!(value);
+                    }
                 } else {
                     result["answers"][&a.questionID] = json!({"answers":values})
                 }
             }
-            if form {
+            if form && content != json!({}) {
                 result = json!({"action":"accept","content":content})
             }
         }

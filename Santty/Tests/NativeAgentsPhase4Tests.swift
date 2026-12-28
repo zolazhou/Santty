@@ -146,7 +146,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             XCTAssertEqual(spec.protocolKind, .acp)
             XCTAssertEqual(spec.executableName, executable)
             XCTAssertEqual(spec.defaultArguments, arguments)
-            XCTAssertNotNil(store.makeAdapter(for: id))
+            XCTAssertNotNil(store.launchSpec(for: id))
         }
 
         let freehand = NativeAgentProviderID(rawValue: "freehand")
@@ -192,7 +192,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
 
         let descriptors = store.allAvailableDescriptors()
         XCTAssertTrue(descriptors.contains { $0.id == NativeAgentProviderID(rawValue: "opencode-custom") && $0.displayName == "OpenCode" })
-        XCTAssertNotNil(store.makeAdapter(for: NativeAgentProviderID(rawValue: "opencode-custom")))
+        XCTAssertNotNil(store.launchSpec(for: NativeAgentProviderID(rawValue: "opencode-custom")))
 
         store.removeCustomAgent(id: "opencode-custom")
         XCTAssertFalse(store.allAvailableDescriptors().contains { $0.id == NativeAgentProviderID(rawValue: "opencode-custom") })
@@ -492,7 +492,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     func testNewAgentPaneInheritsRemoteTerminalDirectoryBeforeAttach() throws {
         let remote = HerdrRemote(id: "linux-box", name: "Linux")
         let workspace = WorkspaceViewController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         let service = workspace.resolvedNativeAgentSessionService
         workspace.remoteNativeAgentSessionServiceForTesting = { _ in service }
         workspace.debugLoadForTesting()
@@ -523,7 +523,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     @MainActor
     func testNewTerminalAndAgentPanesInheritFocusedNativeAgentWorkingDirectory() throws {
         let controller = WorkspaceViewController()
-        controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        controller.nativeAgentSessionServiceForTesting = MockAgentService()
         controller.debugLoadForTesting()
 
         let initialTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
@@ -571,7 +571,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
     @MainActor
     func testSidebarNativeAgentWorkingDirectoryInheritedByNewTerminalAndAgentPanes() throws {
         let controller = WorkspaceViewController()
-        controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        controller.nativeAgentSessionServiceForTesting = MockAgentService()
         controller.debugLoadForTesting()
 
         let mainTerminalID = try XCTUnwrap(controller.debugFocusedPaneID)
@@ -609,7 +609,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
 
         let controller = WorkspaceViewController()
         controller.nativeAgentSettingsStore = store
-        controller.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        controller.nativeAgentSessionServiceForTesting = MockAgentService()
         controller.debugLoadForTesting()
         let terminalID = try XCTUnwrap(controller.debugFocusedPaneID)
         controller.debugSetPaneWorkingDirectory("/tmp/first-project", for: terminalID)
@@ -1450,7 +1450,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         // Creating a brand-new Agent Chat pane via WorkspaceViewController inherits the provider's remembered model.
         let workspace = WorkspaceViewController()
         workspace.nativeAgentSettingsStore = settingsStore
-        workspace.nativeAgentAdapterFactoryForTesting = factory
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService(adapterFactory: { spec in MainActorAdapterProxy(providerID: spec.providerID, factory: factory) })
         workspace.debugLoadForTesting()
 
         settingsStore.recordLastUsedProvider(.codex)
@@ -1462,179 +1462,6 @@ final class NativeAgentsPhase4Tests: XCTestCase {
 
         try await pane.closeHandle.finish(.terminate)
         try await newPane.closeHandle.finish(.terminate)
-    }
-
-    func testAdaptersApplyAvailableModelAndFallbackWhenRememberedModelIsMissing() async throws {
-        final class InlineTestTransport: AgentLineTransport, @unchecked Sendable {
-            let incomingLines: AsyncStream<Data>
-            private let continuation: AsyncStream<Data>.Continuation
-            private let lock = NSLock()
-            private var sentJSONs: [[String: Any]] = []
-            private var onSend: (@Sendable ([String: Any]) -> Void)?
-
-            init() {
-                let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
-                self.incomingLines = stream
-                self.continuation = continuation
-            }
-
-            func setOnSend(_ handler: @escaping @Sendable ([String: Any]) -> Void) {
-                lock.withLock { onSend = handler }
-            }
-
-            func push(_ object: [String: Any]) {
-                if let data = try? JSONSerialization.data(withJSONObject: object) {
-                    continuation.yield(data)
-                }
-            }
-
-            func recordedSent() -> [[String: Any]] {
-                lock.withLock { sentJSONs }
-            }
-
-            func sendLine(_ line: Data) async throws {
-                let obj = (try? JSONSerialization.jsonObject(with: line) as? [String: Any]) ?? [:]
-                let handler = lock.withLock { () -> (@Sendable ([String: Any]) -> Void)? in
-                    sentJSONs.append(obj)
-                    return onSend
-                }
-                handler?(obj)
-            }
-
-            func recentStderr() async -> String { "" }
-            func close() async { continuation.finish() }
-        }
-
-        // 1. ACPAdapter: unavailable remembered model should NOT call session/set_model and must return backend default.
-        let acpMissingTransport = InlineTestTransport()
-        acpMissingTransport.setOnSend { [weak acpMissingTransport] obj in
-            guard let id = obj["id"], let method = obj["method"] as? String else { return }
-            switch method {
-            case "initialize":
-                acpMissingTransport?.push([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": ["protocolVersion": 1, "agentCapabilities": [:]],
-                ])
-            case "session/new":
-                acpMissingTransport?.push([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": [
-                        "sessionId": "acp-s1",
-                        "models": [
-                            "currentModelId": "gemini-4-carbon-medium",
-                            "availableModels": [
-                                ["modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"],
-                                ["modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"],
-                            ],
-                        ],
-                    ],
-                ])
-            default:
-                break
-            }
-        }
-        let acpMissing = ACPAdapter(providerID: .antigravity) { _ in acpMissingTransport }
-        let acpMissingResult = try await acpMissing.startSession(.init(
-            workingDirectory: "/tmp",
-            modelID: "deprecated-model",
-            reasoningEffort: "high"
-        ))
-        XCTAssertEqual(acpMissingResult.selectedModelID, "gemini-4-carbon")
-        XCTAssertEqual(acpMissingResult.selectedReasoningEffort, "medium")
-        XCTAssertFalse(acpMissingTransport.recordedSent().contains { ($0["method"] as? String) == "session/set_model" })
-        await acpMissing.stop()
-
-        // 2. ACPAdapter: valid remembered model calls session/set_model with the wire variant ID.
-        let acpValidTransport = InlineTestTransport()
-        acpValidTransport.setOnSend { [weak acpValidTransport] obj in
-            guard let id = obj["id"], let method = obj["method"] as? String else { return }
-            switch method {
-            case "initialize":
-                acpValidTransport?.push([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": ["protocolVersion": 1, "agentCapabilities": [:]],
-                ])
-            case "session/new":
-                acpValidTransport?.push([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": [
-                        "sessionId": "acp-s2",
-                        "models": [
-                            "currentModelId": "gemini-4-carbon-medium",
-                            "availableModels": [
-                                ["modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"],
-                                ["modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"],
-                            ],
-                        ],
-                    ],
-                ])
-            case "session/set_model":
-                acpValidTransport?.push(["jsonrpc": "2.0", "id": id, "result": [:]])
-            default:
-                break
-            }
-        }
-        let acpValid = ACPAdapter(providerID: .antigravity) { _ in acpValidTransport }
-        let acpValidResult = try await acpValid.startSession(.init(
-            workingDirectory: "/tmp",
-            modelID: "gemini-4-neon",
-            reasoningEffort: "high"
-        ))
-        XCTAssertEqual(acpValidResult.selectedModelID, "gemini-4-neon")
-        XCTAssertEqual(acpValidResult.selectedReasoningEffort, "high")
-        let setModelCall = acpValidTransport.recordedSent().first { ($0["method"] as? String) == "session/set_model" }
-        XCTAssertEqual((setModelCall?["params"] as? [String: Any])?["modelId"] as? String, "gemini-4-neon-high")
-        await acpValid.stop()
-
-        // 3. CodexAppServerAdapter: unavailable remembered model falls back to isDefault model cleanly.
-        let codexTransport = InlineTestTransport()
-        codexTransport.setOnSend { [weak codexTransport] obj in
-            guard let id = obj["id"], let method = obj["method"] as? String else { return }
-            switch method {
-            case "initialize":
-                codexTransport?.push(["jsonrpc": "2.0", "id": id, "result": ["version": "0.1"]])
-            case "model/list":
-                codexTransport?.push([
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": [
-                        "data": [
-                            [
-                                "id": "gpt-5.2-codex",
-                                "displayName": "GPT-5.2 Codex",
-                                "isDefault": true,
-                                "defaultReasoningEffort": "medium",
-                                "supportedReasoningEfforts": [
-                                    ["reasoningEffort": "medium"],
-                                    ["reasoningEffort": "high"],
-                                ],
-                            ],
-                        ],
-                    ],
-                ])
-            case "thread/start":
-                codexTransport?.push(["jsonrpc": "2.0", "id": id, "result": ["thread": ["id": "codex-t1"]]])
-            case "skills/list":
-                codexTransport?.push(["jsonrpc": "2.0", "id": id, "result": ["data": []]])
-            default:
-                break
-            }
-        }
-        let codexAdapter = CodexAppServerAdapter { _ in codexTransport }
-        let codexResult = try await codexAdapter.startSession(.init(
-            workingDirectory: "/tmp",
-            modelID: "removed-codex-model",
-            reasoningEffort: "xhigh"
-        ))
-        XCTAssertEqual(codexResult.selectedModelID, "gpt-5.2-codex")
-        XCTAssertEqual(codexResult.selectedReasoningEffort, "medium")
-        let threadStart = codexTransport.recordedSent().first { ($0["method"] as? String) == "thread/start" }
-        XCTAssertEqual((threadStart?["params"] as? [String: Any])?["model"] as? String, "gpt-5.2-codex")
-        await codexAdapter.stop()
     }
 
     @MainActor

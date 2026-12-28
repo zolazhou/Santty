@@ -443,7 +443,7 @@ final class WorkspaceRestorationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
         var workspace: WorkspaceViewController? = WorkspaceViewController()
-        workspace!.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace!.nativeAgentSessionServiceForTesting = MockAgentService()
         await workspace!.prepareWorkspacePersistence(url: url)
         workspace!.debugLoadForTesting()
 
@@ -517,7 +517,7 @@ final class WorkspaceRestorationTests: XCTestCase {
         workspace = nil
 
         let restored = WorkspaceViewController()
-        restored.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        restored.nativeAgentSessionServiceForTesting = MockAgentService()
         await restored.prepareWorkspacePersistence(url: url)
         restored.debugLoadForTesting()
         window.contentView = restored.view

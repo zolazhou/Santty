@@ -108,14 +108,19 @@ xcconfig files so releasing one never modifies the other:
    mise run tuist:generate
    ```
 
-2. Install the matching open-source Swift toolchain and Static Linux SDK
-   as described in [the Linux build script](../Scripts/build-santtyd-linux.sh).
-   On macOS, `mise run santtyd:build-linux` builds both architectures.
-   On Linux, the same task uses Cargo and musl for the host architecture.
+2. Install stable Rust with Cargo. On macOS, install both Rust targets with
+   `rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
+   The Release build combines the two slices with `lipo` and signs the helper
+   inside the app. `release:export` checks both architectures and the Developer ID
+   signature before notarization.
+
+   For Linux assets on macOS, install Zig, `cargo install cargo-zigbuild --locked`
+   and `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl`.
+   `mise run santtyd:build-linux` builds both architectures. Native Linux builds
+   need `musl-tools` and the host Rust musl target only.
    Run `mise run santtyd:deploy-linux` on Linux to install the resulting binary
    in `${SANTTY_HOME:-$HOME/.santty}/bin` and restart a running daemon.
    Pass `--no-restart` to keep it running or specify an SSH target to deploy remotely.
-   The macOS-only `release:package` task does not need this SDK.
 
 3. Commit and push the release changes. With a clean working tree and an
    authenticated [GitHub CLI](https://cli.github.com/), run the following command:

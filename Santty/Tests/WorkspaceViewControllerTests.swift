@@ -2489,7 +2489,7 @@ final class WorkspaceViewControllerTests: XCTestCase {
     @MainActor
     func testAgentScrollModeNavigatesLiveTimelineAndProtectsDraft() throws {
         let workspace = Self.makeController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         let window = NSWindow(contentRect: workspace.view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = workspace.view
         let other = try XCTUnwrap(workspace.debugFocusedPaneID)
@@ -2603,13 +2603,13 @@ final class WorkspaceViewControllerTests: XCTestCase {
         XCTAssertTrue(mode.handle(up))
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             XCTAssertTrue(timeline.isScrollingByKeyboard)
-            var intermediate = false
-            for _ in 0..<100 where timeline.isScrollingByKeyboard {
-                try await Task.sleep(for: .milliseconds(10))
-                let y = clip.bounds.minY
-                if y < bottom && y > bottom - clip.bounds.height { intermediate = true }
-            }
-            XCTAssertTrue(intermediate)
+            // Occluded test windows may receive no display link callbacks.
+            let now = CACurrentMediaTime()
+            timeline.advanceKeyboardScroll(at: now + 0.05)
+            let y = clip.bounds.minY
+            XCTAssertLessThan(y, bottom)
+            XCTAssertGreaterThan(y, bottom - clip.bounds.height)
+            timeline.advanceKeyboardScroll(at: now + 1)
         }
         XCTAssertFalse(timeline.isScrollingByKeyboard)
         XCTAssertEqual(clip.bounds.minY, bottom - clip.bounds.height, accuracy: 1)

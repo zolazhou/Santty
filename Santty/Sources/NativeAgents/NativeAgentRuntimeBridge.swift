@@ -1,4 +1,4 @@
-@_exported import SanttyAgentRuntime
+@_exported import SanttyAgentClient
 import Foundation
 
 extension NativeAgentProviderDescriptor {
@@ -188,15 +188,13 @@ final class UnavailableRemoteAgentSessionService: AgentSessionService, Sendable 
     func gitCancelAction(actionID: String) async throws {}
 }
 
-/// Application-wide registry owning the local `SanttyDaemonClient` (or fallback in-process manager
-/// in tests) as well as per-remote-machine SSH-bridged `SanttyDaemonClient` instances keyed by
+/// Application-wide registry owning the local `SanttyDaemonClient` as well as per-remote-machine SSH-bridged `SanttyDaemonClient` instances keyed by
 /// permanent `HerdrRemote.id` (`coreID`).
 @MainActor
 final class SanttyAgentServiceRegistry {
     static let shared = SanttyAgentServiceRegistry()
 
     let daemonClient: SanttyDaemonClient
-    private let fallbackService: InProcessAgentSessionService
     private var remoteClients: [String: (target: String, client: SanttyDaemonClient)] = [:]
     private(set) var lastDaemonInfo: AgentDaemonInfo?
     private(set) var lastDaemonError: String?
@@ -209,28 +207,16 @@ final class SanttyAgentServiceRegistry {
             let enabled = UserDefaults.standard.bool(forKey: "cliAccessEnabled")
             return (enabled, CLITransport.socketPath)
         }
-        self.daemonClient = SanttyDaemonClient()
-        self.fallbackService = InProcessAgentSessionService(threadStore: .shared)
-    }
-
-    /// True when the bundled `Contents/Helpers/santtyd` binary (or an already-running daemon socket)
-    /// is available for out-of-process session hosting. Disabled automatically inside `XCTest` hosts
-    /// so unit tests never touch the user's live `~/.santty/run/santtyd.sock`.
-    var isDaemonAvailable: Bool {
+        // A test host must never connect to or drain the user's daemon.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            || NSClassFromString("XCTestCase") != nil
-        {
-            return false
+            || NSClassFromString("XCTestCase") != nil {
+            self.daemonClient = SanttyDaemonClient(socketPath: "/dev/null/santtyd.sock", autoLaunch: false)
+        } else {
+            self.daemonClient = SanttyDaemonClient()
         }
-        if SanttyDaemonClient.defaultDaemonExecutablePath() != nil {
-            return true
-        }
-        return FileManager.default.fileExists(atPath: daemonClient.socketPath)
     }
 
-    var productionService: any AgentSessionService {
-        isDaemonAvailable ? daemonClient : fallbackService
-    }
+    var productionService: any AgentSessionService { daemonClient }
 
     /// Resolves the `AgentSessionService` for a local (`remote == nil`) or remote workspace.
     /// Remote workspaces NEVER fall back to the local macOS daemon or local filesystem.

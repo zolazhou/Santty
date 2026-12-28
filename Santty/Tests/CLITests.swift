@@ -341,10 +341,10 @@ final class CLITests: XCTestCase {
                 PersistedAgentTurn(from: AgentTurn(id: $0, providerID: .codex, userText: $0, status: .completed(.endTurn)))
             }
         ))
-        let manager = AgentRuntimeManager(threadStore: store, socketPath: socket)
-        let server = SanttyDaemonServer(socketPath: socket, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
+        let server = try await TestDaemon(home: root, socket: socket, data: store.baseDirectory)
+        defer { server.stop() }
+        let client = SanttyDaemonClient(socketPath: socket, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
         let args = ["thread", "read", id.uuidString, "--start-turn", "2", "--json"]
         let read = try await Self.runCLI(link, args, environment: env)
         XCTAssertEqual(read.0, 0, String(decoding: read.2, as: UTF8.self))
@@ -370,7 +370,7 @@ final class CLITests: XCTestCase {
             XCTAssertEqual(result.0, 1)
             XCTAssertEqual(try JSONDecoder().decode(CLIResponse.self, from: result.1).errorCode, code)
         }
-        let sessions = await manager.listRuntimeSessions()
+        let sessions = try await client.listRuntimeSessions()
         XCTAssertTrue(sessions.isEmpty)
     }
 
@@ -378,8 +378,15 @@ final class CLITests: XCTestCase {
         let root = URL(fileURLWithPath: "/tmp/santty-old-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let socket = root.appendingPathComponent("daemon.sock").path
-        let listener = try UnixSocketSupport.createListeningSocket(at: socket)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard listener >= 0 else { throw CLITransport.systemError("Create test socket") }
         defer { close(listener) }
+        try UnixSocketSupport.withSocketAddress(socket) { address, length in
+            guard Darwin.bind(listener, address, length) == 0, listen(listener, 1) == 0 else {
+                throw CLITransport.systemError("Listen on test socket")
+            }
+        }
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/santty")
         async let command = Self.runCLI(
             helper, ["thread", "read", UUID().uuidString, "--socket", socket, "--json"]
@@ -400,7 +407,7 @@ final class CLITests: XCTestCase {
                 let reply: SanttyDaemonRPCResponse
                 if rpc.method == SanttyDaemonMethod.daemonHello {
                     let info = AgentDaemonInfo(
-                        daemonID: "older", protocolVersion: AgentRuntimeManager.protocolVersion,
+                        daemonID: "older", protocolVersion: SanttyDaemonVersion.protocolVersion,
                         binaryVersion: "0.0.1", pid: getpid(), socketPath: socket, isInProcess: false,
                         activeSessionCount: 1, runningTurnCount: 1, isDraining: false
                     )
@@ -718,7 +725,7 @@ final class CLITests: XCTestCase {
         let empty = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("missing"))
         do {
             _ = try await workspace.handleCLIReadRequest(
-                CLIRequest(command: "thread.read", threadID: threadID), threadStore: empty
+                CLIRequest(command: "thread.read", threadID: threadID), threadStore: SavedThreadReader(databaseURL: empty.databaseURL)
             )
             XCTFail("Expected thread_not_found error")
         } catch let error as CLIError {
@@ -731,7 +738,7 @@ final class CLITests: XCTestCase {
 
         let response = try await workspace.handleCLIReadRequest(
             CLIRequest(command: "thread.read", threadID: threadID, startTurn: 2, endTurn: 2),
-            threadStore: store
+            threadStore: SavedThreadReader(databaseURL: store.databaseURL)
         )
         XCTAssertEqual(workspace.debugFocusedPaneID, focusedBefore)
         XCTAssertEqual(response.startTurn, 2)
@@ -743,7 +750,7 @@ final class CLITests: XCTestCase {
         do {
             _ = try await workspace.handleCLIReadRequest(
                 CLIRequest(command: "thread.read", threadID: UUID()),
-                threadStore: store
+                threadStore: SavedThreadReader(databaseURL: store.databaseURL)
             )
             XCTFail("Expected thread_not_found error")
         } catch let error as CLIError {

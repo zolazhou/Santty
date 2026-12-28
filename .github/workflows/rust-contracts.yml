@@ -51,6 +51,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
+      - name: Verify universal macOS helper
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          Scripts/build-santtyd-macos.sh
+          lipo build/santtyd-macos/santtyd -verify_arch arm64
+          lipo build/santtyd-macos/santtyd -verify_arch x86_64
+          codesign --verify --strict build/santtyd-macos/santtyd
       - run: cargo build --locked -p santtyd -p santty-relay
       - run: cargo clippy --locked -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
       - name: Test Rust artifacts and the Swift client on macOS
@@ -63,13 +70,10 @@ jobs:
           export SANTTY_VERIFY_RUST_ROUNDTRIP_DIR="$root"
           command -v nvim || brew install neovim
           cargo test --locked --workspace
-          export SANTTYD_BIN="$PWD/target/debug/santtyd"
+          export SANTTYD_BIN="$PWD/build/santtyd-macos/santtyd"
           # Hosted runners have no hc. The full milestone also requires a private real hc session.
-          swift test --package-path Packages/SanttyAgentRuntime \
-            --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay|GitStatus|SessionReplay)' \
-            --filter 'MobileGatewayTests.test(Authenticated|BonjourDiscovery|ServerManaged|WebSocketGateway)' \
-            --filter 'RelayTunnelTests|ProtocolCorpusExporterTests.testVerifyCommittedProtocolCorpus' \
-            --filter 'SanttyDaemonRuntimeTests.test(UploadFetch|StdioConnect|ProvidersList|DaemonCLI|ReadWorkspaceFile)' \
+          swift test --package-path Packages/SanttyAgentClient \
+            --skip 'MobileGatewayTests.testHerdrBridgeTerminalStreamOverWebSocket' \
             2>&1 | tee "$root/swift.log"
-          test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 20
+          test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -ge 37
           ! grep -q '^Test Case .* skipped' "$root/swift.log"

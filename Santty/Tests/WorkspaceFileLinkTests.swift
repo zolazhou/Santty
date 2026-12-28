@@ -313,10 +313,14 @@ final class WorkspaceFileLinkTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try Data("<title>Remote preview</title>".utf8).write(to: root.appendingPathComponent("page.html"))
+        let server = try await TestDaemon(home: root, socket: "/tmp/santty-html-\(UUID().uuidString).sock")
+        defer { server.stop() }
+        let client = SanttyDaemonClient(socketPath: server.socketPath, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
         let pane = AgentSessionPaneController(
             providerID: .codex, workingDirectory: root.path,
             remote: HerdrRemote(id: "test-core", name: "Test"),
-            sessionService: InProcessAgentSessionService()
+            sessionService: client
         )
         let browser = BrowserPaneController()
         pane.onResolveRemoteNeovimHints = { _, _ in XCTFail("HTML must skip Neovim"); return [] }

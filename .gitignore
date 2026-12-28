@@ -4,7 +4,6 @@ Tuist/.build/
 Tuist/.cache/
 Packages/**/.build/
 Packages/**/.swiftpm/
-Packages/SanttyAgentRuntime/Sources/CSQLiteAmalgamation/
 SanttyRelay/target/
 SanttyRelay/.env
 SanttyRelay/upgrade.sh

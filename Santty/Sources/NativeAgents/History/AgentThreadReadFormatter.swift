@@ -1,5 +1,5 @@
 import Foundation
-import SanttyAgentRuntime
+import SanttyAgentClient
 
 // Compatibility adapter for existing App control socket clients, including open remote panes.
 extension AgentThreadReadFormatter {

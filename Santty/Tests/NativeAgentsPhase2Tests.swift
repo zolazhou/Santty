@@ -801,41 +801,6 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         window.orderOut(nil)
     }
 
-    func testApprovalParsingSeparatesSubtitleFromCommandDetail() {
-        let acpParams: AgentJSONValue = .object([
-            "reason": .string("the auto-run safety check did not reach a decision"),
-            "toolCall": .object([
-                "toolCallId": .string("tc-9"),
-                "title": .string("run TypeScript typecheck and unit tests"),
-                "kind": .string("execute"),
-                "rawInput": .object([
-                    "CommandLine": .string("pnpm typecheck && pnpm test"),
-                ]),
-            ]),
-            "options": .array([
-                .object(["optionId": .string("allow"), "name": .string("Yes, allow this time"), "kind": .string("allow_once")]),
-                .object(["optionId": .string("deny"), "name": .string("No (tell the agent what to do instead)"), "kind": .string("reject_once")]),
-            ]),
-        ])
-        let acpRequest = ACPProtocol.parsePermissionRequest(requestID: "acp-9", params: acpParams)
-        XCTAssertEqual(acpRequest?.title, "run TypeScript typecheck and unit tests")
-        XCTAssertEqual(acpRequest?.subtitle, "the auto-run safety check did not reach a decision")
-        XCTAssertEqual(acpRequest?.detail, "pnpm typecheck && pnpm test")
-
-        let codexParams: AgentJSONValue = .object([
-            "itemId": .string("cmd-1"),
-            "command": .string("swift test"),
-            "reason": .string("Command requires approval outside sandbox"),
-        ])
-        let codexRequest = CodexAppServerProtocol.parseApprovalRequest(
-            requestID: "codex-1",
-            method: "item/commandExecution/requestApproval",
-            params: codexParams
-        )
-        XCTAssertEqual(codexRequest.subtitle, "Command requires approval outside sandbox")
-        XCTAssertEqual(codexRequest.detail, "swift test")
-    }
-
     @MainActor
     func testMarkdownFileLinksRenderAsIconChipsWithoutUnderlineAndTrackHover() throws {
         // Common file type icon resolution & rendering

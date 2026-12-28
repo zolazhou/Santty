@@ -5,7 +5,7 @@ Static protocol parity guard for Santty (`SanttyAgentClient` <-> `contracts/corp
 Zero external dependencies — runs identically on Linux and macOS without a Swift compiler.
 Checks:
   1. Extracts every `SanttyDaemonMethod` constant (RPC methods & server notifications) from
-     `Packages/SanttyAgentRuntime/Sources/SanttyAgentClient/Daemon/SanttyDaemonProtocol.swift`.
+     `Packages/SanttyAgentClient/Sources/SanttyAgentClient/Daemon/SanttyDaemonProtocol.swift`.
   2. Verifies 1:1 parity with `contracts/corpus/manifest.json` and `contracts/corpus/rpc/methods.json`.
   3. When Rust protocol/daemon sources exist (or when `--require-rust` is passed), extracts
      all RPC method & notification string literals from Rust (`crates/santty-daemon-proto/src`
@@ -29,7 +29,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SWIFT_PROTOCOL = (
     REPO_ROOT
-    / "Packages/SanttyAgentRuntime/Sources/SanttyAgentClient/Daemon/SanttyDaemonProtocol.swift"
+    / "Packages/SanttyAgentClient/Sources/SanttyAgentClient/Daemon/SanttyDaemonProtocol.swift"
 )
 CORPUS_MANIFEST = REPO_ROOT / "contracts/corpus/manifest.json"
 CORPUS_METHODS = REPO_ROOT / "contracts/corpus/rpc/methods.json"
@@ -105,10 +105,17 @@ def main() -> int:
     )
 
     # 1. Check contracts/corpus/manifest.json
+    version = None
     if not CORPUS_MANIFEST.exists():
         errors.append(f"Missing {CORPUS_MANIFEST.relative_to(REPO_ROOT)}")
     else:
         manifest = json.loads(CORPUS_MANIFEST.read_text(encoding="utf-8"))
+        version = manifest["binaryVersion"]
+        if f'let binaryVersion = "{version}"' not in SWIFT_PROTOCOL.read_text(encoding="utf-8"):
+            errors.append(f"Swift binaryVersion differs from corpus version {version}")
+        main_rs = RUST_DAEMON_SRC / "main.rs"
+        if main_rs.exists() and f'const VERSION: &str = "{version}"' not in main_rs.read_text(encoding="utf-8"):
+            errors.append(f"Rust VERSION differs from corpus version {version}")
         errors.extend(
             diff_sets("corpus/manifest rpcMethods", swift_methods, set(manifest.get("rpcMethods", [])))
         )
@@ -125,6 +132,9 @@ def main() -> int:
         errors.append(f"Missing {CORPUS_METHODS.relative_to(REPO_ROOT)}")
     else:
         methods_doc = json.loads(CORPUS_METHODS.read_text(encoding="utf-8"))
+        hello = methods_doc.get("methods", {}).get("daemon.hello", {}).get("result", {})
+        if version is not None and hello.get("binaryVersion") != version:
+            errors.append(f"daemon.hello fixture differs from corpus version {version}")
         errors.extend(
             diff_sets("corpus/rpc/methods methods", swift_methods, set(methods_doc.get("methods", {}).keys()))
         )

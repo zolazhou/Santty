@@ -336,17 +336,14 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
 /// with automatic portable context handoff.
 @MainActor
 final class AgentSessionPaneController: ScrollModePane {
-    typealias AdapterFactory = @MainActor (NativeAgentProviderID) -> (any AgentProviderAdapter)?
-
     let id: PaneID
     let remote: HerdrRemote?
     var isRemote: Bool { remote != nil }
     let state: AgentThreadState
-    let threadStore: AgentThreadStore
+    private let imageStore: AgentImageAttachmentStore
     let sessionService: any AgentSessionService
     private let settingsStore: NativeAgentSettingsStore
     private let container = AgentSessionHostView()
-    private let customAdapterFactory: AdapterFactory?
     private let fontSettingsDefaults: UserDefaults
     private var paneZoomScale: CGFloat = 1
     nonisolated(unsafe) private var fontSettingsObserver: NSObjectProtocol?
@@ -605,37 +602,17 @@ final class AgentSessionPaneController: ScrollModePane {
         reasoningEffort: String? = nil,
         permissionMode: NativeAgentPermissionMode? = nil,
         zoomScale: CGFloat? = nil,
-        threadStore: AgentThreadStore = .shared,
+        imageStore: AgentImageAttachmentStore = AgentImageAttachmentStore(directory: SanttyDaemonPaths.defaultThreadStoreDirectory().appendingPathComponent("attachments")),
         settingsStore: NativeAgentSettingsStore = .shared,
         fontSettingsDefaults: UserDefaults = .standard,
-        sessionService: (any AgentSessionService)? = nil,
-        adapterFactory: AdapterFactory? = nil
+        sessionService: (any AgentSessionService)? = nil
     ) {
         self.id = id
         self.remote = remote
-        self.threadStore = threadStore
+        self.imageStore = imageStore
         self.settingsStore = settingsStore
         self.fontSettingsDefaults = fontSettingsDefaults
-        self.customAdapterFactory = adapterFactory
-
-        if let sessionService {
-            self.sessionService = sessionService
-        } else if let adapterFactory {
-            self.sessionService = InProcessAgentSessionService(
-                threadStore: threadStore,
-                adapterFactory: { spec in
-                    // Custom test factories are MainActor-bound; dispatch synchronously via
-                    // MainActor-safe wrapper when invoked from runtime actor.
-                    MainActorAdapterProxy(providerID: spec.providerID, factory: adapterFactory)
-                }
-            )
-        } else if remote != nil {
-            self.sessionService = SanttyAgentServiceRegistry.shared.service(for: remote)
-        } else if threadStore !== AgentThreadStore.shared {
-            self.sessionService = InProcessAgentSessionService(threadStore: threadStore)
-        } else {
-            self.sessionService = SanttyAgentServiceRegistry.shared.productionService
-        }
+        self.sessionService = sessionService ?? SanttyAgentServiceRegistry.shared.service(for: remote)
 
         let resolvedPermissionMode = permissionMode ?? settingsStore.resolvedDefaultPermissionMode(for: providerID)
         self.state = AgentThreadState(
@@ -707,10 +684,6 @@ final class AgentSessionPaneController: ScrollModePane {
         if let contextUsagePopover, contextUsagePopover.isShown, let usage = state.contextUsage, usage.hasMeaningfulData {
             contextUsagePopover.update(usage: usage, typography: next)
         }
-    }
-
-    static func defaultAdapterFactory(for providerID: NativeAgentProviderID) -> (any AgentProviderAdapter)? {
-        NativeAgentSettingsStore.shared.makeAdapter(for: providerID)
     }
 
     var restorationSnapshot: SavedWorkspace.AgentSession {
@@ -795,7 +768,7 @@ final class AgentSessionPaneController: ScrollModePane {
             trimmedText: trimmed,
             attachments: attachments,
             workingDirectory: state.workingDirectory,
-            imageStore: isRemote ? nil : threadStore.imageAttachmentStore
+            imageStore: isRemote ? nil : imageStore
         )
         let turnID = UUID().uuidString
         let targetThreadID = state.threadID
@@ -957,7 +930,7 @@ final class AgentSessionPaneController: ScrollModePane {
             trimmedText: trimmed,
             attachments: attachments,
             workingDirectory: state.workingDirectory,
-            imageStore: isRemote ? nil : threadStore.imageAttachmentStore
+            imageStore: isRemote ? nil : imageStore
         )
         let turnID = UUID().uuidString
         let targetThreadID = state.threadID
@@ -1405,7 +1378,6 @@ final class AgentSessionPaneController: ScrollModePane {
         }
 
         if let remote {
-            // Probe models via remote santtyd without spawning any local macOS adapter.
             refreshRemoteProviderAvailabilityInBackground(for: remote)
             if let entry = remoteProviderAvailability?.first(where: { $0.providerID == providerID }),
                !entry.installed
@@ -1417,83 +1389,34 @@ final class AgentSessionPaneController: ScrollModePane {
                 )
                 return
             }
-            modelPickerPopover?.setProviderLoading(providerID, isLoading: true)
-            modelProbeTasks[providerID] = Task { @MainActor [weak self, sessionService] in
-                defer {
-                    if !Task.isCancelled {
-                        self?.modelProbeTasks.removeValue(forKey: providerID)
-                    }
-                }
-                do {
-                    let catalog = try await sessionService.probeProviderModels(providerID: providerID)
-                    guard let self, !self.isClosed, !Task.isCancelled else { return }
-                    let models = catalog.models(for: providerID)
-                    self.modelPickerPopover?.updateModels(
-                        models,
-                        for: providerID,
-                        errorMessage: models.isEmpty ? "Select this agent to load models from \(remote.name)." : nil
-                    )
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard let self, !self.isClosed, !Task.isCancelled else { return }
-                    self.modelPickerPopover?.updateModels(
-                        [],
-                        for: providerID,
-                        errorMessage: error.localizedDescription
-                    )
-                }
-            }
-            return
         }
-
-        let probeFactory: AdapterFactory = customAdapterFactory ?? { [settingsStore] pid in
-            settingsStore.makeAdapter(for: pid)
-        }
-        guard let probeAdapter = probeFactory(providerID) else {
-            let name = settingsStore.descriptor(for: providerID)?.displayName ?? providerID.rawValue
-            modelPickerPopover?.updateModels([], for: providerID, errorMessage: "No adapter configured for \(name).")
-            return
-        }
-
-        let workingDir = state.workingDirectory
-        let permissionMode = state.permissionMode
         modelPickerPopover?.setProviderLoading(providerID, isLoading: true)
-
-        modelProbeTasks[providerID] = Task { @MainActor [weak self] in
+        modelProbeTasks[providerID] = Task { @MainActor [weak self, sessionService] in
             defer {
                 if !Task.isCancelled {
                     self?.modelProbeTasks.removeValue(forKey: providerID)
                 }
             }
-            var discoveredModels: [NativeAgentModelInfo] = []
-            var failureMessage: String?
             do {
-                let result = try await probeAdapter.startSession(.init(
-                    workingDirectory: workingDir,
-                    permissionMode: permissionMode
-                ))
-                discoveredModels = result.models
+                let catalog = try await sessionService.probeProviderModels(providerID: providerID)
+                guard let self, !self.isClosed, !Task.isCancelled else { return }
+                let models = catalog.models(for: providerID)
+                if !models.isEmpty, remote == nil { settingsStore.cacheModels(models, for: providerID) }
+                self.modelPickerPopover?.updateModels(
+                    models,
+                    for: providerID,
+                    errorMessage: models.isEmpty ? "Select this agent to load models from \(remote?.name ?? "this Mac")." : nil
+                )
             } catch is CancellationError {
-                await probeAdapter.stop()
                 return
             } catch {
-                failureMessage = error.localizedDescription
+                guard let self, !self.isClosed, !Task.isCancelled else { return }
+                self.modelPickerPopover?.updateModels(
+                    [],
+                    for: providerID,
+                    errorMessage: error.localizedDescription
+                )
             }
-            await probeAdapter.stop()
-            guard let self, !self.isClosed, !Task.isCancelled else { return }
-            if !discoveredModels.isEmpty {
-                self.settingsStore.cacheModels(discoveredModels, for: providerID)
-                let modelsToSync = discoveredModels
-                Task { [sessionService = self.sessionService] in
-                    _ = try? await sessionService.updateModelCatalogCache(providerID: providerID, models: modelsToSync)
-                }
-            }
-            self.modelPickerPopover?.updateModels(
-                discoveredModels,
-                for: providerID,
-                errorMessage: failureMessage
-            )
         }
     }
 
@@ -1626,9 +1549,7 @@ final class AgentSessionPaneController: ScrollModePane {
         return AgentSessionsPalettePage.makePage(
             workingDirectory: state.workingDirectory,
             activeThreadID: state.threadID,
-            threadStore: threadStore,
             sessionService: sessionService,
-            allowLocalFallback: !isRemote,
             beforeLoad: { [weak self] in
                 await self?.persistCurrentThreadNow()
             },
@@ -1915,7 +1836,7 @@ final class AgentSessionPaneController: ScrollModePane {
         restoredServiceThreadID = loaded?.summary.id
         if let loaded { return loaded }
         guard !isRemote else { return nil }
-        return await threadStore.loadThread(id: id)
+        return await SavedThreadReader.shared.loadSavedThreadReadOnly(id: id)
     }
 
     func loadThreadAsync(id threadID: UUID) async {
@@ -2318,16 +2239,6 @@ final class AgentSessionPaneController: ScrollModePane {
         }
         if let spec = settingsStore.launchSpec(for: providerID, isRemote: isRemote) {
             return spec.mergingExtraEnvironment(identityEnv)
-        }
-        if customAdapterFactory != nil {
-            return AgentProviderLaunchSpec(
-                providerID: providerID,
-                displayName: settingsStore.descriptor(for: providerID)?.displayName ?? providerID.rawValue,
-                protocolKind: .acp,
-                executableName: providerID.rawValue,
-                defaultArguments: [],
-                extraEnvironment: identityEnv
-            )
         }
         return nil
     }
@@ -3114,86 +3025,5 @@ final class AgentSessionPaneController: ScrollModePane {
         case .idle, .ready, .closed:
             return (.idle, lastAssistantSummary)
         }
-    }
-}
-
-/// Bridges a `@MainActor` `AgentSessionPaneController.AdapterFactory` (used in tests) into the
-/// actor-isolated `AgentRuntimeSession.AdapterFactory`.
-actor MainActorAdapterProxy: AgentProviderAdapter {
-    nonisolated let providerID: NativeAgentProviderID
-    nonisolated let events: AsyncStream<AgentSessionEvent>
-    private let continuation: AsyncStream<AgentSessionEvent>.Continuation
-    private let factory: AgentSessionPaneController.AdapterFactory
-    private var inner: (any AgentProviderAdapter)?
-    private var forwardTask: Task<Void, Never>?
-
-    init(
-        providerID: NativeAgentProviderID,
-        factory: @escaping AgentSessionPaneController.AdapterFactory
-    ) {
-        self.providerID = providerID
-        self.factory = factory
-        let (stream, continuation) = AsyncStream<AgentSessionEvent>.makeStream(bufferingPolicy: .unbounded)
-        self.events = stream
-        self.continuation = continuation
-    }
-
-    func startSession(_ request: AgentSessionStartRequest) async throws -> AgentSessionStartResult {
-        let factory = self.factory
-        let pid = self.providerID
-        let created: (any AgentProviderAdapter)? = await MainActor.run {
-            factory(pid)
-        }
-        guard let created else {
-            throw AgentTransportError("No adapter configured for \(pid.rawValue).", kind: .notInstalled)
-        }
-        inner = created
-        forwardTask?.cancel()
-        forwardTask = Task { [continuation] in
-            for await event in created.events {
-                if Task.isCancelled { break }
-                continuation.yield(event)
-            }
-        }
-        return try await created.startSession(request)
-    }
-
-    func sendPrompt(_ request: AgentPromptRequest) async throws {
-        guard let inner else { throw AgentTransportError("Agent is not connected.", kind: .closed) }
-        try await inner.sendPrompt(request)
-    }
-
-    func cancelTurn() async throws {
-        try await inner?.cancelTurn()
-    }
-
-    func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {
-        try await inner?.respondToApproval(requestID: requestID, decision: decision)
-    }
-
-    func respondToQuestion(requestID: String, resolution: AgentQuestionResolution) async throws {
-        try await inner?.respondToQuestion(requestID: requestID, resolution: resolution)
-    }
-
-    func refreshSubscriptionUsage() async {
-        await inner?.refreshSubscriptionUsage()
-    }
-
-    func setModel(_ modelID: String, reasoningEffort: String?) async throws {
-        try await inner?.setModel(modelID, reasoningEffort: reasoningEffort)
-    }
-
-    func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {
-        try await inner?.setPermissionMode(mode)
-    }
-
-    func stop() async {
-        forwardTask?.cancel()
-        forwardTask = nil
-        if let inner {
-            await inner.stop()
-        }
-        inner = nil
-        continuation.finish()
     }
 }

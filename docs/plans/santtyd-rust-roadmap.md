@@ -4,7 +4,26 @@
 
 ---
 
-### 当前实现与验收范围
+### Phase 6 切换记录（2026-12-28）
+
+macOS 和 Linux 统一构建 Rust `santtyd` 1.5.6，协议保持 v2。Release 使用 macOS 通用二进制，Linux 发布 x86_64 和 aarch64 静态 musl 文件。构建与签名步骤见[发布文档](../releasing.md)。在隔离目录验证了旧 Swift 1.5.5 空闲排空后，客户端再次连接会启动 Rust 1.5.6。
+
+macOS 和 iOS 共用 `Packages/SanttyAgentClient`。Swift 服务端、旧 target 和 Linux Swift SDK 构建路径已移除。旧实现保留在 Git 提交 `cdbd7f4`。本次按维护者要求提前退役，未经过原计划的 1–2 个稳定版灰度。Developer ID 导出、公证、正式发布和[跨主机实机验收](santtyd-device-acceptance.md)仍需独立验证。
+
+本次在 macOS 上验证了以下项目。
+
+| 检查项 | 结果 |
+| --- | --- |
+| 协议与版本 | 54 个 RPC、7 个通知及二进制版本一致 |
+| Rust workspace | 35 项通过，Clippy 无警告 |
+| Swift 客户端 | 38 项通过，包含隔离 hc、Relay 和 Rust 产物回读 |
+| macOS App 和终端 | 1134 项通过，1 项因系统未提供窗口圆角 getter 跳过 |
+| 打包 | Release 内嵌 helper 通过双架构、签名与版本检查，iOS 模拟器构建通过 |
+| Linux 交叉构建 | 两个架构均为静态 ELF，本次未在 Linux 主机执行 |
+
+旧 Swift 适配器的内部测试随实现退役。保留的 UI 测试使用替身，进程级行为由 Rust 转录回放、交互测试和 Swift 客户端黑盒测试覆盖。没有逐项验证所有第三方提供商的真实会话。
+
+### 切换前的历史记录（Phase 1–5）
 
 #### 2026-12-28 Linux 单地址 Bonjour 修复及实机准备
 
@@ -88,7 +107,7 @@
 | 3 | Linux 既有集成测试，macOS 真实 Swift 客户端、Bonjour 回环、配对与撤销、设备持久化、本机 Relay 多路复用与重连、独立真实 `hc connect` | 真机跨主机发现、扫码、Wi-Fi → 蜂窝公网 WSS |
 | 4 | Linux 三协议回放、会话运行时和事件订阅，50/54 RPC、6/7 通知 | macOS 全量外部测试 |
 | 5 | Linux Git 工作流、回合差异和完整路由 | macOS 第二次里程碑终验 |
-| 6 | 未开始 | 发布切换及退役 |
+| 6 | 代码切换完成 | 发布与灰度状态见文首 |
 
 移动端仅授权已接入的方法。管理和 drain 限同 UID 本机连接。更新命令支持本地文件、HTTPS 和回环 HTTP，使用 curl 下载并执行暂存文件检查版本，只能使用可信来源。
 
@@ -131,7 +150,7 @@ cargo build --locked -p santtyd -p santty-relay
 cargo test --locked --workspace
 cargo clippy --locked -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
 export SANTTYD_BIN="$PWD/target/debug/santtyd"
-swift test --package-path Packages/SanttyAgentRuntime \
+swift test --package-path Packages/SanttyAgentClient \
   --filter 'MobileGatewayTests|RelayTunnelTests|SanttyDaemonRuntimeTests.test(UploadFetch|StdioConnect|ProvidersList|DaemonCLI|ReadWorkspaceFile)|ProtocolCorpusExporterTests.testVerifyCommittedProtocolCorpus|ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)' 2>&1 | tee "$root/swift.log"
 test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 25
 ! grep -q '^Test Case .* skipped' "$root/swift.log"
@@ -283,7 +302,7 @@ flowchart TB
 2. **Layer 1b — SQLite 真实库兼容测试（`cargo test -p santtyd`）**：
    - 复制提交在 `contracts/corpus/sqlite/threads.sqlite`（由 macOS Swift `AgentThreadStore` 真实写入）到临时目录，Rust 直接打开并断言：列表排序、FTS5 检索命中、加载全部 turns/bindings/forkOrigin、执行 fork/pin/save/delete 后字段与 schema 完整、且新库建表 DDL 与 `PRAGMA user_version = 5`、`journal_mode = wal` 完全一致。
 3. **Layer 2a — 静态方法表漂移守卫（`python3 Scripts/check-protocol-parity.py`）**：
-   - 纯 Python 脚本直接解析 `Packages/SanttyAgentRuntime/Sources/SanttyAgentClient/Daemon/SanttyDaemonProtocol.swift` 中的 `SanttyDaemonMethod` 常量与 Rust `santtyd` 路由表，在 Linux 上秒级拦截方法名遗漏或拼写偏差。
+   - 纯 Python 脚本直接解析 `Packages/SanttyAgentClient/Sources/SanttyAgentClient/Daemon/SanttyDaemonProtocol.swift` 中的 `SanttyDaemonMethod` 常量与 Rust `santtyd` 路由表，在 Linux 上秒级拦截方法名遗漏或拼写偏差。
 4. **Layer 2b — 离线录制差分回放（`cargo test -p santtyd`）**：
    - Phase 0 在 macOS 上用确定性 fake CLI（ACP / Codex / Pi NDJSON 录制流）和确定性 Git 夹具跑一遍现行 Swift `santtyd`，将归一化后的黄金事件流（`AgentSessionEvent` 序列）与黄金 Git 状态写入 `contracts/corpus/replay/`。
    - 在 Linux 上，Rust `santtyd` 直接跑同一份 fake CLI 与 Git 夹具，产出与 `contracts/corpus/replay/` 逐条自动 Diff，要求 **0 差异**。
@@ -359,7 +378,7 @@ Santty/
 ### Phase 0：契约冻结与黄金样本导出（在 macOS 上完成并提交，为 Linux 开发铺路）
 - **执行环境**：macOS（一次性完成，产出提交 git）
 - **交付物**：
-  1. 在 `Packages/SanttyAgentRuntime/Tests/SanttyAgentRuntimeTests/` 新增 `ProtocolCorpusExporter`，导出 `contracts/corpus/`（覆盖全部 54 RPC、7 通知、所有 enum 变体、二进制帧与 Relay E2E 确定性加密向量、真实 `threads.sqlite` v5、配置文件样本）。
+  1. 在 `Packages/SanttyAgentClient/Tests/SanttyAgentClientTests/` 新增 `ProtocolCorpusExporter`，导出 `contracts/corpus/`（覆盖全部 54 RPC、7 通知、所有 enum 变体、二进制帧与 Relay E2E 确定性加密向量、真实 `threads.sqlite` v5、配置文件样本）。
   2. 为 `ACP` / `Codex` / `Pi` / `Git` 编写确定性离线夹具，用现行 Swift `santtyd` 跑出黄金事件流与状态快照存入 `contracts/corpus/replay/`。
   3. 改造 `SanttyDaemonRuntimeTests`、`MobileGatewayTests`、`RelayTunnelTests`、`GitWorkflowRuntimeTests` 支持 `SANTTYD_BIN` 外部二进制注入，并验证在当前 Swift `santtyd` 上 100% 通过。
   4. 收窄 `Project.swift` 中 `SanttyDaemon` 的 `sources` 为 `["SanttyDaemon/SanttyDaemonMain.swift"]`。

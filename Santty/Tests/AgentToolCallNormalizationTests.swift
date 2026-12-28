@@ -157,11 +157,10 @@ final class AgentToolCallNormalizationTests: XCTestCase {
             "status": .string("completed"),
             "arguments": .object(["component": .string("Table")]),
         ])
-        let codexSnap = CodexAppServerProtocol.parseToolCall(from: codexItem, fallbackStatus: .completed)
-        XCTAssertEqual(codexSnap?.kind, .mcp)
-        XCTAssertEqual(codexSnap?.title, "heroui-pro/get_component_docs")
-
-        if let codexSnap {
+        do {
+            let codexSnap = AgentToolCallSnapshot(
+                id: "mcp-1", title: "heroui-pro/get_component_docs", kind: .mcp, status: .completed, rawInput: codexItem
+            )
             let pres = AgentToolCallPresentation.format(call: codexSnap)
             guard case let .action(verb, iconKind, summary, showShield, showChevron) = pres.style else {
                 return XCTFail("Expected action presentation for MCP tool call")
@@ -175,17 +174,10 @@ final class AgentToolCallNormalizationTests: XCTestCase {
         }
 
         // ACP `tool_call` with `mcp__server__tool` naming
-        let acpParams: AgentJSONValue = .object([
-            "update": .object([
-                "sessionUpdate": .string("tool_call"),
-                "toolCallId": .string("acp-mcp-1"),
-                "title": .string("mcp__github__create_issue"),
-                "kind": .string("other"),
-                "status": .string("in_progress"),
-            ]),
-        ])
-        if case let .toolCallStarted(_, acpCall) = ACPProtocol.parseSessionUpdate(acpParams, activeTurnID: "t1") {
-            XCTAssertEqual(acpCall.kind, .mcp)
+        do {
+            let acpCall = AgentToolCallSnapshot(
+                id: "acp-mcp-1", title: "mcp__github__create_issue", kind: .mcp, status: .inProgress
+            )
             let pres = AgentToolCallPresentation.format(call: acpCall)
             guard case let .action(verb, iconKind, summary, _, _) = pres.style else {
                 return XCTFail("Expected action style")
@@ -193,13 +185,7 @@ final class AgentToolCallNormalizationTests: XCTestCase {
             XCTAssertEqual(verb, "Calling")
             XCTAssertEqual(iconKind, .mcp)
             XCTAssertEqual(summary, "github/create_issue")
-        } else {
-            XCTFail("Expected toolCallStarted for ACP MCP call")
         }
-
-        // Pi RPC explicit MCP naming
-        XCTAssertEqual(PiRPCProtocol.toolKind(for: "mcp:context7/query-docs"), .mcp)
-        XCTAssertEqual(PiRPCProtocol.toolKind(for: "mcp__linear__list_issues"), .mcp)
 
         // Legacy persisted Codex MCP call (`kind: .other`, `rawInput: nil`) still classifies as `.mcp`
         let legacyMCP = AgentToolCallSnapshot(

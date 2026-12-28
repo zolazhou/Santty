@@ -812,15 +812,20 @@ final class AgentTimelineTableView: NSView, NSTableViewDataSource, NSTableViewDe
             return
         }
         guard target != keyboardScroll?.to else { return }
-        let link = keyboardScroll?.link ?? displayLink(target: self, selector: #selector(advanceKeyboardScroll))
+        let link = keyboardScroll?.link ?? displayLink(target: self, selector: #selector(advanceKeyboardScroll(_:)))
         let duration = min(0.20, 0.09 + 0.09 * abs(target - current) / max(1, bounds.height))
         if keyboardScroll == nil { link.add(to: .main, forMode: .common) }
         keyboardScroll = (link, current, target, CACurrentMediaTime(), duration)
     }
 
     @objc private func advanceKeyboardScroll(_ link: CADisplayLink) {
-        guard let scroll = keyboardScroll, link === scroll.link else { return }
-        let progress = min(1, max(0, (link.targetTimestamp - scroll.start) / scroll.duration))
+        guard link === keyboardScroll?.link else { return }
+        advanceKeyboardScroll(at: link.targetTimestamp)
+    }
+
+    func advanceKeyboardScroll(at timestamp: CFTimeInterval) {
+        guard let scroll = keyboardScroll else { return }
+        let progress = min(1, max(0, (timestamp - scroll.start) / scroll.duration))
         if progress >= 1 {
             finishKeyboardScroll()
         } else {

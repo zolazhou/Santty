@@ -3,7 +3,7 @@ mod runtime;
 mod server;
 mod storage;
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use futures_util::{SinkExt, StreamExt};
 use santty_daemon_proto::{SwiftUuid, dto::*};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-const VERSION: &str = "1.5.5";
+const VERSION: &str = "1.5.6";
 #[derive(Parser)]
 #[command(name="santtyd",version=VERSION,disable_version_flag=true)]
 struct Cli {
@@ -126,6 +126,40 @@ struct Paths {
     home: PathBuf,
     idle: u64,
 }
+async fn rpc(
+    stream: &mut tokio_util::codec::Framed<UnixStream, tokio_util::codec::LinesCodec>,
+    id: u64,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value> {
+    let req = SanttyDaemonRPCRequest {
+        jsonrpc: "2.0".into(),
+        id,
+        method: method.into(),
+        params,
+    };
+    stream.send(serde_json::to_string(&req)?).await?;
+    while let Some(line) = stream.next().await {
+        let v: Value = serde_json::from_str(&line?)?;
+        if v["id"] != id {
+            continue;
+        }
+        if let Some(error) = v.get("error") {
+            let error: SanttyDaemonRPCError = serde_json::from_value(error.clone())?;
+            if method == "thread.read"
+                && (error.code == -32601 || error.kind.as_deref() == Some("unsupported"))
+            {
+                bail!(
+                    "The running santtyd does not support thread reads. Update and restart it when idle."
+                )
+            }
+            return Err(anyhow::Error::msg(error.code).context(error.message));
+        }
+        return Ok(v["result"].clone());
+    }
+    bail!("socket closed")
+}
+
 impl Paths {
     async fn call(&self, method: &str, params: Option<Value>) -> Result<Value> {
         timeout(Duration::from_secs(5), async {
@@ -133,24 +167,14 @@ impl Paths {
                 UnixStream::connect(&self.socket).await?,
                 server::MAX_RESPONSE,
             );
-            let req = SanttyDaemonRPCRequest {
-                jsonrpc: "2.0".into(),
-                id: 1,
-                method: method.into(),
-                params,
-            };
-            stream.send(serde_json::to_string(&req)?).await?;
-            while let Some(line) = stream.next().await {
-                let v: Value = serde_json::from_str(&line?)?;
-                if v["id"] != 1 {
-                    continue;
-                }
-                if let Some(error) = v.get("error") {
-                    bail!("{}", error["message"])
-                }
-                return Ok(v["result"].clone());
+            if method == "thread.read" {
+                let hello = rpc(&mut stream, 0, "daemon.hello", None).await?;
+                ensure!(
+                    hello["protocolVersion"] == 2,
+                    "Incompatible santtyd protocol"
+                );
             }
-            bail!("socket closed")
+            rpc(&mut stream, 1, method, params).await
         })
         .await?
     }
@@ -328,7 +352,36 @@ fn update(target: &Path, source: &str) -> Result<()> {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<ExitCode> {
-    let cli = Cli::parse();
+    let proxy = env::var("SANTTYD_CLI_NAME").as_deref() == Ok("santty server");
+    let mut command = Cli::command();
+    if proxy {
+        command = command
+            .bin_name("santty server")
+            .override_usage("santty server [COMMAND] [OPTIONS]");
+    }
+    let cli = match command
+        .try_get_matches()
+        .and_then(|m| Cli::from_arg_matches(&m))
+    {
+        Ok(cli) => cli,
+        Err(err) => {
+            if err.use_stderr() {
+                let args: Vec<_> = env::args_os().skip(1).collect();
+                if args.first().is_some_and(|a| a == "thread") && args.iter().any(|a| a == "--json")
+                {
+                    println!(
+                        "{}",
+                        json!({"version":2,"errorCode":"invalid_request","error":err.to_string()})
+                    );
+                    return Ok(ExitCode::FAILURE);
+                }
+                if proxy {
+                    eprintln!("See 'santty server help' for usage.");
+                }
+            }
+            err.exit()
+        }
+    };
     let home = env::var_os("SANTTY_HOME")
         .map(PathBuf::from)
         .unwrap_or(PathBuf::from(env::var_os("HOME").context("HOME missing")?).join(".santty"));
@@ -462,14 +515,41 @@ async fn main() -> Result<ExitCode> {
                 includeTools: Some(include_tools),
             };
             let result = if p.socket.exists() {
-                p.call("thread.read", Some(json!(req))).await?
+                p.call("thread.read", Some(json!(req))).await
+            } else if proxy {
+                Err(anyhow::anyhow!(
+                    "santtyd is not running at {}",
+                    p.socket.display()
+                ))
             } else {
-                storage::read_saved(&p.data, req)?
+                storage::read_saved(&p.data, req)
+            };
+            let result = match result {
+                Ok(value) => value,
+                Err(error) if cli.json => {
+                    let code = match error.downcast_ref::<i64>() {
+                        Some(-32602) => "invalid_request",
+                        Some(-32004) => "thread_not_found",
+                        _ => "operation_failed",
+                    };
+                    println!(
+                        "{}",
+                        json!({"version":2,"errorCode":code,"error":error.to_string()})
+                    );
+                    return Ok(ExitCode::FAILURE);
+                }
+                Err(error) => return Err(error),
             };
             if cli.json {
                 println!("{result}")
             } else {
-                println!("{}", result["text"].as_str().unwrap_or_default())
+                let text = result["text"].as_str().unwrap_or_default();
+                if !text.is_empty() {
+                    println!("{}", text.strip_suffix('\n').unwrap_or(text))
+                }
+                if result["truncated"] == true {
+                    eprintln!("Output truncated at 256 KiB. Use --json for turn metadata.");
+                }
             }
         }
     }

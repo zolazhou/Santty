@@ -85,18 +85,11 @@ final class GitCommitWorkflowTests: XCTestCase {
         try script.write(to: fakeClaude, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeClaude.path)
 
-        let runner = CLITextGenerationRunner(resolveExecutable: { _, _ in
-            (fakeClaude, ProcessInfo.processInfo.environment)
-        })
-        let threadStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("threads", isDirectory: true))
-        let gitManager = GitWorkflowManager(threadStore: threadStore, textGenerator: runner)
-        let manager = AgentRuntimeManager(
-            threadStore: threadStore,
-            isInProcess: true,
-            gitWorkflowManager: gitManager
-        )
-        let service = InProcessAgentSessionService(manager: manager)
-
+        let server = try await TestDaemon(home: tempDir, socket: "/tmp/santty-git-\(UUID().uuidString).sock",
+                                          environment: ["PATH": "\(tempDir.path):/usr/bin:/bin"])
+        defer { server.stop() }
+        let service = SanttyDaemonClient(socketPath: server.socketPath, autoLaunch: false)
+        defer { Task { await service.disconnect() } }
         let initialStatus = try await service.gitStatus(workingDirectory: repo.path)
         let suiteName = "GitPopoverTest.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -153,12 +146,6 @@ final class GitCommitWorkflowTests: XCTestCase {
 
     @discardableResult
     private func runGit(_ args: [String], in directory: URL) async throws -> String {
-        let res = try await GitProcessRunner.runGit(args, workingDirectory: directory.path)
-        if res.exitCode != 0 {
-            throw NSError(domain: "GitUITest", code: Int(res.exitCode), userInfo: [
-                NSLocalizedDescriptionKey: res.stderrText,
-            ])
-        }
-        return res.stdoutText
+        try runTestGit(args, in: directory)
     }
 }

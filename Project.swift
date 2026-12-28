@@ -82,7 +82,7 @@ let project = Project(
     ),
     packages: [
         .local(path: "Vendor/native-terminal/SwiftTerm"),
-        .local(path: "Packages/SanttyAgentRuntime"),
+        .local(path: "Packages/SanttyAgentClient"),
         .remote(
             url: "https://github.com/sindresorhus/KeyboardShortcuts",
             requirement: .upToNextMajor(from: "3.1.0")
@@ -132,19 +132,16 @@ let project = Project(
                 ),
                 .post(
                     script: """
-                        set -eu
-                        mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-                        /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santtyd" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
+                        /bin/bash "$SRCROOT/Scripts/build-santtyd-macos.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
                         """,
-                    name: "Embed Santty Daemon",
-                    inputPaths: ["$(BUILT_PRODUCTS_DIR)/santtyd"],
-                    outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd"]
+                    name: "Build and sign Rust santtyd",
+                    outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd"],
+                    basedOnDependencyAnalysis: false
                 ),
             ],
             dependencies: [
                 .target(name: "SanttyCLI"),
-                .target(name: "SanttyDaemon"),
-                .package(product: "SanttyAgentRuntime"),
+                .package(product: "SanttyAgentClient"),
                 .package(product: "SwiftTerm"),
                 .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
                 .package(product: "KeyboardShortcuts"),
@@ -205,38 +202,20 @@ let project = Project(
                 ]) { _, new in new })
         ),
         .target(
-            name: "SanttyDaemon",
-            destinations: .macOS,
-            product: .commandLineTool,
-            productName: "santtyd",
-            bundleId: "\(bundleIdentifier).daemon",
-            deploymentTargets: .macOS("14.0"),
-            infoPlist: nil,
-            sources: ["SanttyDaemon/SanttyDaemonMain.swift"],
-            dependencies: [
-                .package(product: "SanttyAgentRuntime"),
-                .sdk(name: "sqlite3", type: .library),
-            ],
-            settings: .settings(
-                base: signingSettings.merging([
-                    "PRODUCT_MODULE_NAME": "SanttyDaemon",
-                    // The embedded helper must resolve the runtime after the app leaves DerivedData.
-                    "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks $(inherited)",
-                    "SKIP_INSTALL": "YES",
-                    "ENABLE_HARDENED_RUNTIME": "YES",
-                ]) { _, new in new })
-        ),
-        .target(
             name: "SanttyTests",
             destinations: .macOS,
             product: .unitTests,
             bundleId: "\(bundleIdentifier).tests",
             deploymentTargets: .macOS("14.0"),
             infoPlist: .default,
-            sources: ["Santty/Tests/**"],
+            sources: [
+                "Santty/Tests/**",
+                "Packages/SanttyAgentClient/Tests/SanttyAgentClientTests/Fixtures/AgentThreadStore.swift",
+                "Packages/SanttyAgentClient/Tests/SanttyAgentClientTests/TestDaemon.swift",
+            ],
             dependencies: [
                 .target(name: "Santty"),
-                .package(product: "SanttyAgentRuntime"),
+                .package(product: "SanttyAgentClient"),
                 .package(product: "SwiftTerm"),
                 .package(product: "KeyboardShortcuts"),
             ]
@@ -334,7 +313,7 @@ let project = Project(
         .scheme(
             name: "Santty",
             shared: true,
-            buildAction: .buildAction(targets: ["Santty", "SanttyCLI", "SanttyDaemon"]),
+            buildAction: .buildAction(targets: ["Santty", "SanttyCLI"]),
             testAction: .targets(["SanttyTests", "SanttyTerminalTests"]),
             runAction: .runAction(executable: "Santty")
         ),

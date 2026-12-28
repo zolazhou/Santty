@@ -34,16 +34,89 @@ pub(super) fn delta(turn: &str, thinking: bool, v: &Value) -> Option<Event> {
     })
 }
 
+pub(super) fn is_mcp(name: &str) -> bool {
+    name.starts_with("mcp__") || name.starts_with("mcp:")
+}
+
+fn acp_locations(update: &Value) -> Option<Vec<String>> {
+    let raw = &update["rawInput"];
+    let mut paths: Vec<_> = update["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| string(&e["path"]))
+        .collect();
+    if paths.is_empty() {
+        paths.extend(string(&raw["Path"]).or_else(|| string(&raw["file_path"])));
+    }
+    if let [path] = paths.as_mut_slice()
+        && let Some(start) = raw["StartLine"].as_u64().or_else(|| raw["offset"].as_u64())
+        && start > 0
+    {
+        let end = raw["EndLine"]
+            .as_u64()
+            .or_else(|| start.checked_add(raw["limit"].as_u64()?.checked_sub(1)?));
+        if let Some(end) = end.filter(|end| *end >= start) {
+            path.push_str(&format!(":{start}-{end}"));
+        }
+    }
+    (!paths.is_empty() || update["locations"].is_array()).then_some(paths)
+}
+
+pub(super) fn tool_diffs(call: &Value) -> Vec<AgentFileDiff> {
+    let mut edits: Vec<_> = call["changes"].as_array().into_iter().flatten().collect();
+    for entry in call["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["type"] == "diff")
+    {
+        if let Some(changes) = entry["changes"].as_array() {
+            edits.extend(changes);
+        } else {
+            edits.push(entry);
+        }
+    }
+    let raw = &call["rawInput"];
+    if edits.is_empty() && raw.is_object() {
+        if let Some(batch) = raw["Edits"].as_array() {
+            edits.extend(batch);
+        } else {
+            edits.push(raw);
+        }
+    }
+    edits
+        .into_iter()
+        .filter_map(|edit| {
+            let path = string(&edit["path"]).or_else(|| string(&raw["Path"]))?;
+            let patch = string(&edit["git_patch"]).or_else(|| string(&edit["diff"]));
+            let new_text = string(&edit["newText"]).or_else(|| string(&edit["Replacement"]));
+            if patch.is_none() && new_text.is_none() {
+                return None;
+            }
+            Some(AgentFileDiff {
+                path,
+                oldText: string(&edit["oldText"]).or_else(|| string(&edit["Target"])),
+                newText: new_text.unwrap_or_default(),
+                unifiedPatch: patch,
+                startLine: None,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn acp(turn: &str, update: &Value) -> Result<Option<Event>> {
     let turn_id = Some(turn.into());
     let status = match update["status"].as_str() {
         Some("in_progress") => Some(AgentToolCallStatus::InProgress),
         _ => serde_json::from_value(update["status"].clone()).ok(),
     };
-    let kind = serde_json::from_value(update["kind"].clone()).ok();
-    let locations = update["locations"]
-        .as_array()
-        .map(|entries| entries.iter().filter_map(|e| string(&e["path"])).collect());
+    let kind = if update["title"].as_str().is_some_and(is_mcp) {
+        Some(AgentToolCallKind::Mcp)
+    } else {
+        serde_json::from_value(update["kind"].clone()).ok()
+    };
+    let locations = acp_locations(update);
     let raw = update.get("rawInput").cloned();
     let output = update["content"]
         .as_array()
@@ -69,7 +142,7 @@ pub(super) fn acp(turn: &str, update: &Value) -> Result<Option<Event>> {
                 locations: locations.unwrap_or_default(),
                 rawInput: raw,
                 outputText: output,
-                diffs: vec![],
+                diffs: tool_diffs(update),
             },
         }),
         Some("tool_call_update") => Some(Event::ToolCallUpdated {
@@ -81,7 +154,7 @@ pub(super) fn acp(turn: &str, update: &Value) -> Result<Option<Event>> {
             locations,
             rawInput: raw,
             outputText: output,
-            diffs: None,
+            diffs: Some(tool_diffs(update)).filter(|diffs| !diffs.is_empty()),
         }),
         _ => None,
     })

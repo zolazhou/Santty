@@ -18,6 +18,14 @@ and [terminal development and validation](terminal/README.md).
 - Xcode 26 or later (Swift 6.2) with the macOS SDK installed
 - [mise](https://mise.jdx.dev/) for the pinned Tuist version
 - Tuist 4.156.0, installed through `mise`
+- Stable Rust and Cargo with the native macOS target for Debug builds
+
+The macOS project builds and signs the Rust `santtyd` helper during the app build.
+Release also needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
+Both apps use `Packages/SanttyAgentClient`. For standalone client tests, build
+`cargo build --locked -p santtyd -p santty-relay` first, then run
+`swift test --package-path Packages/SanttyAgentClient`. Set `SANTTYD_BIN` to
+test a specific executable. The live Herdr and editor tests need `hc` and `nvim`.
 
 ## Generate the Xcode Workspace
 

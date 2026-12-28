@@ -132,15 +132,9 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         super.tearDown()
     }
 
-    func testSubscriptionRefreshReachesLiveDaemonViewersWithoutPersistingQuota() async throws {
-        let socket = tempDir.appendingPathComponent("quota.sock").path
+    func testSubscriptionRefreshReachesLiveViewersWithoutPersistingQuota() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir)
-        let manager = AgentRuntimeManager(threadStore: store, adapterFactory: { _ in ControlledIntegrationAdapter() })
-        let server = SanttyDaemonServer(socketPath: socket, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
-        let client = SanttyDaemonClient(socketPath: socket, autoLaunch: false)
-        defer { Task { await client.disconnect() } }
+        let client = MockAgentService(threadStore: store, adapterFactory: { _ in ControlledIntegrationAdapter() })
         let id = UUID()
         let request = AgentSessionEnsureRequest(threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .codex)),
                                                 workingDirectory: tempDir.path)
@@ -166,22 +160,16 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         await sub.unsubscribe()
     }
 
-    func testForkWhileParentRunsOpensOneIndependentPaneOverDaemon() async throws {
-        let socket = tempDir.appendingPathComponent("fork.sock").path
+    func testForkWhileParentRunsOpensOneIndependentPane() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir)
         let adapter = ControlledIntegrationAdapter()
         var history = AgentThreadCoreState(providerID: .codex, workingDirectory: tempDir.path)
         history.turns = [AgentTurn(id: "one", userText: "first", status: .completed(.endTurn))]
         try await store.saveThread(history.snapshotForPersistence())
         let id = history.threadID
-        let manager = AgentRuntimeManager(threadStore: store, adapterFactory: { spec in
+        let client = MockAgentService(threadStore: store, adapterFactory: { spec in
             spec.extraEnvironment["SANTTY_THREAD_ID"] == id.uuidString ? adapter : ControlledIntegrationAdapter()
         })
-        let server = SanttyDaemonServer(socketPath: socket, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
-        let client = SanttyDaemonClient(socketPath: socket, autoLaunch: false)
-        defer { Task { await client.disconnect() } }
         let workspace = WorkspaceViewController()
         workspace.herdrCoreClient = HerdrCoreClient()
         workspace.nativeAgentSessionServiceForTesting = client
@@ -238,7 +226,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
     func testReopeningLiveThreadDoesNotDisplayStaleSavedTurns() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir)
         let adapter = ControlledIntegrationAdapter()
-        let service = InProcessAgentSessionService(threadStore: store, adapterFactory: { _ in adapter })
+        let service = MockAgentService(threadStore: store, adapterFactory: { _ in adapter })
         let id = UUID()
         _ = try await service.ensureSession(AgentSessionEnsureRequest(
             threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .codex)), workingDirectory: tempDir.path
@@ -251,7 +239,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         ))
         let pane = AgentSessionPaneController(
             providerID: .codex, workingDirectory: tempDir.path, threadID: id,
-            threadStore: store, sessionService: service
+            imageStore: store.imageAttachmentStore, sessionService: service
         )
         let onChange = pane.state.onChange
         pane.state.onChange = { [weak pane] in
@@ -274,7 +262,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
     func testMultiPaneSyncAndSharedCloseDoesNotStopLiveSession() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("sync-store", isDirectory: true))
         let adapter = ControlledIntegrationAdapter(providerID: .codex)
-        let service = InProcessAgentSessionService(
+        let service = MockAgentService(
             threadStore: store,
             adapterFactory: { _ in adapter }
         )
@@ -284,14 +272,14 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             providerID: .codex,
             workingDirectory: tempDir.path,
             threadID: sharedThreadID,
-            threadStore: store,
+            imageStore: store.imageAttachmentStore,
             sessionService: service
         )
         let paneB = AgentSessionPaneController(
             providerID: .codex,
             workingDirectory: tempDir.path,
             threadID: sharedThreadID,
-            threadStore: store,
+            imageStore: store.imageAttachmentStore,
             sessionService: service
         )
         var paneBOpen = true
@@ -350,21 +338,14 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let socketPath = tempDir.appendingPathComponent("ws-daemon.sock").path
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("ws-store", isDirectory: true))
         let adapter = ControlledIntegrationAdapter(providerID: .codex)
-        let manager = AgentRuntimeManager(
+        let client = MockAgentService(
             threadStore: store,
-            isInProcess: false,
             socketPath: socketPath,
             adapterFactory: { spec in
                 XCTAssertEqual(spec.extraEnvironment["SANTTY_DAEMON_SOCKET"], socketPath)
                 return adapter
             }
         )
-        let server = SanttyDaemonServer(socketPath: socketPath, manager: manager)
-        try await server.start()
-        defer { Task { await server.stop() } }
-
-        let client = SanttyDaemonClient(socketPath: socketPath, autoLaunch: false)
-        defer { Task { await client.disconnect() } }
 
         let workspace = WorkspaceViewController()
         workspace.herdrCoreClient = HerdrCoreClient()
@@ -476,7 +457,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
     func testRunningPaneCloseStopTurnAndCloseTerminatesBackend() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("stop-store", isDirectory: true))
         let adapter = ControlledIntegrationAdapter(providerID: .codex)
-        let service = InProcessAgentSessionService(
+        let service = MockAgentService(
             threadStore: store,
             adapterFactory: { _ in adapter }
         )
@@ -530,13 +511,13 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let remote = HerdrRemote(id: "linux-box-1", name: "Linux Dev")
         let remoteStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("remote-threads", isDirectory: true))
         let remoteAdapter = ControlledIntegrationAdapter(providerID: .codex)
-        let remoteService = InProcessAgentSessionService(
+        let remoteService = MockAgentService(
             threadStore: remoteStore,
             adapterFactory: { _ in remoteAdapter }
         )
 
         let localStore = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("local-threads", isDirectory: true))
-        let localService = InProcessAgentSessionService(
+        let localService = MockAgentService(
             threadStore: localStore,
             adapterFactory: { _ in ControlledIntegrationAdapter(providerID: .codex) }
         )
@@ -677,7 +658,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             ),
         ]
         let storeA = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("remote-fallback-a", isDirectory: true))
-        let serviceA = InProcessAgentSessionService(
+        let serviceA = MockAgentService(
             threadStore: storeA,
             adapterFactory: { spec in ControlledIntegrationAdapter(providerID: spec.providerID) },
             providerAvailabilityProbe: { codexOnlyAvailability }
@@ -687,7 +668,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             providerID: .antigravity,
             workingDirectory: "/home/dev/app",
             remote: remoteA,
-            threadStore: storeA,
+            imageStore: storeA.imageAttachmentStore,
             sessionService: serviceA
         )
         paneA.startIfNeeded()
@@ -718,7 +699,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             ),
         ]
         let storeB = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("remote-fallback-b", isDirectory: true))
-        let serviceB = InProcessAgentSessionService(
+        let serviceB = MockAgentService(
             threadStore: storeB,
             adapterFactory: { spec in ControlledIntegrationAdapter(providerID: spec.providerID) },
             providerAvailabilityProbe: { noneAvailability }
@@ -727,7 +708,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             providerID: .antigravity,
             workingDirectory: "/home/dev/app",
             remote: remoteB,
-            threadStore: storeB,
+            imageStore: storeB.imageAttachmentStore,
             sessionService: serviceB
         )
         paneB.startIfNeeded()
@@ -781,7 +762,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         // 2. Streaming text deltas on a live pane must NOT repeatedly emit `onAgentStatusChange`.
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("stream-dedupe", isDirectory: true))
         let adapter = ControlledIntegrationAdapter(providerID: .antigravity)
-        let service = InProcessAgentSessionService(
+        let service = MockAgentService(
             threadStore: store,
             adapterFactory: { _ in adapter }
         )
@@ -789,7 +770,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             providerID: .antigravity,
             workingDirectory: "/home/zola/.pi/agent",
             remote: HerdrRemote(id: "core-perf", name: "dellpc"),
-            threadStore: store,
+            imageStore: store.imageAttachmentStore,
             sessionService: service
         )
         var statusPublishCount = 0
@@ -843,7 +824,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             }
         }
         let counter = AdapterCounter()
-        let service = InProcessAgentSessionService(
+        let service = MockAgentService(
             threadStore: store,
             adapterFactory: { _ in counter.next() == 0 ? adapter1 : adapter2 }
         )
@@ -851,7 +832,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let pane = AgentSessionPaneController(
             providerID: .codex,
             workingDirectory: tempDir.path,
-            threadStore: store,
+            imageStore: store.imageAttachmentStore,
             sessionService: service
         )
         pane.startIfNeeded()

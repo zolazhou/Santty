@@ -344,21 +344,29 @@ fn tool(turn: &str, v: &Value, start: bool, pi: bool) -> Option<Event> {
         "read" => AgentToolCallKind::Read,
         "fileChange" | "edit" | "write" => AgentToolCallKind::Edit,
         "mcpToolCall" => AgentToolCallKind::Mcp,
+        _ if pi && events::is_mcp(name) => AgentToolCallKind::Mcp,
         _ if pi => AgentToolCallKind::Other,
         _ => return None,
     };
     let id = string(&v[if pi { "toolCallId" } else { "id" }])?;
-    let diffs = pi_diffs(name, &v["args"], &v["result"], &[]);
+    let diffs = if pi {
+        pi_diffs(name, &v["args"], &v["result"], &[])
+    } else {
+        events::tool_diffs(v)
+    };
     if start {
         Some(Event::ToolCallStarted {
             turnID: Some(turn.into()),
             call: AgentToolCallSnapshot {
                 id,
-                title: string(&v["command"]).unwrap_or_else(|| name.into()),
+                title: match (name, v["server"].as_str(), v["tool"].as_str()) {
+                    ("mcpToolCall", Some(server), Some(tool)) => format!("{server}/{tool}"),
+                    _ => string(&v["command"]).unwrap_or_else(|| name.into()),
+                },
                 kind,
                 status: AgentToolCallStatus::InProgress,
                 locations: string(&v["args"]["path"]).into_iter().collect(),
-                rawInput: v.get("args").cloned(),
+                rawInput: v.get("args").or_else(|| v.get("arguments")).cloned(),
                 outputText: None,
                 diffs,
             },
@@ -380,5 +388,73 @@ fn tool(turn: &str, v: &Value, start: bool, pi: bool) -> Option<Event> {
                 .or_else(|| string(&v["result"]["content"][0]["text"])),
             diffs: (!diffs.is_empty()).then_some(diffs),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserve_tool_metadata_for_the_timeline() {
+        let acp = |update| {
+            let Event::ToolCallStarted { call, .. } =
+                events::acp("turn", &update).unwrap().unwrap()
+            else {
+                panic!()
+            };
+            call
+        };
+        for (input, expected) in [
+            (
+                json!({"Path":"a.ts","StartLine":1,"EndLine":60}),
+                "a.ts:1-60",
+            ),
+            (
+                json!({"file_path":"b.tsx","offset":300,"limit":36}),
+                "b.tsx:300-335",
+            ),
+        ] {
+            let call =
+                acp(json!({"sessionUpdate":"tool_call","toolCallId":"read","rawInput":input}));
+            assert_eq!(call.locations, [expected]);
+        }
+        let edits = acp(
+            json!({"sessionUpdate":"tool_call","toolCallId":"edit","rawInput":{
+            "Path":"a.ts", "Edits":[{"Target":"before","Replacement":"after"},{"Target":"remove","Replacement":""}]}}),
+        );
+        assert_eq!(edits.diffs.len(), 2);
+        assert_eq!(edits.diffs[0].oldText.as_deref(), Some("before"));
+        assert_eq!(edits.diffs[1].newText, "");
+        let acp_patch = events::tool_diffs(
+            &json!({"content":[{"type":"diff","changes":[{"path":"a","git_patch":"@@ patch"}]}]}),
+        );
+        let codex_patch = events::tool_diffs(&json!({"changes":[{"path":"a","diff":"@@ patch"}]}));
+        assert_eq!(acp_patch[0].unifiedPatch.as_deref(), Some("@@ patch"));
+        assert_eq!(json!(acp_patch), json!(codex_patch));
+
+        let mcp = acp(
+            json!({"sessionUpdate":"tool_call","toolCallId":"acp","title":"mcp__github__create_issue","kind":"other"}),
+        );
+        assert!(matches!(mcp.kind, AgentToolCallKind::Mcp));
+        for (event, pi, title) in [
+            (
+                json!({"type":"mcpToolCall","id":"id","server":"docs","tool":"query"}),
+                false,
+                "docs/query",
+            ),
+            (
+                json!({"toolName":"mcp:docs/query","toolCallId":"id"}),
+                true,
+                "mcp:docs/query",
+            ),
+        ] {
+            let Event::ToolCallStarted { call, .. } = tool("turn", &event, true, pi).unwrap()
+            else {
+                panic!()
+            };
+            assert!(matches!(call.kind, AgentToolCallKind::Mcp));
+            assert_eq!(call.title, title);
+        }
     }
 }

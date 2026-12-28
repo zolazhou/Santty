@@ -7,77 +7,6 @@ final class AgentActivityTimelineTests: XCTestCase {
 
     // MARK: - ACP Location & Line Range Extraction
 
-    func testACPParseToolCallExtractsStartAndEndLineRangeFromRawInputAndLocations() throws {
-        let params: AgentJSONValue = .object([
-            "update": .object([
-                "sessionUpdate": .string("tool_call"),
-                "toolCallId": .string("tc-read-1"),
-                "title": .string("Read purchase.server.ts"),
-                "kind": .string("read"),
-                "status": .string("completed"),
-                "locations": .array([
-                    .object(["path": .string("/repo/src/purchase.server.ts"), "line": .int(1)]),
-                ]),
-                "rawInput": .object([
-                    "Path": .string("/repo/src/purchase.server.ts"),
-                    "StartLine": .int(1),
-                    "EndLine": .int(60),
-                ]),
-            ]),
-        ])
-
-        let event = ACPProtocol.parseSessionUpdate(params, activeTurnID: "turn-1")
-        guard case let .toolCallStarted(_, call) = event else {
-            return XCTFail("Expected toolCallStarted, got \(String(describing: event))")
-        }
-        XCTAssertEqual(call.locations, ["/repo/src/purchase.server.ts:1-60"])
-
-        let presentation = AgentToolCallPresentation.format(call: call)
-        guard case let .file(verb, ref, showChevron) = presentation.style else {
-            return XCTFail("Expected file presentation style")
-        }
-        XCTAssertEqual(verb, "Analyzed")
-        XCTAssertEqual(ref.displayName, "purchase.server.ts")
-        XCTAssertEqual(ref.lineAnchor, "#L1-60")
-        XCTAssertEqual(ref.iconKind, .typescript)
-        XCTAssertFalse(showChevron, "Plain completed read rows stay clean without a trailing chevron")
-        XCTAssertEqual(presentation.toolTip, "/repo/src/purchase.server.ts")
-    }
-
-    func testACPParseToolCallInfersOffsetAndLimitRangeWithoutExplicitLocations() {
-        let params: AgentJSONValue = .object([
-            "update": .object([
-                "sessionUpdate": .string("tool_call"),
-                "toolCallId": .string("tc-read-2"),
-                "title": .string("Read workspace.tsx"),
-                "kind": .string("read"),
-                "status": .string("completed"),
-                "rawInput": .object([
-                    "file_path": .string("/repo/app/routes/workspace.tsx"),
-                    "offset": .int(300),
-                    "limit": .int(36),
-                ]),
-            ]),
-        ])
-
-        let event = ACPProtocol.parseSessionUpdate(params, activeTurnID: "turn-1")
-        guard case let .toolCallStarted(_, call) = event else {
-            return XCTFail("Expected toolCallStarted")
-        }
-        XCTAssertEqual(call.locations, ["/repo/app/routes/workspace.tsx:300-335"])
-
-        let presentation = AgentToolCallPresentation.format(call: call)
-        guard case let .file(verb, ref, _) = presentation.style else {
-            return XCTFail("Expected file presentation")
-        }
-        XCTAssertEqual(verb, "Analyzed")
-        XCTAssertEqual(ref.displayName, "workspace.tsx")
-        XCTAssertEqual(ref.lineAnchor, "#L300-335")
-        XCTAssertEqual(ref.iconKind, .react)
-    }
-
-    // MARK: - File Icon Resolution & Rendering
-
     @MainActor
     func testFileIconResolutionAndVectorRendering() {
         XCTAssertEqual(AgentFileIconKind.resolve(for: "purchase.server.ts"), .typescript)
@@ -1261,7 +1190,7 @@ final class AgentActivityTimelineTests: XCTestCase {
     @MainActor
     func testLargeTimelineReusesHeightsAcrossFocusAndFloating() throws {
         let workspace = WorkspaceViewController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         workspace.debugLoadForTesting()
         let window = NSWindow(contentRect: workspace.view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = workspace.view
@@ -1412,110 +1341,6 @@ final class AgentActivityTimelineTests: XCTestCase {
         let restoredFloatingReplyHeight = tableView.rect(ofRow: 1).height
         XCTAssertEqual(restoredFloatingUserHeight, floatingUserHeight, accuracy: 1.0)
         XCTAssertEqual(restoredFloatingReplyHeight, floatingReplyHeight, accuracy: 1.0)
-    }
-
-    func testAgentTurnGitTrackerComputesNetDiffWithoutTouchingRealIndex() async throws {
-        let fm = FileManager.default
-        let nonGitDir = fm.temporaryDirectory.appendingPathComponent("santty-nongit-\(UUID().uuidString)")
-        try fm.createDirectory(at: nonGitDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: nonGitDir) }
-
-        let nonGitBaseline = await AgentTurnGitTracker.captureBaseline(workingDirectory: nonGitDir.path)
-        XCTAssertNil(nonGitBaseline, "Non-Git directory must return nil baseline")
-
-        let repoDir = fm.temporaryDirectory.appendingPathComponent("santty-git-turn-\(UUID().uuidString)")
-        try fm.createDirectory(at: repoDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: repoDir) }
-
-        func runGit(_ args: [String]) throws -> String {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = ["-C", repoDir.path] + args
-            var env = ProcessInfo.processInfo.environment
-            env["GIT_AUTHOR_NAME"] = "Test"
-            env["GIT_AUTHOR_EMAIL"] = "test@example.com"
-            env["GIT_COMMITTER_NAME"] = "Test"
-            env["GIT_COMMITTER_EMAIL"] = "test@example.com"
-            process.environment = env
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            XCTAssertEqual(process.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
-            return String(decoding: data, as: UTF8.self)
-        }
-
-        _ = try runGit(["init"])
-        try "line 1\nline 2\nline 3\n".write(to: repoDir.appendingPathComponent("existing.swift"), atomically: true, encoding: .utf8)
-        try "to delete\n".write(to: repoDir.appendingPathComponent("obsolete.txt"), atomically: true, encoding: .utf8)
-        try "unchanged\n".write(to: repoDir.appendingPathComponent("roundtrip.txt"), atomically: true, encoding: .utf8)
-        _ = try runGit(["add", "."])
-        _ = try runGit(["commit", "-m", "initial"])
-
-        // Pre-stage a user change before the turn starts; shadow index must NOT alter real staging.
-        try "user staged\n".write(to: repoDir.appendingPathComponent("staged.txt"), atomically: true, encoding: .utf8)
-        _ = try runGit(["add", "staged.txt"])
-        let stagedBefore = try runGit(["diff", "--cached", "--name-only"])
-        XCTAssertEqual(stagedBefore.trimmingCharacters(in: .whitespacesAndNewlines), "staged.txt")
-
-        let capturedBaseline = await AgentTurnGitTracker.captureBaseline(workingDirectory: repoDir.path)
-        let baseline = try XCTUnwrap(capturedBaseline)
-
-        // No changes yet -> nil summary
-        let emptySummary = await AgentTurnGitTracker.computeSummary(from: baseline)
-        XCTAssertNil(emptySummary)
-
-        // Simulate agent turn edits: modify, add untracked, delete, binary add, and round-trip revert
-        try "line 1\nline 2 edited\nline 3\nline 4\n".write(to: repoDir.appendingPathComponent("existing.swift"), atomically: true, encoding: .utf8)
-        let subDir = repoDir.appendingPathComponent("Sources")
-        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
-        try "struct NewFeature {}\n".write(to: subDir.appendingPathComponent("Feature.swift"), atomically: true, encoding: .utf8)
-        try fm.removeItem(at: repoDir.appendingPathComponent("obsolete.txt"))
-        try Data([0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02]).write(to: repoDir.appendingPathComponent("icon.bin"))
-
-        // Modify then revert roundtrip.txt within the same turn -> net zero diff
-        try "temporary edit\n".write(to: repoDir.appendingPathComponent("roundtrip.txt"), atomically: true, encoding: .utf8)
-        try "unchanged\n".write(to: repoDir.appendingPathComponent("roundtrip.txt"), atomically: true, encoding: .utf8)
-
-        let computedSummary = await AgentTurnGitTracker.computeSummary(from: baseline)
-        let summary = try XCTUnwrap(computedSummary)
-        XCTAssertEqual(summary.fileCount, 4)
-
-        let byPath = Dictionary(uniqueKeysWithValues: summary.files.map { ($0.path, $0) })
-        XCTAssertNil(byPath["roundtrip.txt"], "Reverted file must not appear in net turn summary")
-        XCTAssertNil(byPath["staged.txt"], "Pre-existing staged file must not appear in turn summary")
-
-        let modified = try XCTUnwrap(byPath["existing.swift"])
-        XCTAssertEqual(modified.kind, .modified)
-        XCTAssertEqual(modified.addedLines, 2)
-        XCTAssertEqual(modified.removedLines, 1)
-        XCTAssertFalse(modified.isBinary)
-        XCTAssertTrue(modified.unifiedPatch?.contains("+line 2 edited") == true)
-
-        let added = try XCTUnwrap(byPath["Sources/Feature.swift"])
-        XCTAssertEqual(added.kind, .added)
-        XCTAssertEqual(added.addedLines, 1)
-        XCTAssertEqual(added.removedLines, 0)
-        XCTAssertTrue(added.unifiedPatch?.contains("+struct NewFeature {}") == true)
-
-        let deleted = try XCTUnwrap(byPath["obsolete.txt"])
-        XCTAssertEqual(deleted.kind, .deleted)
-        XCTAssertEqual(deleted.addedLines, 0)
-        XCTAssertEqual(deleted.removedLines, 1)
-
-        let binary = try XCTUnwrap(byPath["icon.bin"])
-        XCTAssertEqual(binary.kind, .added)
-        XCTAssertTrue(binary.isBinary)
-        XCTAssertNil(binary.unifiedPatch)
-
-        XCTAssertEqual(summary.totalAddedLines, 3)
-        XCTAssertEqual(summary.totalRemovedLines, 2)
-
-        // Confirm real Git staging area was never polluted by shadow snapshots
-        let stagedAfter = try runGit(["diff", "--cached", "--name-only"])
-        XCTAssertEqual(stagedAfter, stagedBefore)
     }
 
     @MainActor

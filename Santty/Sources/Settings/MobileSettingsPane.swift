@@ -1,13 +1,13 @@
 import AppKit
 import CoreImage.CIFilterBuiltins
-import SanttyAgentRuntime
+import SanttyAgentClient
 import SwiftUI
 
 @MainActor
 struct MobileSettingsPane: View {
     @State private var status: MobileServerStatus?
     @State private var isEnabled = false
-    @State private var portText = "\(MobileServerConfiguration.defaultPort)"
+    @State private var portText = "\(MobileEndpointKind.defaultPort)"
     @State private var relayEnabled = false
     @State private var relayURLText = ""
     @State private var relayHostTokenDraft = ""
@@ -501,7 +501,7 @@ struct MobileSettingsPane: View {
 
         return status.addresses.map { ip in
             let address = "\(ip):\(status.port)"
-            let kind = MobileAuthStore.classifyEndpointKind(for: ip)
+            let kind = MobileEndpointKind.classify(for: ip)
             return ReachableAddressRow(
                 id: address,
                 tagText: fallbackLabel(for: kind),

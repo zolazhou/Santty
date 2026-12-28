@@ -173,13 +173,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private var closingHerdrPaneIDs: Set<PaneID> = []
     var herdrCoreClient = HerdrCoreClient.shared
     var nativeAgentSettingsStore = NativeAgentSettingsStore.shared
-    var nativeAgentAdapterFactoryForTesting: AgentSessionPaneController.AdapterFactory? {
-        didSet { testingInProcessService = nil }
-    }
     var nativeAgentSessionServiceForTesting: (any AgentSessionService)?
     var remoteNativeAgentSessionServiceForTesting: ((HerdrRemote) -> any AgentSessionService)?
     var runningAgentClosePromptHandler: ((AgentSessionPaneController) -> PaneCloseIntent?)?
-    private var testingInProcessService: InProcessAgentSessionService?
     private var daemonSessionsTask: Task<Void, Never>?
     private var latestDaemonSessionSummaries: [AgentRuntimeSessionSummary] = []
     private var hasReceivedDaemonSessionBaseline = false
@@ -235,7 +231,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         throw CLIError("Use the asynchronous terminal read boundary.",code:"read_unavailable")
     }
 
-    func handleCLIReadRequest(_ request: CLIRequest, threadStore: AgentThreadStore = .shared) async throws -> CLIResponse {
+    func handleCLIReadRequest(_ request: CLIRequest, threadStore: SavedThreadReader = .shared) async throws -> CLIResponse {
         try request.validate()
         if request.command == "thread.read" {
             guard let threadID = request.threadID else {
@@ -683,8 +679,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     }
 
     func makeAgentSessionsPalettePage(
-        forPaneID paneID: PaneID? = nil,
-        threadStore: AgentThreadStore = .shared
+        forPaneID paneID: PaneID? = nil
     ) -> CommandPalettePage {
         let targetPane: AgentSessionPaneController? = {
             if let paneID {
@@ -695,22 +690,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         let targetRemote = targetPane != nil ? targetPane?.remote : activeTargetRemoteForNewAgentPane
         let cwd = targetPane?.workingDirectory ?? resolvedWorkingDirectoryForNewAgentPane(for: targetRemote)
         let activeThreadID = targetPane?.state.threadID
-        let service: (any AgentSessionService)? = {
-            if let targetPane {
-                return targetPane.sessionService
-            }
-            if targetRemote != nil || threadStore === AgentThreadStore.shared {
-                return resolvedNativeAgentSessionService(for: targetRemote)
-            }
-            return nil
-        }()
-
         return AgentSessionsPalettePage.makePage(
             workingDirectory: cwd,
             activeThreadID: activeThreadID,
-            threadStore: threadStore,
-            sessionService: service,
-            allowLocalFallback: targetRemote == nil,
+            sessionService: targetPane?.sessionService ?? resolvedNativeAgentSessionService(for: targetRemote),
             beforeLoad: { [weak targetPane] in
                 await targetPane?.persistCurrentThreadNow()
             },
@@ -1528,19 +1511,6 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         if let service = nativeAgentSessionServiceForTesting {
             return service
         }
-        if let testFactory = nativeAgentAdapterFactoryForTesting {
-            if let existing = testingInProcessService {
-                return existing
-            }
-            let created = InProcessAgentSessionService(
-                threadStore: .shared,
-                adapterFactory: { spec in
-                    MainActorAdapterProxy(providerID: spec.providerID, factory: testFactory)
-                }
-            )
-            testingInProcessService = created
-            return created
-        }
         return SanttyAgentServiceRegistry.shared.productionService
     }
 
@@ -1554,18 +1524,13 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         modelID: String? = nil,
         reasoningEffort: String? = nil,
         permissionMode: NativeAgentPermissionMode? = nil,
-        zoomScale: CGFloat? = nil,
-        adapterFactory: AgentSessionPaneController.AdapterFactory? = nil
+        zoomScale: CGFloat? = nil
     ) -> AgentSessionPaneController {
         let resolvedCWD: String = {
             if let workingDirectory, !workingDirectory.isEmpty {
                 return workingDirectory
             }
             return remote != nil ? "~" : FileManager.default.homeDirectoryForCurrentUser.path
-        }()
-        let resolvedService: (any AgentSessionService)? = {
-            if adapterFactory != nil { return nil }
-            return resolvedNativeAgentSessionService(for: remote)
         }()
         let pane = AgentSessionPaneController(
             id: id,
@@ -1579,8 +1544,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             permissionMode: permissionMode,
             zoomScale: zoomScale,
             settingsStore: nativeAgentSettingsStore,
-            sessionService: resolvedService,
-            adapterFactory: adapterFactory ?? (remote == nil ? nativeAgentAdapterFactoryForTesting : nil)
+            sessionService: resolvedNativeAgentSessionService(for: remote)
         )
         pane.canOpenFork = { [weak self, weak pane] in
             guard let self, let pane else { return false }
@@ -4171,7 +4135,7 @@ extension WorkspaceViewController {
             })
         }
         if nativeAgentSessionServiceForTesting != nil
-            || (nativeAgentAdapterFactoryForTesting == nil && NSClassFromString("XCTestCase") == nil) {
+            || NSClassFromString("XCTestCase") == nil {
             startDaemonAgentMonitoring()
         }
     }
@@ -4195,7 +4159,7 @@ extension WorkspaceViewController {
 
     func ensureRemoteDaemonMonitoring(for remote: HerdrRemote) {
         guard remoteNativeAgentSessionServiceForTesting != nil
-            || (nativeAgentAdapterFactoryForTesting == nil && NSClassFromString("XCTestCase") == nil)
+            || NSClassFromString("XCTestCase") == nil
         else { return }
         guard remoteDaemonSessionsTasks[remote.id] == nil else { return }
         let coreID = remote.id

@@ -628,7 +628,7 @@ final class AgentSessionTests: XCTestCase {
         let client = HerdrCoreClient()
         let workspace = WorkspaceViewController()
         workspace.herdrCoreClient = client
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         workspace.debugLoadForTesting()
 
         let firstWorkspace = workspace.debugSelectedWorkspace
@@ -698,7 +698,7 @@ final class AgentSessionTests: XCTestCase {
         let restoredClient = HerdrCoreClient()
         let restored = WorkspaceViewController()
         restored.herdrCoreClient = restoredClient
-        restored.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        restored.nativeAgentSessionServiceForTesting = MockAgentService()
         restored.debugLoadForTesting()
         try restored.restoreWorkspace(saved)
         XCTAssertTrue(restoredClient.agents.snapshots.contains { $0.nativePaneID == mainAgentID })

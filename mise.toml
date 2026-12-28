@@ -20,7 +20,7 @@ description = "Prepare pinned SwiftTerm and original precompiled Ghostty VT"
 run = "sh Scripts/prepare-native-terminal.sh"
 
 [tasks."santtyd:build-linux"]
-description = "Build static santtyd for the local Linux CPU or cross-compile both architectures on macOS"
+description = "Build static Rust santtyd with musl for the Linux host or both architectures on macOS"
 run = "bash Scripts/build-santtyd-linux.sh"
 
 [tasks."santtyd:deploy-linux"]
@@ -74,6 +74,10 @@ cat > build/ExportOptions.plist <<EOF
 </plist>
 EOF
 xcodebuild -exportArchive -archivePath build/Santty.xcarchive -exportPath build/export -exportOptionsPlist build/ExportOptions.plist
+helper="build/export/Santty.app/Contents/Helpers/santtyd"
+lipo "$helper" -verify_arch arm64
+lipo "$helper" -verify_arch x86_64
+codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$helper"
 '''
 
 [tasks."release:install"]

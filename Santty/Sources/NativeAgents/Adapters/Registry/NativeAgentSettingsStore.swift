@@ -283,10 +283,6 @@ final class NativeAgentSettingsStore: ObservableObject {
             ?? NativeAgentProviderDescriptor.builtIn(for: providerID)
     }
 
-    func makeAdapter(for providerID: NativeAgentProviderID) -> (any AgentProviderAdapter)? {
-        launchSpec(for: providerID)?.makeLocalAdapter()
-    }
-
     private func brandIcon(forRegistryID id: String) -> BrandIcon? {
         let lower = id.lowercased()
         if lower.contains("claude") { return .claudeCode }

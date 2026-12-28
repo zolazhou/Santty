@@ -93,11 +93,13 @@ for line in sys.stdin:
         elif text.endswith("ask"):
             if kind == "acp":
                 send(id=71, method="session/request_permission", params={
+                    "reason": "check required", "toolCall": {"title": "run tests", "kind": "execute",
+                    "rawInput": {"CommandLine": "pnpm test"}},
                     "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]})
             elif kind == "piRPC":
                 send(type="extension_ui_request", id="confirm", method="confirm", title="OK?")
             else:
-                send(id=71, method="item/commandExecution/requestApproval", params={"threadId": "thread"})
+                send(id=71, method="item/commandExecution/requestApproval", params={"threadId": "thread", "command": "swift test", "reason": "check required"})
         else:
             if kind == "acp":
                 send(method="session/update", params={"sessionId": "sid", "update": {
@@ -121,6 +123,17 @@ for line in sys.stdin:
             assert req["value"] == "test"
         else:
             assert req["result"]["answers"]["name"]["answers"] == ["test"]
+        if kind == "acp":
+            send(id=73, method="elicitation/create", params={
+                "mode": "form", "message": "Choose a database", "requestedSchema": {"properties": {
+                    "q1": {"title": "Which database?", "type": "string",
+                           "oneOf": [{"const": "1", "title": "SQLite"}, {"const": "2", "title": "PostgreSQL"}]},
+                    "q1_other": {"type": "string", "title": "Other", "description": "Specify another database"}
+                }}})
+        else:
+            finish()
+    elif req.get("id") == 73:
+        assert req["result"] == {"action": "accept", "content": {"q1_other": "DuckDB"}}
         finish()
     else:
         raise AssertionError(req)

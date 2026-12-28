@@ -522,7 +522,7 @@ final class CLIPaneTests: XCTestCase {
 
         let adapter = MockCLIAgentAdapter(providerID: .antigravity)
         let workspace = WorkspaceViewController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in adapter }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService(adapterFactory: { _ in adapter })
         workspace.debugLoadForTesting()
         let window = NSWindow(contentRect: workspace.view.frame, styleMask: [], backing: .buffered, defer: false)
         window.contentView = workspace.view
@@ -694,7 +694,7 @@ final class CLIPaneTests: XCTestCase {
         // 6. Disconnected / unavailable adapter preserves drafted text in Composer on Enter failure
         //    and leaves no phantom turn.
         let failingWorkspace = WorkspaceViewController()
-        failingWorkspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        failingWorkspace.nativeAgentSessionServiceForTesting = MockAgentService()
         failingWorkspace.debugLoadForTesting()
         failingWorkspace.newAgentSessionPane(nil)
         let failingAgentPane = try XCTUnwrap(failingWorkspace.debugFocusedAgentSessionPaneController)
@@ -720,7 +720,7 @@ final class CLIPaneTests: XCTestCase {
 
     func testCLISplitFromNativeAgentPaneInheritsWorkingDirectory() async throws {
         let workspace = WorkspaceViewController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         workspace.debugLoadForTesting()
 
         let initialTerminalID = try XCTUnwrap(workspace.debugFocusedPaneID)
@@ -758,7 +758,7 @@ final class CLIPaneTests: XCTestCase {
         XCTAssertEqual(parsedNew.request.paneType, "agent")
 
         let workspace = WorkspaceViewController()
-        workspace.nativeAgentAdapterFactoryForTesting = { _ in nil }
+        workspace.nativeAgentSessionServiceForTesting = MockAgentService()
         workspace.debugLoadForTesting()
 
         let anchorID = try XCTUnwrap(workspace.debugFocusedPaneID)
