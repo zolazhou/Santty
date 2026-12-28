@@ -1,0 +1,628 @@
+mod relay;
+use super::*;
+use axum::{
+    Json, Router,
+    extract::{
+        DefaultBodyLimit, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use ed25519_dalek::SigningKey;
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use rand::{Rng, rngs::OsRng};
+use santty_daemon_proto::UnixMsI64;
+use santty_relay_proto::{decode_base64url, derive_relay_host_id, encode_base64url};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::net::TcpListener;
+
+fn now() -> UnixMsI64 {
+    UnixMsI64(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64,
+    )
+}
+fn secret() -> String {
+    encode_base64url(&OsRng.r#gen::<[u8; 32]>())
+}
+fn digest(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct Relay {
+    enabled: bool,
+    #[serde(rename = "relayURL")]
+    url: String,
+    host_token: String,
+    client_token: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Device {
+    #[serde(flatten)]
+    summary: MobileDeviceSummary,
+    #[serde(rename = "tokenHashHex")]
+    hash: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Config {
+    #[serde(default, rename = "hostID")]
+    id: String,
+    #[serde(default)]
+    host_identity_seed: String,
+    enabled: bool,
+    bind_host: String,
+    port: u16,
+    devices: Vec<Device>,
+    #[serde(default)]
+    relay: Relay,
+}
+struct Pairing {
+    code: String,
+    expires: UnixMsI64,
+    attempts: u8,
+}
+pub(super) struct Gateway {
+    last_error: Option<String>,
+    connection: relay::Connection,
+    path: PathBuf,
+    config: Config,
+    key: SigningKey,
+    name: String,
+    pairing: Option<Pairing>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    mdns: Option<ServiceDaemon>,
+    sessions: watch::Sender<Vec<String>>,
+}
+impl Gateway {
+    pub fn open(home: &Path) -> Result<Self> {
+        let path = home.join("run/mobile-server.json");
+        let mut config: Config = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config {
+                id: String::new(),
+                host_identity_seed: String::new(),
+                enabled: false,
+                bind_host: "0.0.0.0".into(),
+                port: 47821,
+                devices: vec![],
+                relay: Relay::default(),
+            },
+            Err(e) => return Err(e.into()),
+        };
+        let upgrade = config.id.trim().is_empty() || config.host_identity_seed.trim().is_empty();
+        if config.id.trim().is_empty() {
+            config.id = SwiftUuid::random().to_string()
+        }
+        if config.host_identity_seed.trim().is_empty() {
+            config.host_identity_seed = secret()
+        }
+        let key = SigningKey::from_bytes(
+            &decode_base64url(&config.host_identity_seed)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("Invalid mobile seed"))?,
+        );
+        if upgrade {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path.parent().unwrap())?;
+            storage::atomic(&path, &serde_json::to_vec(&config)?)?;
+        }
+        let name = std::env::var("HOSTNAME")
+            .ok()
+            .or_else(|| fs::read_to_string("/etc/hostname").ok())
+            .unwrap_or_else(|| "Santty".into())
+            .trim()
+            .to_owned();
+        let (sessions, _) = watch::channel(
+            config
+                .devices
+                .iter()
+                .map(|d| d.summary.id.clone())
+                .collect(),
+        );
+        Ok(Self {
+            last_error: None,
+            connection: Default::default(),
+            config,
+            key,
+            name,
+            path,
+            pairing: None,
+            task: None,
+            mdns: None,
+            sessions,
+        })
+    }
+    pub fn host_id(&self) -> String {
+        self.config.id.clone()
+    }
+    fn persist(&mut self, next: Config) -> Result<()> {
+        storage::atomic(&self.path, &serde_json::to_vec(&next)?)?;
+        self.config = next;
+        self.sessions.send_replace(
+            self.config
+                .devices
+                .iter()
+                .map(|d| d.summary.id.clone())
+                .collect(),
+        );
+        Ok(())
+    }
+    fn identity(&self) -> (String, String) {
+        let pk = self.key.verifying_key().to_bytes();
+        (encode_base64url(&pk), derive_relay_host_id(&pk))
+    }
+    fn endpoints(&self) -> MobileHostEndpointsResult {
+        let (public, relay) = self.identity();
+        let c = &self.config;
+        let mut endpoints = vec![];
+        let mut ips = if c.bind_host == "0.0.0.0" {
+            if_addrs::get_if_addrs()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|i| i.ip().is_ipv4() && !i.is_loopback())
+                .map(|i| (i.ip().to_string(), Some(i.name)))
+                .collect()
+        } else {
+            vec![(c.bind_host.clone(), None)]
+        };
+        ips.sort();
+        ips.dedup();
+        for (host, interface) in ips {
+            let kind = match host.parse::<std::net::Ipv4Addr>() {
+                Ok(ip) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]) => {
+                    MobileEndpointKind::Tailscale
+                }
+                Ok(ip) if ip.is_private() || ip.is_loopback() => MobileEndpointKind::Lan,
+                _ => MobileEndpointKind::Custom,
+            };
+            endpoints.push(MobileEndpointHint {
+                kind,
+                host,
+                port: c.port,
+                useTLS: false,
+                path: "/ws".into(),
+                label: None,
+                interfaceName: interface,
+                relayURL: None,
+                relayHostID: None,
+                hostPubKey: None,
+                relayToken: None,
+            });
+        }
+        if c.relay.enabled
+            && let Ok(url) = relay::base(&c.relay.url)
+        {
+            endpoints.push(MobileEndpointHint {
+                kind: MobileEndpointKind::Relay,
+                host: url.host_str().unwrap_or_default().into(),
+                port: url.port_or_known_default().unwrap_or(443),
+                useTLS: matches!(url.scheme(), "https" | "wss"),
+                path: format!("{}/v1/hosts/{relay}/ws", url.path().trim_end_matches('/')),
+                label: Some("Relay".into()),
+                interfaceName: None,
+                relayURL: Some(c.relay.url.clone()),
+                relayHostID: Some(relay.clone()),
+                hostPubKey: Some(public.clone()),
+                relayToken: (!c.relay.client_token.is_empty())
+                    .then(|| c.relay.client_token.clone()),
+            });
+        }
+        MobileHostEndpointsResult {
+            hostID: c.id.clone(),
+            hostName: self.name.clone(),
+            port: c.port,
+            hostPubKey: Some(public),
+            relayHostID: Some(relay),
+            endpoints,
+        }
+    }
+    fn advertise(&self) -> Result<ServiceDaemon> {
+        let service = ServiceDaemon::new()?;
+        if self.config.bind_host == "127.0.0.1" {
+            service.disable_interface(mdns_sd::IfKind::All)?;
+            service.enable_interface(mdns_sd::IfKind::LoopbackV4)?;
+        }
+        let host = format!("santty-{}.local.", self.config.id);
+        let properties = [("hid", self.config.id.as_str()), ("v", "2")];
+        let info = ServiceInfo::new(
+            "_santty._tcp.local.",
+            &self.name,
+            &host,
+            "",
+            self.config.port,
+            &properties[..],
+        )?
+        .enable_addr_auto();
+        service.register(info)?;
+        Ok(service)
+    }
+    pub(super) fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort()
+        }
+        if let Some(mdns) = self.mdns.take() {
+            let _ = mdns.shutdown();
+        }
+        self.connection.stop();
+        // Close the old watch channel. A rapid disable/enable must invalidate
+        // its sockets even when both updates precede the next receive.
+        self.sessions = watch::channel(Vec::new()).0;
+        self.pairing = None;
+    }
+    pub async fn resume(&mut self, server: &Arc<Server>) {
+        // Keep local management available if the configured port is busy.
+        if let Err(error) = self.apply(server, None).await {
+            self.last_error = Some(error.to_string());
+        }
+    }
+    async fn apply(
+        &mut self,
+        server: &Arc<Server>,
+        params: Option<MobileServerConfigureParams>,
+    ) -> Result<()> {
+        let mut c = self.config.clone();
+        let change = params.is_some();
+        if let Some(p) = params {
+            c.enabled = p.enabled;
+            if let Some(host) = p.bindHost {
+                c.bind_host = host
+            }
+            if let Some(port) = p.port {
+                c.port = port
+            }
+            if let Some(enable) = p.relayEnabled {
+                c.relay.enabled = enable;
+            }
+            if let Some(url) = p.relayURL {
+                c.relay.url = url.trim().trim_end_matches('/').to_owned()
+            }
+            if let Some(token) = p.relayHostToken {
+                c.relay.host_token = token
+            }
+            if let Some(token) = p.relayClientToken {
+                c.relay.client_token = token
+            }
+            if c.relay.enabled {
+                relay::base(&c.relay.url)?;
+            }
+        }
+        let same = self.task.is_some()
+            && c.enabled
+            && c.port == self.config.port
+            && c.bind_host == self.config.bind_host;
+        let listener = if c.enabled && !same {
+            let listener = TcpListener::bind((c.bind_host.as_str(), c.port)).await?;
+            c.port = listener.local_addr()?.port();
+            Some(listener)
+        } else {
+            None
+        };
+        if change {
+            self.persist(c)?
+        }
+        self.last_error = None;
+        if !same {
+            self.stop();
+        }
+        self.connection.stop();
+        if self.config.enabled && self.config.relay.enabled {
+            self.connection
+                .start(server.clone(), self.config.relay.clone(), self.key.clone());
+        }
+        if same {
+            return Ok(());
+        }
+        if let Some(listener) = listener {
+            self.sessions.send_replace(
+                self.config
+                    .devices
+                    .iter()
+                    .map(|d| d.summary.id.clone())
+                    .collect(),
+            );
+            if matches!(self.config.bind_host.as_str(), "0.0.0.0" | "127.0.0.1") {
+                self.mdns = self.advertise().ok()
+            }
+            let app = routes(server);
+            self.task = Some(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+        }
+        Ok(())
+    }
+    pub async fn manage(&mut self, s: &Arc<Server>, method: &str, v: Value) -> Result<Value> {
+        match method {
+            "mobile.configure" => self.apply(s, Some(serde_json::from_value(v)?)).await?,
+            "mobile.endpoints" => return Ok(json!(self.endpoints())),
+            "mobile.pair.create" => {
+                ensure!(self.task.is_some(), "Gateway disabled");
+                let code = format!("{:06}", OsRng.gen_range(0..1_000_000));
+                let expires = UnixMsI64(now().0 + 300000);
+                let ep = self.endpoints();
+                let payload = MobilePairingQRPayload {
+                    version: 1,
+                    hostName: ep.hostName,
+                    daemonID: s.info.daemonID.clone(),
+                    hostID: Some(ep.hostID),
+                    hostPubKey: ep.hostPubKey,
+                    relayHostID: ep.relayHostID,
+                    hosts: ep.endpoints.iter().map(|e| e.host.clone()).collect(),
+                    port: ep.port,
+                    pairingCode: format!("{}-{}", &code[..3], &code[3..]),
+                    endpoints: Some(ep.endpoints),
+                };
+                self.pairing = Some(Pairing {
+                    code,
+                    expires,
+                    attempts: 0,
+                });
+                return Ok(json!(MobilePairCreateResult {
+                    payload,
+                    expiresAtMs: expires
+                }));
+            }
+            "mobile.device.revoke" => {
+                let p: MobileRevokeDeviceParams = serde_json::from_value(v)?;
+                let mut next = self.config.clone();
+                next.devices.retain(|d| d.summary.id != p.deviceID);
+                self.persist(next)?;
+            }
+            "mobile.status" => {}
+            _ => bail!("Method not found"),
+        }
+        let ep = self.endpoints();
+        Ok(json!(MobileServerStatus {
+            enabled: self.config.enabled,
+            listening: self.task.is_some(),
+            bindHost: self.config.bind_host.clone(),
+            port: ep.port,
+            hostName: ep.hostName,
+            daemonID: s.info.daemonID.clone(),
+            hostID: Some(ep.hostID),
+            hostPubKey: ep.hostPubKey,
+            relayHostID: ep.relayHostID,
+            addresses: ep.endpoints.iter().map(|e| e.host.clone()).collect(),
+            endpoints: Some(ep.endpoints),
+            devices: self
+                .config
+                .devices
+                .iter()
+                .map(|d| d.summary.clone())
+                .collect(),
+            lastError: self.last_error.clone(),
+            relay: Some(self.connection.status(self))
+        }))
+    }
+    fn exchange(&mut self, p: PairRequest, daemon_id: &str) -> Result<Value> {
+        let mut pairing = self.pairing.take().context("No pairing")?;
+        let at = now();
+        ensure!(at.0 <= pairing.expires.0, "Expired");
+        let digits = p
+            .pairing_code
+            .bytes()
+            .filter(u8::is_ascii_digit)
+            .collect::<Vec<_>>();
+        if !bool::from(pairing.code.as_bytes().ct_eq(&digits)) {
+            pairing.attempts += 1;
+            if pairing.attempts < 5 {
+                self.pairing = Some(pairing)
+            }
+            bail!("Invalid code")
+        }
+        let token = secret();
+        let id = SwiftUuid::random().to_string();
+        let name = p.device_name.trim().chars().take(80).collect::<String>();
+        let mut next = self.config.clone();
+        next.devices.push(Device {
+            summary: MobileDeviceSummary {
+                id: id.clone(),
+                name: if name.is_empty() {
+                    "iOS Device".into()
+                } else {
+                    name
+                },
+                createdAtMs: at,
+                lastSeenAtMs: at,
+            },
+            hash: digest(&token),
+        });
+        self.persist(next)?;
+        let ep = self.endpoints();
+        Ok(
+            json!({"token":token,"deviceID":id,"daemonID":daemon_id,"hostID":ep.hostID,"hostPubKey":ep.hostPubKey,"relayHostID":ep.relayHostID,"hostName":ep.hostName,"protocolVersion":2,"endpoints":ep.endpoints}),
+        )
+    }
+    fn authenticate(&mut self, token: &str) -> Option<String> {
+        let hash = digest(token.trim());
+        let index = self
+            .config
+            .devices
+            .iter()
+            .position(|d| bool::from(d.hash.as_bytes().ct_eq(hash.as_bytes())))?;
+        let mut next = self.config.clone();
+        let device = &mut next.devices[index].summary;
+        let id = device.id.clone();
+        device.lastSeenAtMs = now();
+        self.persist(next).ok()?;
+        Some(id)
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairRequest {
+    pairing_code: String,
+    device_name: String,
+}
+async fn pair(State(s): State<Arc<Server>>, Json(p): Json<PairRequest>) -> Response {
+    let mut g = s.mobile.lock().await;
+    match g.exchange(p, &s.info.daemonID) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+async fn upgrade(
+    State(s): State<Arc<Server>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(token) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let mut g = s.mobile.lock().await;
+    let Some(id) = g.authenticate(token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let sessions = g.sessions.subscribe();
+    drop(g);
+    ws.max_message_size(MAX_REQUEST)
+        .on_upgrade(move |socket| serve(s, socket, id, sessions))
+}
+async fn serve(
+    s: Arc<Server>,
+    mut socket: WebSocket,
+    id: String,
+    mut sessions: watch::Receiver<Vec<String>>,
+) {
+    let mut subs = Subscriptions {
+        models: None,
+        workspace: None,
+        herdr: Default::default(),
+    };
+    while sessions.borrow_and_update().contains(&id) {
+        let message = tokio::select! {
+            biased;
+            status = sessions.changed() => {
+                if status.is_err() { break }
+                continue
+            }
+            push = subs.herdr.next() => match push {
+                Ok(herdr::Push::Event(event)) => Message::Text(event.to_string().into()),
+                Ok(herdr::Push::Binary(bytes)) => Message::Binary(bytes.into()),
+                Err(_) => break,
+            },
+            incoming = socket.recv() => {
+                let text = match incoming {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if subs.herdr.forward(&bytes).await.is_err() { break }
+                        continue
+                    }
+                    Some(Ok(Message::Text(t))) => t,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
+                let Ok(v) = s.request(&text, &mut subs, &mut false, false).await else { break };
+                Message::Text(v.to_string().into())
+            }
+            Some(next) = changed(&mut subs.models) => Message::Text(
+                json!({"jsonrpc":"2.0","method":"models.updated","params":next}).to_string().into()
+            ),
+            Some(next) = changed(&mut subs.workspace) => Message::Text(
+                json!({"jsonrpc":"2.0","method":"workspaces.updated","params":next}).to_string().into()
+            ),
+        };
+        if !matches!(
+            timeout(Duration::from_secs(10), socket.send(message)).await,
+            Ok(Ok(()))
+        ) {
+            break;
+        }
+    }
+}
+
+fn routes(server: &Arc<Server>) -> Router {
+    Router::new()
+        .route(
+            "/health",
+            get(|| async { Json(json!({"ok":true,"protocolVersion":2})) }),
+        )
+        .route("/pair", post(pair))
+        .route("/ws", get(upgrade))
+        .layer(DefaultBodyLimit::max(16384))
+        .with_state(server.clone())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discover_loopback() -> Result<()> {
+        use mdns_sd::{IfKind, ServiceEvent};
+        let home = tempfile::tempdir()?;
+        let mut g = Gateway::open(home.path())?;
+        g.name = format!("Santty-{}", g.config.id);
+        g.config.bind_host = "127.0.0.1".into();
+        let local = g.advertise()?;
+        let browser = ServiceDaemon::new()?;
+        browser.disable_interface(IfKind::All)?;
+        browser.enable_interface(IfKind::LoopbackV4)?;
+        let events = browser.browse("_santty._tcp.local.")?;
+        let until = Instant::now() + Duration::from_secs(7);
+        let mut found = false;
+        while let Ok(event) = events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if let ServiceEvent::ServiceResolved(info) = event
+                && info.get_property_val_str("hid") == Some(g.config.id.as_str())
+            {
+                assert_eq!(info.get_property_val_str("v"), Some("2"));
+                assert_eq!(info.port, g.config.port);
+                found = true;
+                break;
+            }
+        }
+        browser.shutdown()?;
+        local.shutdown()?;
+        ensure!(found, "missing loopback service");
+        Ok(())
+    }
+    #[test]
+    fn swift_config_and_legacy_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir(home.join("run")).unwrap();
+        let config = home.join("run/mobile-server.json");
+        let bytes = include_bytes!("../../../contracts/corpus/files/mobile-server.json");
+        let expected: Value = serde_json::from_str(include_str!(
+            "../../../contracts/corpus/files/mobile-server-expected.json"
+        ))
+        .unwrap();
+        fs::write(&config, bytes).unwrap();
+        let mut g = Gateway::open(home).unwrap();
+        assert_eq!(
+            json!(g.config),
+            serde_json::from_slice::<Value>(bytes).unwrap()
+        );
+        assert_eq!(
+            g.authenticate(expected["knownBearerToken"].as_str().unwrap())
+                .unwrap(),
+            expected["expectedDeviceID"]
+        );
+        let (public, id) = g.identity();
+        assert_eq!(public, expected["expectedHostPubKey"]);
+        assert_eq!(id, expected["expectedRelayHostID"]);
+        fs::write(
+            &config,
+            include_bytes!("../../../contracts/corpus/files/mobile-server-legacy.json"),
+        )
+        .unwrap();
+        let g = Gateway::open(home).unwrap();
+        let again = Gateway::open(home).unwrap();
+        assert_eq!(g.host_id(), again.host_id());
+        assert_eq!(g.identity(), again.identity());
+        assert_eq!(
+            fs::metadata(config).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}

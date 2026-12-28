@@ -4,6 +4,39 @@
 
 ---
 
+### 当前实现与验收范围
+
+Rust 二进制仍用于迁移验证。Swift 继续提供应用内的 `santtyd`，版本和发布脚本保持不变。请在独立的 `SANTTY_HOME` 中验证 Rust 版本，避免与正在运行的 Swift 进程共用套接字和数据。
+
+| 阶段 | 已在 Linux 验证 | 仍待验收 |
+| --- | --- | --- |
+| 1 | 根 Cargo workspace、Relay 镜像、54 个 RPC 和 7 个通知的 DTO 样本、UDS、stdio 和生命周期 | Relay 的签名与压缩输出存在下述字节差异 |
+| 2 | SQLite v5 读写、FTS5、Fork、附件、模型目录、v10 只读投影、Neovim 和模型探测 | Swift 反向读取 Rust 写入的数据 |
+| 3 | 配对与撤销、WebSocket、mDNS 回环、真实 Relay 多路复用与重连、模拟 hc 的二进制帧和事件 | macOS 黑盒、真实 hc 和 iOS 切网 |
+| 4 | ACP、Codex、Pi 文本回合的离线事件流和 Pi 编辑差异 | 会话管理、订阅、审批、提问、取消、用量监测、空闲回收和 provider 切换 |
+| 5–6 | 保留现有 Swift 实现 | Git 工作流、最终一致性验证、打包、发布及灰度后退役 |
+
+路由静态检查目前覆盖 35/54 个 RPC、4/7 个通知。CI 对 Phase 4–5 尚未接入的前缀使用脚本自带的临时豁免。全量命令仍会报告缺失的方法。移动端按已接入的方法授权，管理操作和 drain 仅限同 UID 本机连接。更新命令支持本地文件、HTTPS 和回环地址 HTTP。下载使用 curl，版本检查会执行暂存文件，只应指定可信来源。
+
+Relay 测试逐字节核对签名消息、握手摘要、派生密钥和未压缩密文。Swift 样本签名和 Rust 签名均通过严格验签，字节不同。压缩帧分别解密并比对明文。原始样本保持不变，逐字节验收仍未完成。
+
+在仓库根目录运行 Linux 验证，需安装 Rust、Python 3 和 Neovim。静态构建还需要 musl 工具链。
+
+```bash
+cargo test --locked --workspace
+python3 Scripts/check-protocol-parity.py --require-rust
+SanttyRelay/build.sh
+```
+
+`.github/workflows/rust-contracts.yml` 包含两种架构的原生静态构建及 macOS 外部进程测试。现阶段只有 `ExternalDaemonConformanceTests` 读取 `SANTTYD_BIN`。在 macOS 上执行已接入的用例可使用以下命令。
+
+```bash
+cargo build --locked -p santtyd -p santty-relay
+SANTTYD_BIN="$PWD/target/debug/santtyd" swift test \
+  --package-path Packages/SanttyAgentRuntime \
+  --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)'
+```
+
 ## 1. 核心架构决策
 
 1. **根目录 `Cargo.toml` Workspace，直接复用现有目录**
@@ -103,7 +136,7 @@ Santty/
 ├── Project.swift                      # 过渡期收窄 SanttyDaemon sources 为 ["SanttyDaemon/SanttyDaemonMain.swift"]
 ├── contracts/
 │   └── corpus/                        # Phase 0 由 Swift 导出并提交的黄金契约样本（Linux 离线验证基石）
-│       ├── rpc/                       # 53 RPC req/resp + 7 notifications + error envelopes
+│       ├── rpc/                       # 54 RPC req/resp + 7 notifications + error envelopes
 │       ├── enums/                     # 所有关联值 enum 的穷举 case 样本
 │       ├── binary/                    # HerdrBridgeFrame + RelayTunnelFrame + RelayE2E 确定性加密向量
 │       ├── files/                     # mobile-server.json, model-catalog.json, workspace.json(v10), manifest.json

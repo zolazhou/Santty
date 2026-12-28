@@ -1,6 +1,8 @@
 services:
   santty-relay:
-    build: .
+    build:
+      context: ..
+      dockerfile: SanttyRelay/Dockerfile
     container_name: santty-relay
     restart: unless-stopped
     ports:

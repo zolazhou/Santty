@@ -85,7 +85,7 @@ final class RelayTunnelTests: XCTestCase {
 
     func testLiveCrossLanguageSwiftAndRustSanttyRelayEndToEnd() async throws {
         guard let relayBinaryURL = Self.locateSanttyRelayBinary() else {
-            throw XCTSkip("SanttyRelay/target/debug/santty-relay binary not built; run `cargo build` in SanttyRelay/ first.")
+            throw XCTSkip("target/debug/santty-relay binary not built; run `cargo build` in SanttyRelay/ first.")
         }
 
         let relayPort = try Self.pickUnusedLocalPort()
@@ -248,8 +248,6 @@ final class RelayTunnelTests: XCTestCase {
         let candidates = [
             repoRoot.appendingPathComponent("target/debug/santty-relay"),
             repoRoot.appendingPathComponent("target/release/santty-relay"),
-            repoRoot.appendingPathComponent("SanttyRelay/target/debug/santty-relay"),
-            repoRoot.appendingPathComponent("SanttyRelay/target/release/santty-relay"),
         ]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }

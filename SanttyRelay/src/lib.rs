@@ -1,5 +1,5 @@
 pub mod auth;
 pub mod config;
 pub mod hub;
-pub mod protocol;
+pub use santty_relay_proto as protocol;
 pub mod server;

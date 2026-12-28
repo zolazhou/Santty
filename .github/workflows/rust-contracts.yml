@@ -1,0 +1,58 @@
+name: Santty daemon contracts
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check implemented routes through Phase 3
+        # Remove session prefixes in Phase 4 and git in Phase 5.
+        run: |
+          python3 Scripts/check-protocol-parity.py --require-rust \
+            --allow-rust-missing session. --allow-rust-missing sessions. \
+            --allow-rust-missing turn. --allow-rust-missing approval. \
+            --allow-rust-missing question. --allow-rust-missing git.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools neovim
+          rustup target add "$TARGET"
+      - run: cargo test --locked --workspace
+      - name: Verify standalone daemon
+        run: |
+          cargo build --locked --release -p santtyd --target "$TARGET"
+          binary="target/$TARGET/release/santtyd"
+          file "$binary" | grep -E 'statically linked|static-pie linked'
+          if readelf -l "$binary" | grep -q INTERP; then exit 1; fi
+          "$binary" --version
+      - if: matrix.arch == 'x86_64'
+        run: SanttyRelay/build.sh
+
+  swift-client:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --locked -p santtyd -p santty-relay
+      - name: Test the Swift client against the external Rust daemon
+        run: |
+          SANTTYD_BIN="$PWD/target/debug/santtyd" swift test \
+            --package-path Packages/SanttyAgentRuntime \
+            --filter 'ExternalDaemonConformanceTests.testExternalDaemon(CLILifecycle|ThreadsCorpus|MobileGateway|LiveRelay)'

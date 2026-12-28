@@ -1,0 +1,18 @@
+[package]
+name = "santty-relay-proto"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+hex = "0.4"
+base64 = "0.22"
+sha2 = "0.10"
+ed25519-dalek = "2"
+x25519-dalek = "2"
+hkdf = "0.12"
+chacha20poly1305 = "0.10"
+flate2 = { version = "1", features = ["zlib-rs"], default-features = false }
+rand = "0.8"

@@ -1,0 +1,9 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/*/Cargo.toml
+!crates/*/src/**
+!SanttyDaemon/Cargo.toml
+!SanttyDaemon/src/**
+!SanttyRelay/Cargo.toml
+!SanttyRelay/src/**

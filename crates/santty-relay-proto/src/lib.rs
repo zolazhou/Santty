@@ -77,7 +77,10 @@ impl std::fmt::Display for FrameDecodeError {
             Self::UnsupportedVersion(v) => write!(f, "unsupported tunnel frame version {v}"),
             Self::UnknownKind(k) => write!(f, "unknown tunnel frame kind 0x{k:02x}"),
             Self::LengthMismatch { declared, actual } => {
-                write!(f, "tunnel frame length mismatch: declared {declared}, actual {actual}")
+                write!(
+                    f,
+                    "tunnel frame length mismatch: declared {declared}, actual {actual}"
+                )
             }
             Self::PayloadTooLarge { length, max } => {
                 write!(f, "tunnel frame payload too large ({length} > {max})")
@@ -316,3 +319,4 @@ pub fn encode_base64url(bytes: &[u8]) -> String {
 pub fn decode_base64url(input: &str) -> Result<Vec<u8>, base64::DecodeError> {
     URL_SAFE_NO_PAD.decode(input.trim())
 }
+pub mod e2e;
