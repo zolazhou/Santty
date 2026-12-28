@@ -1042,12 +1042,9 @@ public enum ACPProtocol {
             let basePath = item["path"]?.stringValue
             var result: [AgentFileDiff] = []
             for change in changes {
-                let path = change["path"]?.stringValue
-                    ?? change["newPath"]?.stringValue
-                    ?? change["new_path"]?.stringValue
-                    ?? change["oldPath"]?.stringValue
-                    ?? change["old_path"]?.stringValue
-                    ?? basePath
+                let newPath = change["newPath"]?.stringValue ?? change["new_path"]?.stringValue
+                let oldPath = change["oldPath"]?.stringValue ?? change["old_path"]?.stringValue
+                let path: String? = change["path"]?.stringValue ?? newPath ?? oldPath ?? basePath
                 guard let path, !path.isEmpty else { continue }
                 if let patch = change["git_patch"]?.stringValue
                     ?? change["gitPatch"]?.stringValue
