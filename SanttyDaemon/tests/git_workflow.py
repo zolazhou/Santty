@@ -28,11 +28,11 @@ with Repo() as d:
     head = d.git("rev-parse", "HEAD")
     req = d.request(commitMessage="cancel")
     n = d.a.send("git.runStackedAction", req)
-    d.a.until(lambda v: v.get("params", {}).get("outputLine") == "hook-running")
+    d.a.until(lambda v: v.get("method") == "git.progress" and v["params"].get("outputLine") == "hook-running")
     assert "error" in d.a.reply(d.a.send("git.runStackedAction", req))
     assert d.a.call("git.cancelAction", dict(actionID=req["actionID"]))["ok"]
     assert "cancelled" in d.a.reply(n)["error"]["message"]
-    d.a.until(lambda v: v.get("params", {}).get("actionID") == req["actionID"]
+    d.a.until(lambda v: v.get("method") == "git.progress" and v["params"]["actionID"] == req["actionID"]
               and v["params"]["kind"] == "action_failed")
     assert d.git("rev-parse", "HEAD") == head and d.index.read_bytes() == before
     hook.unlink()

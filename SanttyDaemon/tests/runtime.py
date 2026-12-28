@@ -21,7 +21,8 @@ with Daemon() as d:
     assert first == b.event("turnStarted")
     end = a.event("turnCompleted")
     assert b.event("turnCompleted") == end
-    assert not [v for v in a.pending if "turnStarted" in v.get("params", {}).get("event", {})]
+    assert not [v for v in a.pending if v.get("method") == "session.event"
+                and "turnStarted" in v["params"]["event"]]
     b.call("session.unsubscribe", d.id)
     cursor = dict(**d.id, epoch=first["epoch"], afterSeq=first["seq"])
     missed = b.call("session.subscribe", cursor)
