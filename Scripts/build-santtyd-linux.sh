@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cross-compile zero-dependency static Linux santtyd binaries (x86_64 and/or aarch64)
-# from macOS using Swift Static Linux SDK (musl) + embedded SQLite amalgamation (FTS5).
+# Build static Linux santtyd binaries. Linux defaults to the host architecture
+# using Cargo. macOS cross-compiles both architectures using the Swift SDK.
 #
 # Usage:
 #   Scripts/build-santtyd-linux.sh [--arch x86_64|aarch64|all] [--toolchain <swift-bin>] [--output <dir>]
 #
-# Prerequisites (one-time on macOS):
+# Linux: install musl-tools and run rustup target add "$(uname -m)-unknown-linux-musl".
+# Building other architectures also requires a configured cross compiler.
+# macOS:
 #   1. Install an open-source Swift toolchain via mise (recommended) or swiftly:
 #        mise install swift@6.4.3
 #   2. Install the matching Static Linux SDK bundle from swift.org:
@@ -24,7 +26,11 @@ PKG_DIR="$ROOT_DIR/Packages/SanttyAgentRuntime"
 SQLITE_CACHE_DIR="$ROOT_DIR/Vendor/sqlite-amalgamation"
 AMALG_DST="$PKG_DIR/Sources/CSQLiteAmalgamation"
 OUTPUT_DIR="$ROOT_DIR/build/santtyd-linux"
+HOST_OS="$(uname -s)"
 ARCH="all"
+if [[ "$HOST_OS" == Linux ]]; then
+  ARCH="$(uname -m)"
+fi
 SWIFT_BIN="${SWIFT_BIN:-}"
 
 SQLITE_VERSION_NUM="${SQLITE_VERSION_NUM:-3490100}"
@@ -46,7 +52,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '1,24p' "$0"
+      sed -n '/^# Build/,/^$/p' "$0"
       exit 0
       ;;
     *)
@@ -99,12 +105,6 @@ resolve_swift() {
   command -v swift
 }
 
-SWIFT_CMD="$(resolve_swift)"
-export PATH="$(dirname "$SWIFT_CMD"):$PATH"
-echo "==> Using Swift: $SWIFT_CMD"
-"$SWIFT_CMD" --version
-
-AVAILABLE_SDKS="$("$SWIFT_CMD" sdk list 2>/dev/null || true)"
 check_sdk() {
   local sdk_id="$1"
   if ! printf '%s\n' "$AVAILABLE_SDKS" | grep -Eq "^(${sdk_id}|.*static-linux.*)$"; then
@@ -162,7 +162,7 @@ module CSQLite {
 EOF
 }
 
-build_arch() {
+build_swift_arch() {
   local target_arch="$1"
   local sdk_id="${target_arch}-swift-linux-musl"
   check_sdk "$sdk_id"
@@ -184,6 +184,20 @@ build_arch() {
     -Xlinker -s \
     --show-bin-path)/santtyd"
 
+  copy_binary "$target_arch" "$bin_path"
+}
+
+build_rust_arch() {
+  local target="$1-unknown-linux-musl"
+  local target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
+  echo "==> Building static Linux santtyd ($target)..."
+  cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --locked --release \
+    -p santtyd --target "$target" --target-dir "$target_dir"
+  copy_binary "$1" "$target_dir/$target/release/santtyd"
+}
+
+copy_binary() {
+  local target_arch="$1" bin_path="$2"
   mkdir -p "$OUTPUT_DIR"
   local out_bin="$OUTPUT_DIR/santtyd-linux-${target_arch}"
   cp "$bin_path" "$out_bin"
@@ -192,18 +206,29 @@ build_arch() {
   file "$out_bin" || true
 }
 
-prepare_sqlite_amalgamation
+if [[ "$HOST_OS" == Linux && -z "$SWIFT_BIN" ]]; then
+  builder=build_rust_arch
+else
+  SWIFT_CMD="$(resolve_swift)"
+  PATH="$(dirname "$SWIFT_CMD"):$PATH"
+  export PATH
+  echo "==> Using Swift: $SWIFT_CMD"
+  "$SWIFT_CMD" --version
+  AVAILABLE_SDKS="$("$SWIFT_CMD" sdk list 2>/dev/null || true)"
+  prepare_sqlite_amalgamation
+  builder=build_swift_arch
+fi
 
 case "$ARCH" in
-  x86_64)
-    build_arch "x86_64"
+  x86_64|amd64)
+    "$builder" x86_64
     ;;
   aarch64|arm64)
-    build_arch "aarch64"
+    "$builder" aarch64
     ;;
   all)
-    build_arch "x86_64"
-    build_arch "aarch64"
+    "$builder" x86_64
+    "$builder" aarch64
     ;;
   *)
     echo "Unsupported --arch '$ARCH' (expected x86_64, aarch64, or all)" >&2
@@ -211,5 +236,8 @@ case "$ARCH" in
     ;;
 esac
 
-echo "==> Done. Deploy to a Linux host with:"
-echo "    Scripts/deploy-santtyd-linux.sh <user@host>"
+if [[ "$HOST_OS" == Linux ]]; then
+  echo "==> Install locally with: Scripts/deploy-santtyd-linux.sh"
+else
+  echo "==> Deploy with: Scripts/deploy-santtyd-linux.sh <user@host>"
+fi

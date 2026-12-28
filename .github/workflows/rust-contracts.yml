@@ -33,8 +33,13 @@ jobs:
       - run: cargo test --locked --workspace
       - name: Verify standalone daemon
         run: |
-          cargo build --locked --release -p santtyd --target "$TARGET"
-          binary="target/$TARGET/release/santtyd"
+          Scripts/build-santtyd-linux.sh
+          SANTTY_HOME="$(mktemp -d)"
+          export SANTTY_HOME
+          trap 'rm -rf "$SANTTY_HOME"' EXIT
+          Scripts/deploy-santtyd-linux.sh
+          binary="$SANTTY_HOME/bin/santtyd"
+          cmp "target/$TARGET/release/santtyd" "$binary"
           file "$binary" | grep -E 'statically linked|static-pie linked'
           if readelf -l "$binary" | grep -q INTERP; then exit 1; fi
           "$binary" --version

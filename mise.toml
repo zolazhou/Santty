@@ -1,6 +1,6 @@
 [tools]
-ruby = "3.4.5"
-tuist = "4.156.0"
+ruby = { version = "3.4.5", os = ["macos"] }
+tuist = { version = "4.156.0", os = ["macos"] }
 
 [env]
 BUNDLE_PATH = "vendor/bundle"
@@ -20,11 +20,11 @@ description = "Prepare pinned SwiftTerm and original precompiled Ghostty VT"
 run = "sh Scripts/prepare-native-terminal.sh"
 
 [tasks."santtyd:build-linux"]
-description = "Cross-compile static Linux santtyd binaries (x86_64 and aarch64)"
+description = "Build static santtyd for the local Linux CPU or cross-compile both architectures on macOS"
 run = "bash Scripts/build-santtyd-linux.sh"
 
 [tasks."santtyd:deploy-linux"]
-description = "Deploy static Linux santtyd to a remote host via SSH (pass target as arg)"
+description = "Install santtyd locally on Linux or pass an SSH target to deploy remotely"
 run = "bash Scripts/deploy-santtyd-linux.sh"
 
 [tasks."tuist:generate"]

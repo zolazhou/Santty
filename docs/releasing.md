@@ -110,7 +110,11 @@ xcconfig files so releasing one never modifies the other:
 
 2. Install the matching open-source Swift toolchain and Static Linux SDK
    as described in [the Linux build script](../Scripts/build-santtyd-linux.sh).
-   To check both architectures locally, run `mise run santtyd:build-linux`.
+   On macOS, `mise run santtyd:build-linux` builds both architectures.
+   On Linux, the same task uses Cargo and musl for the host architecture.
+   Run `mise run santtyd:deploy-linux` on Linux to install the resulting binary
+   in `${SANTTY_HOME:-$HOME/.santty}/bin` and restart a running daemon.
+   Pass `--no-restart` to keep it running or specify an SSH target to deploy remotely.
    The macOS-only `release:package` task does not need this SDK.
 
 3. Commit and push the release changes. With a clean working tree and an

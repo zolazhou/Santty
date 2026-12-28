@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deploy a prebuilt static Linux santtyd binary to a remote Linux host via SSH.
-# Automatically detects the remote CPU architecture (x86_64 / aarch64), uploads
-# atomically to ~/.santty/bin/santtyd (0755), and verifies `santtyd --version`.
-#
-# Usage:
-#   Scripts/deploy-santtyd-linux.sh <ssh-target> [--binary <path>] [--no-restart | --drain]
+# Install the matching prebuilt binary locally on Linux or via SSH.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BINARY_OVERRIDE=""
 RESTART_MODE="restart"
+SSH_TARGET=""
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <ssh-target> [--binary <path>] [--no-restart | --drain]" >&2
-  exit 1
+usage() {
+  echo "Usage: $0 [ssh-target] [--binary <path>] [--no-restart | --drain]"
+  echo "On Linux, omit ssh-target to install locally under SANTTY_HOME (default ~/.santty)."
+}
+
+if [[ $# -gt 0 && "$1" != -* ]]; then
+  [[ -n "$1" ]] || { usage >&2; exit 1; }
+  SSH_TARGET="$1"
+  shift
 fi
-
-SSH_TARGET="$1"
-shift
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
     --binary)
+      [[ -n "${2:-}" ]] || { usage >&2; exit 1; }
       BINARY_OVERRIDE="$2"
       shift 2
       ;;
@@ -41,8 +45,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REMOTE_ARCH="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$SSH_TARGET" 'uname -m')"
-case "$REMOTE_ARCH" in
+if [[ -n "$SSH_TARGET" ]]; then
+  ARCH="$(ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$SSH_TARGET" 'uname -m')"
+elif [[ "$(uname -s)" == Linux ]]; then
+  ARCH="$(uname -m)"
+else
+  usage >&2
+  exit 1
+fi
+case "$ARCH" in
   x86_64|amd64)
     NORMALIZED_ARCH="x86_64"
     ;;
@@ -50,7 +61,7 @@ case "$REMOTE_ARCH" in
     NORMALIZED_ARCH="aarch64"
     ;;
   *)
-    echo "Unsupported remote architecture: $REMOTE_ARCH" >&2
+    echo "Unsupported architecture: $ARCH" >&2
     exit 1
     ;;
 esac
@@ -60,6 +71,32 @@ if [[ ! -f "$LOCAL_BIN" ]]; then
   echo "Static Linux binary not found: $LOCAL_BIN" >&2
   echo "Build it first with: Scripts/build-santtyd-linux.sh --arch $NORMALIZED_ARCH" >&2
   exit 1
+fi
+
+if [[ -z "$SSH_TARGET" ]]; then
+  # A Santty pane may inherit the socket of a different installation.
+  unset SANTTY_DAEMON_SOCKET SANTTY_DAEMON_DATA_DIR
+  export SANTTY_HOME="${SANTTY_HOME:-$HOME/.santty}"
+  BIN_DIR="$SANTTY_HOME/bin"
+  DEST="$BIN_DIR/santtyd"
+  echo "==> Installing $LOCAL_BIN -> $DEST ($NORMALIZED_ARCH)..."
+  (umask 077 && mkdir -p "$BIN_DIR")
+  STAGED="$(mktemp "$BIN_DIR/.santtyd.XXXXXXXX")"
+  trap 'rm -f -- "$STAGED"' EXIT
+  cp -- "$LOCAL_BIN" "$STAGED"
+  chmod 0755 "$STAGED"
+  "$STAGED" --version
+  mv -fT -- "$STAGED" "$DEST"
+  trap - EXIT
+
+  if [[ "$RESTART_MODE" != none ]] && "$DEST" status >/dev/null 2>&1; then
+    case "$RESTART_MODE" in
+      restart) "$DEST" restart ;;
+      drain) "$DEST" stop --drain --no-wait ;;
+    esac
+  fi
+  echo "==> Installed santtyd at $DEST"
+  exit 0
 fi
 
 echo "==> Deploying $LOCAL_BIN -> ${SSH_TARGET}:~/.santty/bin/santtyd ($NORMALIZED_ARCH)..."
