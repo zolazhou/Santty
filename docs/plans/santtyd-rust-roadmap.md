@@ -6,6 +6,27 @@
 
 ### 当前实现与验收范围
 
+#### 2026-12-28 Linux 单地址 Bonjour 修复及实机准备
+
+**Phase 3 仍待真机验收。** 本轮未收到同网真实 iPhone 的操作结果，也未取得已授权的公网 WSS Relay 地址及所需测试配置。没有使用用户原有账户或生产配置。以下结果只覆盖主机端，未用自动化或本机组播代替跨主机实测。
+
+- 工作区干净，安全同步到 `25fedf47fb932e23a81161d832941393f0811541`，[基线 CI](https://github.com/zolazhou/Santty/actions/runs/52259789958) 三项通过。测试代码为 [`5d7ca5e956275a25812782a64e534a3f3d980470`](https://github.com/zolazhou/Santty/commit/5d7ca5e956275a25812782a64e534a3f3d980470)。Ubuntu 26.04.1 LTS x86_64，内核 7.3.0-23-generic，Rust 与 Cargo 1.101.0，Python 3.14.4，Git 2.53.0，hc 0.1.23。
+- 隔离环境从空环境启动，使用私有 HOME、SANTTY_HOME、HC_SOCKET、XDG runtime/config/state/cache、工作目录、UDS 和数据库。用 `daemon.hello` 比对进程 PID、协议 2 和 binaryVersion 1.5.5，检查数据库和 Mobile 配置权限为 0600。只绑定 Wi-Fi 网卡的私有 IPv4，端口由系统分配，直连候选只有 LAN，未绑定 Tailscale。
+- 同一测试身份修复前后均通过 `/health`。修复前明确指定 Wi-Fi 地址时，7 秒内未收到匹配广播。Rust 仅在通配或回环绑定时注册 mDNS，Swift 在 TCP 监听成功后启动 Bonjour。修复后只在指定的活动 LAN 地址注册，保留通配与回环处理。独立 UDP 接收器在同一 Linux 主机的 Wi-Fi 接口观察到 `_santty._tcp.local.`，核对 TXT 的 hid、v=2、端口和 IPv4 均匹配。新增 `discover_bound_lan_only` 回归，覆盖 LAN、Tailscale、隧道、容器和不存在的地址。
+- Linux 基线 Cargo 33 项通过。修复后首次复跑沿用前一轮导出目录，两个语料测试因文件已存在而失败。换用全新私有目录后 `cargo test --locked --workspace` 34 通过、0 失败、0 忽略。未覆盖既有导出、修改黄金样本或放宽断言。无豁免路由检查 54/54 RPC、7/7 通知，指定三包 Clippy `-D warnings` 和 rustfmt 通过。x86_64 和 aarch64 musl release 均无 INTERP 或 NEEDED，独立 version、hello、drain 和 socket 清理通过，aarch64 本机使用 QEMU。
+- 清理时收到与测试终端匹配的 finished 事件，确认测试设备数为 0、daemon 已排空、两个进程均退出、独立 socket 已移除、监听端口已关闭。已删除临时目录及测试身份。
+
+| 实机检查 | 脱敏证据与状态 |
+| --- | --- |
+| iPhone 同网 Bonjour 发现 | Linux 组播已观察到，手机端未确认，待验 |
+| 公网 WSS 与扫码配对 | 缺授权测试配置，Relay 未启用，未生成配对码，设备数为 0，待验 |
+| LAN 直连输入输出 | 独立 hc 初始为空，创建一个专用 PTY，UDS 事件快照的 core 和终端地址一致。没有 iPhone 输入回执，待验 |
+| 关闭 Wi-Fi、排除 VPN/Tailscale、蜂窝自动切流 | 缺手机路由和公网活动流证据，待验 |
+| 身份与原会话恢复、事件连续性、输入去重 | 没有切换前后对照，待验 |
+| 实机撤销与拒绝重连 | 没有已配对的测试设备，未执行，待验 |
+
+后续按[实机验收交接](santtyd-device-acceptance.md)重新创建临时实例，记录用户观察与两端证据。macOS 应复跑指定网卡和回环 Bonjour 发现、Mobile 网关、Relay 以及隔离 hc，核对 Apple 平台的接口选择。第二次 macOS 全量记录对应此前版本。Phase 1 的 CryptoKit 历史签名字节差异继续保留，严格验签、跨语言互验、篡改拒绝和压缩帧对照的要求不变。保持生产 Swift target、服务端、版本及发布流程，未进入 Phase 6。
+
 #### 2026-12-28 第二次 macOS 里程碑
 
 **Phase 4–5 的 macOS 自动化通过。Phase 3 跨主机实机验收仍待执行，Phase 1 历史签名字节差异仍在。** 生产 daemon target、Swift 服务端、`binaryVersion`（1.5.5）、发布流程和黄金契约均未改动。未进入 Phase 6。
@@ -180,11 +201,13 @@ test "$(grep -c '^Test Case .* passed (' "$root/swift.log")" -eq 25
 
 #### 实机验收步骤（待执行）
 
+[下一轮实机操作与证据清单](santtyd-device-acceptance.md) 说明了如何隔离单网卡、核对两端以及安全清理。
+
 1. Linux 端准备同一受信 LAN 的隔离测试主机及可从蜂窝网络访问的测试 WSS Relay。单独设置 `SANTTY_HOME`、`HC_SOCKET`、`XDG_RUNTIME_DIR`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`，清除继承的 daemon socket 和 data-dir 覆盖。用测试端口启用 Mobile，确认 Relay 已连接，再用 `santtyd mobile pair` 显示二维码。
 2. iPhone 允许本地网络、相机和蜂窝数据。在同一 Wi-Fi 打开 Hosts → Add Host，确认自动发现测试 Linux 主机。用 Scan QR Code 配对，选 Auto (LAN First)，确认 Active Route 为局域网，在专用测试终端输出一个标记。
 3. 排除 VPN 或 Tailscale 直连，在系统设置关闭 Wi-Fi。预期 Active Route 自动改为 Relay，原主机和终端可再次输入并输出新标记，无需重配或新增主机。记录路由、是否重连和标记结果，不分享二维码或令牌。恢复网络，只清理测试设备和进程。
 
-#### Linux 交接
+#### 首次 macOS 回归后的 Linux 交接（历史）
 
 - 本轮用 `cargo zigbuild --locked -p santtyd --target x86_64-unknown-linux-musl` 构建静态调试产物，在禁用网络的 Alpine 3.23 amd64 容器通过 version、start/status、stdio hello v2、Mobile 回环、restart、drain。此前 Linux 两架构静态构建见原记录。本轮未重跑原生 Linux 全套、aarch64 或远端 CI。合入后按 `.github/workflows/rust-contracts.yml` 重跑两架构 Cargo、musl release 和 `SanttyRelay/build.sh`。
 - Phase 4 已移除五个会话相关豁免。运行 `python3 Scripts/check-protocol-parity.py --require-rust --allow-rust-missing git.` 通过 50 个 RPC 和 6 个通知。
