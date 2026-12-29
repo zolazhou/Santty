@@ -7,7 +7,8 @@ Install the CLI under **General → Command Line** and manage access under **CLI
 
 For Linux agents, install the [Linux helpers](cli.md#linux-and-remote-control)
 and copy `Santty/Resources/Skills/santty` to the agent’s skills directory on
-that host. Remote CLI permissions are managed per workspace on the Mac.
+that host. Manage Remote CLI permissions once per machine on the Mac.
+The local daemon inherits the global CLI permissions.
 
 The skill teaches agents to locate relevant panes, search for specific log text,
 then read a small range of surrounding lines. It also covers truncation, changing

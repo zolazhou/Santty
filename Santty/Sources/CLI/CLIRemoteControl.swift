@@ -1,35 +1,48 @@
 import Foundation
 import SanttyAgentClient
 
-struct CLIWorkspaceGrant: Identifiable {
-    let id: UUID
-    let name: String
+struct CLIMachineGrant: Identifiable {
     let remote: HerdrRemote?
+    let workspaceIDs: Set<UUID>
 
-    var key: String { "remoteCLI.\(id.uuidString).\(remote?.id ?? "local")" }
-    var read: Bool { UserDefaults.standard.bool(forKey: key + ".read") }
-    var control: Bool { UserDefaults.standard.bool(forKey: key + ".control") }
-    var input: Bool { UserDefaults.standard.bool(forKey: key + ".input") }
+    static let localKey = "remoteCLI.thisMac"
+    var id: String? { remote?.id }
+    var key: String { remote.map { "remoteCLI.machine.\($0.id)" } ?? Self.localKey }
+    // Local daemon calls already have the same account's global CLI permissions.
+    var read: Bool { remote == nil || UserDefaults.standard.bool(forKey: key + ".read") }
+    var control: Bool { remote == nil || UserDefaults.standard.bool(forKey: key + ".control") }
+    var input: Bool { remote == nil || UserDefaults.standard.bool(forKey: key + ".input") }
     var relay: Bool { UserDefaults.standard.bool(forKey: key + ".relay") }
+
+    func migrateWorkspacePermissions(in defaults: UserDefaults = .standard) {
+        guard let remote, defaults.object(forKey: key + ".read") == nil else { return }
+        let old = workspaceIDs.map { "remoteCLI.\($0.uuidString).\(remote.id)" }
+        guard old.contains(where: { defaults.object(forKey: $0 + ".read") != nil }) else { return }
+        // Only carry over permissions already shared by every workspace on this machine.
+        let read = old.allSatisfy { defaults.bool(forKey: $0 + ".read") }
+        for suffix in [".control", ".input", ".relay"] {
+            defaults.set(read && old.allSatisfy { defaults.bool(forKey: $0 + suffix) }, forKey: key + suffix)
+        }
+        defaults.set(read, forKey: key + ".read")
+    }
 }
 
 struct CLIOrigin {
     let remoteID: String?
     let relay: Bool
 
-    func grants(in workspaces: [CLIWorkspaceGrant]) -> [CLIWorkspaceGrant] {
-        workspaces.filter { $0.remote?.id == remoteID && $0.read && (!relay || $0.relay) }
-    }
-
-    @MainActor func authorize(_ request: CLIRequest, owner: UUID?, grants: [CLIWorkspaceGrant]) throws {
-        guard CLIControlServer.isEnabled, !grants.isEmpty else {
+    @MainActor @discardableResult
+    func authorize(_ request: CLIRequest, owner: UUID?, in workspace: WorkspaceViewController) throws -> CLIMachineGrant {
+        guard CLIControlServer.isEnabled, let grant = workspace.cliMachines[remoteID],
+              grant.read, !relay || grant.relay else {
             throw CLIError("Remote CLI disabled.", code: "permission_denied")
         }
-        if request.command == "list" || request.command == "capabilities" { return }
-        guard let grant = grants.first(where: { $0.id == owner }),
+        if request.command == "list" || request.command == "capabilities" { return grant }
+        guard let owner, grant.workspaceIDs.contains(owner),
               !request.isMutation || (request.isInput ? grant.input : grant.control) else {
             throw CLIError("Remote command outside granted scope.", code: "permission_denied")
         }
+        return grant
     }
 }
 
@@ -43,19 +56,19 @@ extension CLIControlServer {
     }()
 
     func refreshAppControl() {
-        let grants = Self.isEnabled ? workspace?.cliWorkspaces.filter { $0.read } ?? [] : []
-        let groups = Dictionary(grouping: grants) { $0.remote?.id }
-        for (id, entry) in registrations where groups[id] == nil {
+        let machines = workspace?.cliMachines ?? [:]
+        for grant in machines.values { grant.migrateWorkspacePermissions() }
+        let enabled = machines.filter { Self.isEnabled && $0.value.read }
+        for (id, entry) in registrations where enabled[id] == nil {
             registrations.removeValue(forKey: id)
             Task {
                 try? await entry.client.configureAppControl(appID: Self.appID, instanceID: router.instanceID,
                     relay: false, handler: nil, delivered: { _ in })
             }
         }
-        for (id, group) in groups {
-            let relay = group.contains { $0.relay }
-            if let entry = registrations[id], entry.relay == relay { continue }
-            let remote = group.first?.remote
+        for (id, grant) in enabled {
+            if registrations[id]?.relay == grant.relay { continue }
+            let remote = grant.remote
             Task { [weak self] in
                 guard let self else { return }
                 let registry = SanttyAgentServiceRegistry.shared
@@ -65,7 +78,8 @@ extension CLIControlServer {
                         as? SanttyDaemonClient else { return }
                     client = resolved
                 } else { client = registry.daemonClient }
-                guard Self.isEnabled, workspace?.cliWorkspaces.contains(where: { $0.read && $0.remote?.id == id }) == true else { return }
+                guard Self.isEnabled, let current = workspace?.cliMachines[id], current.read else { return }
+                let relay = current.relay
                 if let entry = registrations[id], entry.client === client && entry.relay == relay { return }
                 await registerAppControl(client: client, remoteID: id, relay: relay)
             }

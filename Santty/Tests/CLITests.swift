@@ -429,8 +429,76 @@ final class CLITests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(failure.error).contains("Update and restart it when idle"))
     }
 
+    func testMachineMigrationTakesOnlySharedPermissionsAndDoesNotRestoreRevokedAccess() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let remote = HerdrRemote(id: "core", name: "Linux")
+        let a = UUID(), b = UUID()
+        let grant = CLIMachineGrant(remote: remote, workspaceIDs: [a, b])
+        let old = "remoteCLI.\(a.uuidString).\(remote.id)"
+        for suffix in [".read", ".control", ".input", ".relay"] {
+            defaults.set(true, forKey: old + suffix)
+        }
+        let single = CLIMachineGrant(remote: remote, workspaceIDs: [a])
+        single.migrateWorkspacePermissions(in: defaults)
+        for suffix in [".read", ".control", ".input", ".relay"] {
+            XCTAssertTrue(defaults.bool(forKey: single.key + suffix))
+        }
+        defaults.removeObject(forKey: grant.key + ".read")
+        grant.migrateWorkspacePermissions(in: defaults)
+        XCTAssertFalse(defaults.bool(forKey: grant.key + ".read"))
+        defaults.removeObject(forKey: grant.key + ".read")
+        defaults.set(true, forKey: "remoteCLI.\(b.uuidString).\(remote.id).read")
+        defaults.set(true, forKey: "remoteCLI.\(b.uuidString).\(remote.id).control")
+        grant.migrateWorkspacePermissions(in: defaults)
+        XCTAssertTrue(defaults.bool(forKey: grant.key + ".read"))
+        XCTAssertTrue(defaults.bool(forKey: grant.key + ".control"))
+        XCTAssertFalse(defaults.bool(forKey: grant.key + ".input"))
+        XCTAssertFalse(defaults.bool(forKey: grant.key + ".relay"))
+        defaults.set(false, forKey: grant.key + ".read")
+        grant.migrateWorkspacePermissions(in: defaults)
+        XCTAssertFalse(defaults.bool(forKey: grant.key + ".read"))
+    }
+
     @MainActor
-    func testReverseCLIThroughStdioRestrictsWorkspaceAndRechecksPermissions() async throws {
+    func testLocalDaemonInheritsGlobalPermissionsButRelayNeedsOptIn() async throws {
+        let workspace = WorkspaceViewController()
+        workspace.debugLoadForTesting()
+        let local = workspace.debugSelectedWorkspace
+        XCTAssertTrue(workspace.createRemoteHerdrWorkspace(.init(id: "other", name: "Linux")))
+        let router = CLICommandRouter()
+        let origin = CLIOrigin(remoteID: nil, relay: false)
+        let relay = CLIOrigin(remoteID: nil, relay: true)
+        let defaults = UserDefaults.standard
+        let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+        var settings = previous
+        settings["cliAccessEnabled"] = true
+        settings["cliControlEnabled"] = true
+        settings["cliInputEnabled"] = false
+        settings[CLIMachineGrant.localKey + ".relay"] = false
+        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        let list = CLIRequest(command: "list")
+        let result = await router.handle(list, workspace: workspace, origin: origin)
+        XCTAssertEqual(result.tabs?.map(\.workspaceID), [local])
+        let caps = await router.handle(CLIRequest(command: "capabilities"), workspace: workspace, origin: origin)
+        XCTAssertEqual(caps.capabilities?.controlEnabled, true)
+        XCTAssertEqual(caps.capabilities?.inputEnabled, false)
+        let denied = await router.handle(list, workspace: workspace, origin: relay)
+        XCTAssertEqual(denied.errorCode, "permission_denied")
+        settings[CLIMachineGrant.localKey + ".relay"] = true
+        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        let paired = await router.handle(list, workspace: workspace, origin: relay)
+        XCTAssertEqual(paired.tabs?.map(\.workspaceID), [local])
+        settings["cliAccessEnabled"] = false
+        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        let disabled = await router.handle(list, workspace: workspace, origin: origin)
+        XCTAssertEqual(disabled.errorCode, "permission_denied")
+    }
+
+    @MainActor
+    func testReverseCLIThroughStdioRestrictsMachineAndRechecksPermissions() async throws {
         let home = URL(fileURLWithPath: "/tmp/santty-app-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: home) }
         let daemon = try await TestDaemon(home: home)
@@ -443,8 +511,12 @@ final class CLITests: XCTestCase {
         let server = CLIControlServer()
         let workspace = WorkspaceViewController()
         workspace.debugLoadForTesting()
+        let localPane = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let remote = HerdrRemote(id: UUID().uuidString, name: "Linux")
+        XCTAssertTrue(workspace.createRemoteHerdrWorkspace(remote))
+        let first = workspace.debugSelectedWorkspace
         server.workspace = workspace
-        let grant = try XCTUnwrap(workspace.cliWorkspaces.first)
+        let grant = try XCTUnwrap(workspace.cliMachines[remote.id])
         let pane = try XCTUnwrap(workspace.debugFocusedPaneID)
         let defaults = UserDefaults.standard
         let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -455,7 +527,7 @@ final class CLITests: XCTestCase {
         settings["cliInputEnabled"] = true
         settings[grant.key + ".read"] = true
         defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
-        await server.registerAppControl(client: client, remoteID: nil, relay: false)
+        await server.registerAppControl(client: client, remoteID: remote.id, relay: false)
         func call(_ arguments: [String]) async throws -> CLIResponse {
             let (_, data, _) = try await Self.runCLI(helper, arguments + ["--json"], environment: [
                 "SANTTY_TARGET": "app:" + CLIControlServer.appID.uuidString,
@@ -464,7 +536,9 @@ final class CLITests: XCTestCase {
             return try JSONDecoder().decode(CLIResponse.self, from: data)
         }
         let list = try await call(["list"])
-        XCTAssertEqual(list.tabs?.map(\.workspaceID), [grant.id], list.error ?? "")
+        XCTAssertEqual(list.tabs?.map(\.workspaceID), [first], list.error ?? "")
+        let local = try await call(["read", localPane.uuidString])
+        XCTAssertEqual(local.errorCode, "permission_denied")
         let args = ["pane", "split", "self", "--direction", "right", "--type", "agents"]
         let denied = try await call(args)
         XCTAssertEqual(denied.errorCode, "permission_denied")
@@ -487,6 +561,18 @@ final class CLITests: XCTestCase {
         let sidebar = try XCTUnwrap(workspace.cliTabSnapshots().first { $0.region == "sidebar" }?.panes.first)
         let outside = try await call(["read", sidebar.id.uuidString])
         XCTAssertEqual(outside.errorCode, "permission_denied")
+        XCTAssertTrue(workspace.createRemoteHerdrWorkspace(.init(id: remote.id, name: "Renamed")))
+        let second = workspace.debugSelectedWorkspace
+        let secondPane = try XCTUnwrap(workspace.debugFocusedPaneID)
+        XCTAssertTrue(workspace.createRemoteHerdrWorkspace(.init(id: UUID().uuidString, name: remote.name)))
+        let otherPane = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let expanded = try await call(["list"])
+        XCTAssertEqual(Set(try XCTUnwrap(expanded.tabs).compactMap(\.workspaceID)), [first, second])
+        XCTAssertEqual(expanded.tabs?.count, 2)
+        let renamed = try await call(["pane", "rename", secondPane.uuidString, "Shared"])
+        XCTAssertNil(renamed.error, renamed.error ?? "")
+        let other = try await call(["pane", "rename", otherPane.uuidString, "Outside"])
+        XCTAssertEqual(other.errorCode, "permission_denied")
         settings[grant.key + ".read"] = false
         defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
         let revoked = try await call(["list"])

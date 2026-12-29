@@ -17,7 +17,9 @@ capabilities: use them only when the user's task authorizes the specific action.
   its authorized app over the daemon connection. Use `self` for the calling
   pane, including when only a unique `SANTTY_THREAD_ID` is present. If a target
   is unavailable or ambiguous, inspect `santty target list --json`. Never switch
-  machines or expand permissions automatically. Remote lists are scoped.
+  machines or expand permissions automatically. Remote CLI grants cover all
+  workspaces on one machine. The local daemon inherits global CLI permissions
+  for local workspaces. Paired Relay devices require separate opt-in.
 - For local GUI access preserve `SANTTY_CONTROL_SOCKET`, which selects the current Santty instance.
   Outside Santty, one running instance is discovered automatically. If several
   are reported, establish which instance the task concerns before using its

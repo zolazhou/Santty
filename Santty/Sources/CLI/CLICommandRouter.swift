@@ -33,22 +33,20 @@ final class CLICommandRouter {
             try request.validate()
             var owner: UUID?
             if let origin {
-                let grants = origin.grants(in: workspace.cliWorkspaces)
                 owner = workspace.cliWorkspaceID(for: request)
                 // A successfully closed pane is absent when the caller recovers its result.
                 if request.command == "pane.close", let id = request.requestID,
                    let entry = journal[id], entry.request == request {
                     owner = entry.workspaceID
                 }
-                try origin.authorize(request, owner: owner, grants: grants)
+                let grant = try origin.authorize(request, owner: owner, in: workspace)
                 if request.command == "list" {
-                    let allowed = Set(grants.map(\.id))
-                    return CLIResponse(tabs: workspace.cliTabSnapshots(allowed: allowed))
+                    return CLIResponse(tabs: workspace.cliTabSnapshots(allowed: grant.workspaceIDs))
                 }
                 if request.command == "capabilities" {
                     var caps = capabilities
-                    caps.controlEnabled = caps.controlEnabled && grants.contains { $0.control }
-                    caps.inputEnabled = caps.inputEnabled && grants.contains { $0.input }
+                    caps.controlEnabled = caps.controlEnabled && grant.control
+                    caps.inputEnabled = caps.inputEnabled && grant.input
                     return CLIResponse(capabilities: caps)
                 }
             }
@@ -81,8 +79,7 @@ final class CLICommandRouter {
                         throw CLIError("CLI permission was revoked before the operation started.", code: "permission_denied")
                     }
                     if let origin {
-                        try origin.authorize(operation, owner: workspace.cliWorkspaceID(for: operation),
-                                             grants: origin.grants(in: workspace.cliWorkspaces))
+                        try origin.authorize(operation, owner: workspace.cliWorkspaceID(for: operation), in: workspace)
                     }
                     response = try await workspace.performCLIPaneRequest(operation)
                 } catch { response = CLIResponse.failure(error) }

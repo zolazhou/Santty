@@ -5,6 +5,7 @@ struct GeneralSettingsPane: View {
     @State private var cliEnabled = CLIControlServer.isEnabled
     @State private var cliControlEnabled = CLICommandRouter.controlEnabled
     @State private var cliInputEnabled = CLICommandRouter.inputEnabled
+    @AppStorage(CLIMachineGrant.localKey + ".relay") private var localRelay = false
     @State private var installationMessage: String?
     @State private var installed = CLIInstaller.isInstalled()
     @State private var confirming = false
@@ -61,9 +62,13 @@ struct GeneralSettingsPane: View {
                     permission("Send terminal input", "Can run commands in local and remote terminals.", $cliInputEnabled)
                         .disabled(!cliEnabled)
                         .onChange(of: cliInputEnabled) { CLICommandRouter.inputEnabled = cliInputEnabled }
+                    Toggle("Share local workspaces with paired Relay devices", isOn: $localRelay)
+                        .disabled(!cliEnabled)
+                        .onChange(of: localRelay) { CLIControlServer.shared.refreshAppControl() }
+                        .help("All devices paired to this Mac’s daemon get the CLI permissions above for local workspaces.")
                 }
-                if cliEnabled {
-                    ForEach(CLIControlServer.shared.workspace?.cliWorkspaces ?? []) { grant in
+                if cliEnabled, let machines = CLIControlServer.shared.workspace?.cliMachines {
+                    ForEach(machines.values.filter { $0.remote != nil }.sorted { $0.key < $1.key }) { grant in
                         RemoteCLISettings(grant: grant, control: cliControlEnabled, input: cliInputEnabled)
                     }
                 }
@@ -133,7 +138,7 @@ struct GeneralSettingsPane: View {
 }
 
 private struct RemoteCLISettings: View {
-    let grant: CLIWorkspaceGrant
+    let grant: CLIMachineGrant
     let control: Bool
     let input: Bool
     @AppStorage private var read: Bool
@@ -141,7 +146,7 @@ private struct RemoteCLISettings: View {
     @AppStorage private var send: Bool
     @AppStorage private var relay: Bool
 
-    init(grant: CLIWorkspaceGrant, control: Bool, input: Bool) {
+    init(grant: CLIMachineGrant, control: Bool, input: Bool) {
         self.grant = grant
         self.control = control
         self.input = input
@@ -153,16 +158,16 @@ private struct RemoteCLISettings: View {
 
     var body: some View {
         Section {
-            Toggle("Allow daemon to read this workspace", isOn: $read)
+            Toggle("Allow daemon to read all workspaces on this machine", isOn: $read)
             if read {
                 Toggle("Manage panes and layout", isOn: $manage).disabled(!control)
                 Toggle("Send input and run commands", isOn: $send).disabled(!input)
                 Toggle("Include paired Relay devices", isOn: $relay)
             }
         } header: {
-            Text("Remote CLI · \(grant.name) · \(grant.remote?.name ?? "This Mac")")
+            Text("Remote CLI · \(grant.remote?.name ?? "")")
         } footer: {
-            Text("Applies to all processes under your account on this host. Enabling Relay shares these permissions with all paired devices.")
+            Text("All processes under your account on this machine can access its current and future workspaces. Relay shares these permissions with all paired devices.")
         }
         .onChange(of: [read, relay]) { CLIControlServer.shared.refreshAppControl() }
     }

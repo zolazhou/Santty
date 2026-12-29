@@ -116,9 +116,9 @@ daemon. The CLI only needs an adjacent daemon for `server` and local
    supported by Native Agents. A custom Herdr `via` connection cannot carry
    this bridge.
 2. On the Mac open **Settings → General → CLI Permissions** and enable read
-   access. Under **Remote CLI** for that workspace enable daemon reads.
-   Enable layout control or input both globally and for that workspace as
-   needed. Remote grants default to off.
+   access. Under **Remote CLI · <machine>** enable daemon reads once for
+   the machine. Layout control and input each require both the global and
+   machine permission. Remote machines default to off.
 3. Start a new remote Native Agent or Herdr shell and run the commands below.
    The Mac registers with the Linux daemon over its outgoing SSH stdio
    connection. Linux needs no SSH access back into the Mac.
@@ -130,12 +130,18 @@ santty pane split self --direction right --json
 ```
 
 The daemon account is the trust boundary. **All processes running under that
-account** can use the permissions you grant for that host. Every authorized
-workspace on that host is visible. The sidebar and other workspaces are
-excluded. Process arguments are omitted from reverse requests. Input can
+account** can use the permissions you grant for that host. A grant covers
+all current and future workspaces on the machine, identified by its permanent
+Herdr core ID. Renaming it preserves access. The sidebar and workspaces on
+other machines are excluded. Process arguments are omitted from reverse requests. Input can
 execute commands. Layout control can close live sessions and open URLs in the
 Mac’s browser panes, including sites on the Mac’s local network. Disable access
 in Settings to revoke it. A pane or thread UUID alone grants no permissions.
+
+On upgrade, each remote machine inherits only permissions shared by all its
+current workspaces. Review any mixed permissions in Settings. The local
+daemon automatically inherits the global CLI permissions for local workspaces,
+including local Herdr workspaces. It needs no separate grant.
 
 New remote sessions inherit `SANTTY_TARGET=app:<app-id>`. The stable app ID
 selects the originating installation. `self` uses `SANTTY_PANE_ID` in a shell
@@ -166,14 +172,16 @@ The direct `ssh:<destination>` form and saved SSH targets run the installed
 `~/.local/bin/santty` helper on the destination Mac using noninteractive SSH.
 They send JSON over stdin. They require an existing trusted login and use
 **that login's local CLI permissions** across the app, including the sidebar.
-For workspace-limited access use the daemon bridge instead. A remote Mac
+For machine-limited access use the daemon bridge instead. A remote Mac
 must have one discoverable app or an inherited local control socket.
 
 ### Paired Relay access
 
 Use a daemon with [Relay configured](relay-self-hosting.md). Enable
-**Include paired Relay devices** for the intended workspace. This extends
-its daemon permissions to **all devices paired to that daemon** over Relay.
+**Include paired Relay devices** for the intended remote machine, or
+**Share local workspaces with paired Relay devices** for this Mac. Local
+Relay sharing requires a new opt-in after upgrading from workspace grants.
+This extends the daemon permissions to **all devices paired to that daemon** over Relay.
 Pair only trusted devices. Pairing also authorizes the existing mobile APIs.
 On the controlling machine, pipe a fresh pairing payload from that daemon
 through a trusted channel into the CLI.

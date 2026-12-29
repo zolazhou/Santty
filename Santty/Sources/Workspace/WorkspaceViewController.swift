@@ -6140,8 +6140,10 @@ extension WorkspaceViewController {
 // Explicit-target operations shared by GUI actions and the authorized CLI router.
 // Kept in this file so the controller's presentation and ownership stay private.
 extension WorkspaceViewController {
-    var cliWorkspaces: [CLIWorkspaceGrant] {
-        localWorkspaceStates.map { CLIWorkspaceGrant(id: $0.id, name: $0.name, remote: $0.remote) }
+    var cliMachines: [String?: CLIMachineGrant] {
+        Dictionary(grouping: localWorkspaceStates, by: { $0.remote?.id }).mapValues { states in
+            CLIMachineGrant(remote: states.first?.remote, workspaceIDs: Set(states.map(\.id)))
+        }
     }
 
     func cliWorkspaceID(for request: CLIRequest) -> UUID? {
