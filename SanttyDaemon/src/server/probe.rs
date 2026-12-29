@@ -22,7 +22,9 @@ impl Probes {
             .clone();
         let value = cell
             .get_or_init(|| async {
-                match timeout(Duration::from_secs(15), discover(server, &provider)).await {
+                // Hermes may need to bring up its local gateway before session/new.
+                let seconds = if provider == "hermes" { 35 } else { 15 };
+                match timeout(Duration::from_secs(seconds), discover(server, &provider)).await {
                     Ok(v) => v.map_err(|e| e.to_string()),
                     Err(_) => Err("Model probe timed out".into()),
                 }
@@ -75,5 +77,7 @@ async fn discover(server: &Server, id: &str) -> Result<Value> {
 }
 async fn probe(child: &mut Child, kind: &Kind, cwd: &str) -> Result<Vec<NativeAgentModelInfo>> {
     let mut adapter = santtyd::adapters::Adapter::new(child, kind.clone())?;
-    adapter.discover(cwd, VERSION).await
+    let models = adapter.discover(cwd, VERSION).await;
+    adapter.close_session().await;
+    models
 }

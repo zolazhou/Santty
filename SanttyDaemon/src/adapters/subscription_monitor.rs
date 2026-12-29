@@ -4,6 +4,10 @@ use santty_daemon_proto::{SwiftRefDate, UnixSecsF64};
 use std::time::{SystemTime, UNIX_EPOCH};
 impl Adapter {
     pub async fn refresh_usage(&mut self) -> Result<()> {
+        // Hermes pushes usage_update and does not implement quota/status.
+        if self.hermes {
+            return Ok(());
+        }
         let method = match self.kind {
             Kind::CodexAppServer => "account/rateLimits/read",
             Kind::Acp => "quota/status",

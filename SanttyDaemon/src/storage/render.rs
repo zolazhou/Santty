@@ -105,6 +105,7 @@ fn render(t: &PersistedAgentTurn, num: i64, details: bool) -> String {
             "codex" => "Codex",
             "claude-acp" => "Claude Code",
             "pi" => "Pi",
+            "hermes" => "Hermes Agent",
             s => s,
         };
         heading += &format!(" ({name})")

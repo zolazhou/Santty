@@ -17,7 +17,15 @@ use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio_util::codec::{FramedRead, FramedWrite, LinesCodec};
 
+struct PendingModel {
+    id: Value,
+    model: String,
+    deadline: tokio::time::Instant,
+}
+
 pub struct Adapter {
+    hermes: bool,
+    pending_model: Option<PendingModel>,
     kind: Kind,
     input: FramedWrite<ChildStdin, LinesCodec>,
     output: FramedRead<ChildStdout, LinesCodec>,
@@ -47,7 +55,7 @@ fn acp_mode_id<'a>(modes: &'a [Value], mode: &NativeAgentPermissionMode) -> Opti
     use NativeAgentPermissionMode::*;
     let names: &[&str] = match mode {
         Ask => &["default", "ask"],
-        AutoEdit => &["acceptEdits", "autoEdit", "accept-edits"],
+        AutoEdit => &["acceptEdits", "autoEdit", "accept-edits", "accept_edits"],
         Auto => &["auto"],
         FullAccess => &["bypassPermissions", "fullAccess", "yolo"],
     };
@@ -57,9 +65,22 @@ fn acp_mode_id<'a>(modes: &'a [Value], mode: &NativeAgentPermissionMode) -> Opti
         .find(|id| names.contains(id))
 }
 
+pub fn supported_mode(
+    choices: &[NativeAgentPermissionMode],
+    requested: NativeAgentPermissionMode,
+) -> NativeAgentPermissionMode {
+    if choices.is_empty() || choices.contains(&requested) {
+        requested
+    } else {
+        NativeAgentPermissionMode::Ask
+    }
+}
+
 impl Adapter {
     pub fn new(child: &mut Child, kind: Kind) -> Result<Self> {
         Ok(Self {
+            hermes: false,
+            pending_model: None,
             kind,
             input: FramedWrite::new(
                 child.stdin.take().context("missing provider stdin")?,
@@ -111,18 +132,42 @@ impl Adapter {
     }
     pub fn configure(
         &mut self,
+        provider: &str,
         resume: Option<String>,
         model: Option<String>,
         effort: Option<String>,
         mode: NativeAgentPermissionMode,
         skills: HashSet<String>,
     ) {
+        self.hermes = matches!(self.kind, Kind::Acp) && provider == "hermes";
         self.resume = resume;
         self.selected = model;
         self.effort = effort;
         self.mode = mode;
         self.skills = skills;
     }
+    pub fn permission_mode(&self) -> NativeAgentPermissionMode {
+        self.mode.clone()
+    }
+
+    pub fn model_pending(&self) -> bool {
+        self.pending_model.is_some()
+    }
+
+    // Hermes owns the gateway. Release only this ACP viewer, including after discovery.
+    pub async fn close_session(&mut self) {
+        if self.hermes
+            && self.init["agentCapabilities"]["sessionCapabilities"]["close"].is_object()
+            && let Some(sid) = string(&self.session["sessionId"])
+        {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                self.request("session/close", json!({"sessionId":sid})),
+            )
+            .await;
+        }
+    }
+
     fn policy(&self) -> (&'static str, &'static str, &'static str) {
         use NativeAgentPermissionMode::*;
         match self.mode {
@@ -132,6 +177,11 @@ impl Adapter {
         }
     }
     async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let guarded_model = if self.hermes && method == "session/set_model" {
+            string(&params["modelId"])
+        } else {
+            None
+        };
         let id = self.send(method, params).await?;
         loop {
             let line = self.output.next().await.context("Provider closed")??;
@@ -140,6 +190,12 @@ impl Adapter {
                 && msg.get("method").is_none()
                 && msg["type"] != "extension_ui_request"
             {
+                if self.hermes && method == "session/new" && msg.get("error").is_some() {
+                    // Gateway diagnostics can include commands, paths or credentials.
+                    anyhow::bail!(
+                        "Hermes could not create a session. Check the gateway and run hermes-acp --setup if needed"
+                    );
+                }
                 ensure!(
                     msg.get("error").is_none() && msg["success"] != false,
                     "Provider rejected request"
@@ -162,7 +218,21 @@ impl Adapter {
                     self.deferred.len() < 256,
                     "Too many pending provider messages"
                 );
+                // A guarded Hermes model change waits for an approval on this same
+                // connection. Hand the reader back to the session loop so the client
+                // can answer it. Only the final provider reply commits the model.
+                let approval = msg["method"] == "session/request_permission"
+                    && msg.get("id").is_some()
+                    && msg["params"]["sessionId"] == self.session["sessionId"];
                 self.deferred.push_back(msg);
+                if approval && let Some(model) = guarded_model {
+                    self.pending_model = Some(PendingModel {
+                        id,
+                        model,
+                        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(120),
+                    });
+                    return Ok(Value::Null);
+                }
             } else {
                 ensure!(
                     msg.get("method").is_none() || msg.get("id").is_none(),
@@ -180,7 +250,16 @@ impl Adapter {
         let client = json!({"name":"Santty","version":version});
         let raw = match self.kind {
             Kind::Acp => {
-                self.init=self.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":client})).await?;
+                self.init = self
+                    .request(
+                        "initialize",
+                        json!({
+                            "protocolVersion":1, "clientCapabilities":{"elicitation":{"form":{}}},
+                            "clientInfo":client
+                        }),
+                    )
+                    .await?;
+                self.hermes |= self.init["agentInfo"]["name"] == "hermes-agent";
                 if let Some(sid) = self.resume.clone() {
                     let caps = &self.init["agentCapabilities"];
                     let method = if caps["sessionCapabilities"]["resume"].is_object() {
@@ -188,13 +267,32 @@ impl Adapter {
                     } else {
                         "session/load"
                     };
-                    if let Ok(mut result) = self
+                    match self
                         .request(method, json!({"cwd":cwd,"sessionId":sid,"mcpServers":[]}))
                         .await
                     {
-                        result["sessionId"] = json!(sid);
-                        self.session = result;
-                        self.resumed = true;
+                        Ok(mut result) => {
+                            if self.hermes {
+                                ensure!(
+                                    result.is_object()
+                                        && result.get("sessionId").is_none_or(|id| id == &sid),
+                                    "Hermes returned an invalid session identity"
+                                );
+                            }
+                            ensure!(
+                                result.is_object() || result.is_null(),
+                                "Invalid session response"
+                            );
+                            result["sessionId"] = json!(sid);
+                            self.session = result;
+                            self.resumed = true;
+                        }
+                        Err(e) if self.hermes => {
+                            return Err(e.context(
+                                "Could not restore Hermes session. Check the gateway and retry",
+                            ));
+                        }
+                        Err(_) => {}
                     }
                 }
                 if !self.resumed {
@@ -254,8 +352,12 @@ impl Adapter {
                     match self.session["modes"]["availableModes"].as_array() {
                         Some(modes) => [Ask, AutoEdit, Auto, FullAccess]
                             .into_iter()
+                            .filter(|mode| !self.hermes || matches!(mode, Ask | AutoEdit))
                             .filter(|mode| acp_mode_id(modes, mode).is_some())
                             .collect(),
+                        // Hermes modes control edits only. "dont_ask" never means
+                        // unrestricted shell access, even on older releases.
+                        None if self.hermes => vec![Ask],
                         None => vec![Ask, AutoEdit, FullAccess],
                     },
                 )
@@ -305,6 +407,9 @@ impl Adapter {
                 )
             }
         };
+        // Set the policy before a model pick can enter interactive approval.
+        self.set_mode(supported_mode(&modes, self.mode.clone()))
+            .await?;
         if let Some(model) = requested
             && self.selected.as_ref() != Some(&model)
         {
@@ -316,7 +421,9 @@ impl Adapter {
             serverName: name,
             serverVersion: server_version,
             capabilities: NativeAgentCapabilities {
-                supportsResume: !acp || caps["loadSession"] == true,
+                supportsResume: !acp
+                    || caps["loadSession"] == true
+                    || caps["sessionCapabilities"]["resume"].is_object(),
                 supportsSessionList: codex,
                 supportsImageInput: codex || caps["promptCapabilities"]["image"] == true,
                 supportsModelSelection: !models.is_empty(),
