@@ -627,6 +627,67 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(stopCount, 0)
     }
 
+    func testRemoteHermesRestoresAfterColdMachineLookup() async throws {
+        try await checkRemoteHermesRestore(retry: false)
+    }
+
+    func testRemoteHermesRetriesMissingMachineWithoutLosingHistory() async throws {
+        try await checkRemoteHermesRestore(retry: true)
+    }
+
+    private func checkRemoteHermesRestore(retry: Bool) async throws {
+        let remote = HerdrRemote(id: UUID().uuidString, name: "zpc")
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = HerdrCoreClient()
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        var saved = AgentThreadCoreState(providerID: .hermes, workingDirectory: "/home/dev")
+        saved.turns = [AgentTurn(id: "one", providerID: .hermes, userText: "saved", status: .completed(.endTurn))]
+        try await store.saveThread(saved.snapshotForPersistence())
+        let adapter = ControlledIntegrationAdapter(providerID: .hermes)
+        let service = MockAgentService(threadStore: store, adapterFactory: { _ in adapter })
+        var available = false
+        var successfulLookups = 0
+        workspace.remoteNativeAgentSessionServiceForTesting = { requested in
+            XCTAssertEqual(requested.id, remote.id)
+            if available {
+                successfulLookups += 1
+                return service
+            }
+            return SanttyAgentServiceRegistry.shared.service(for: requested, machines: [])
+        }
+        let pane = workspace.makeAgentSessionPaneController(
+            providerID: .hermes, workingDirectory: saved.workingDirectory, remote: remote,
+            threadID: saved.threadID, resumeSessionID: "original"
+        )
+        available = !retry
+        pane.startIfNeeded()
+        if retry {
+            for _ in 0..<100 {
+                if case .failed = pane.state.connectionState { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard case let .failed(message) = pane.state.connectionState else {
+                return XCTFail("Expected missing machine")
+            }
+            XCTAssertTrue(message.contains("zpc"))
+            XCTAssertFalse(message.contains("hermes-acp"), message)
+            available = true
+            let view = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+            view.timelineView.onRetryConnection?()
+        }
+        for _ in 0..<100 {
+            if case .ready = pane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(pane.state.connectionState, .ready(sessionID: "original"))
+        XCTAssertEqual(successfulLookups, 1)
+        XCTAssertEqual(pane.state.threadID, saved.threadID)
+        XCTAssertEqual(pane.state.turns.map(\.id), ["one"])
+        let starts = await adapter.startCount
+        XCTAssertEqual(starts, 1)
+        try await pane.closeHandle.finish(.detach)
+    }
+
     func testRemoteWorkspaceNativeAgentIsolationAndBackgroundAggregation() async throws {
         // 1. Remote launchSpec must never include local Mac executable override or local CLI socket.
         let settings = NativeAgentSettingsStore(defaults: UserDefaults(suiteName: "santty-remote-test-\(UUID().uuidString)")!)

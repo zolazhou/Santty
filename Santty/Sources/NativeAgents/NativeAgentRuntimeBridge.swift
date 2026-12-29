@@ -140,7 +140,7 @@ final class UnavailableRemoteAgentSessionService: AgentSessionService, Sendable 
         self.reason = reason
     }
 
-    private func unavailableError() -> AgentTransportError {
+    func unavailableError() -> AgentTransportError {
         AgentTransportError("Remote agent on \(remoteName) is unavailable: \(reason)", kind: .closed)
     }
 
@@ -232,7 +232,7 @@ final class SanttyAgentServiceRegistry {
         guard let machine = machines.first(where: { $0.id == remote.id }) else {
             return UnavailableRemoteAgentSessionService(
                 remoteName: remote.name,
-                reason: "Machine profile '\(remote.name)' is not connected in hc. Check Settings → Herdr or run `hc machine list`."
+                reason: "Could not find the saved machine profile '\(remote.name)'. Check Settings → Herdr or run `hc machine ls`."
             )
         }
         if machine.via == true {
@@ -262,6 +262,19 @@ final class SanttyAgentServiceRegistry {
         ))
         remoteClients[remote.id] = (target: sshTarget, client: client)
         return client
+    }
+
+    /// A restored pane can be created before Herdr has published its first machine list.
+    func resolveRemoteService(for remote: HerdrRemote, using core: HerdrCoreClient) async -> any AgentSessionService {
+        if !core.machines.contains(where: { $0.id == remote.id }) {
+            // connection() shares the in-flight handshake and installs the initial machine list.
+            if core.details == nil {
+                _ = try? await core.connection()
+            } else {
+                _ = try? await core.configuredMachines()
+            }
+        }
+        return service(for: remote, machines: core.machines)
     }
 
     func sshTarget(

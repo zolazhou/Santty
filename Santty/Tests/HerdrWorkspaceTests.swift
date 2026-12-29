@@ -134,6 +134,16 @@ final class HerdrWorkspaceTests: XCTestCase {
         let added = try await command(local, ["machine", "add", "--name", "box", "--via", quote(via.path)])
         let machine = try JSONDecoder().decode(HerdrRemote.self, from: added)
         let client = HerdrCoreClient(executable: executable, environment: local)
+        // Cold Native Agent lookup must wait for machine.list and respect the actual transport.
+        XCTAssertTrue(client.machines.isEmpty)
+        let registry = SanttyAgentServiceRegistry.shared
+        let service = await registry.resolveRemoteService(for: machine, using: client)
+        let unsupported = try XCTUnwrap(service as? UnavailableRemoteAgentSessionService)
+        XCTAssertTrue(unsupported.unavailableError().message.contains("via"))
+        let other = HerdrRemote(id: UUID().uuidString, name: machine.name)
+        let missing = await registry.resolveRemoteService(for: other, using: client)
+        let unavailable = try XCTUnwrap(missing as? UnavailableRemoteAgentSessionService)
+        XCTAssertTrue(unavailable.unavailableError().message.contains("hc machine ls"))
         client.startAgentMonitoring()
         defer { client.stopAgentMonitoring() }
         var workspace: WorkspaceViewController? = WorkspaceViewController()

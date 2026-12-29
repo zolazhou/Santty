@@ -1564,7 +1564,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             }
         }
         if let remote {
-            ensureRemoteDaemonMonitoring(for: remote)
+            configureRemoteAgentService(for: pane, remote: remote)
         }
         pane.updateAppearance()
         pane.onFocusRequest = { [weak self] paneID in
@@ -4208,13 +4208,32 @@ extension WorkspaceViewController {
         performClosePane(withID: id, in: tab, intent: .detach)
     }
 
-    func ensureRemoteDaemonMonitoring(for remote: HerdrRemote) {
+    private func configureRemoteAgentService(for pane: AgentSessionPaneController, remote: HerdrRemote) {
         guard remoteNativeAgentSessionServiceForTesting != nil
             || NSClassFromString("XCTestCase") == nil
         else { return }
-        guard remoteDaemonSessionsTasks[remote.id] == nil else { return }
+        guard let unavailable = pane.sessionService as? UnavailableRemoteAgentSessionService else {
+            ensureRemoteDaemonMonitoring(for: remote, service: pane.sessionService)
+            return
+        }
+        pane.prepareRemoteService { [weak self] in
+            guard let self, !self.isClosingWindow else { return unavailable }
+            let service: any AgentSessionService
+            if let factory = self.remoteNativeAgentSessionServiceForTesting {
+                service = factory(remote)
+            } else {
+                service = await SanttyAgentServiceRegistry.shared.resolveRemoteService(for: remote, using: self.herdrCoreClient)
+            }
+            if !Task.isCancelled, !(service is UnavailableRemoteAgentSessionService) {
+                self.ensureRemoteDaemonMonitoring(for: remote, service: service)
+            }
+            return service
+        }
+    }
+
+    private func ensureRemoteDaemonMonitoring(for remote: HerdrRemote, service: any AgentSessionService) {
+        guard !isClosingWindow, remoteDaemonSessionsTasks[remote.id] == nil else { return }
         let coreID = remote.id
-        let service = resolvedNativeAgentSessionService(for: remote)
         remoteDaemonSessionsTasks[coreID] = Task { @MainActor [weak self] in
             let stream = await service.subscribeRuntimeSessions()
             for await summaries in stream {

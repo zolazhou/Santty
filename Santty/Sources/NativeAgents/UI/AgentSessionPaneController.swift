@@ -341,7 +341,9 @@ final class AgentSessionPaneController: ScrollModePane {
     var isRemote: Bool { remote != nil }
     let state: AgentThreadState
     private let imageStore: AgentImageAttachmentStore
-    let sessionService: any AgentSessionService
+    private(set) var sessionService: any AgentSessionService
+    private var resolveRemoteService: (@MainActor () async -> any AgentSessionService)?
+    private var remoteServiceTask: Task<Void, Never>?
     private let settingsStore: NativeAgentSettingsStore
     private let container = AgentSessionHostView()
     private let fontSettingsDefaults: UserDefaults
@@ -417,6 +419,7 @@ final class AgentSessionPaneController: ScrollModePane {
                 guard let self else { return }
                 self.exitScrollMode()
                 self.isClosed = true
+                self.remoteServiceTask?.cancel()
                 self.closeAllPopovers()
                 self.completionSearchTask?.cancel()
                 await self.invalidateFileIndex()
@@ -700,6 +703,22 @@ final class AgentSessionPaneController: ScrollModePane {
             reasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort,
             permissionMode: state.permissionMode.rawValue
         )
+    }
+
+    /// Start discovery for background monitoring even if the tab has not been shown.
+    func prepareRemoteService(using resolve: @escaping @MainActor () async -> any AgentSessionService) {
+        guard !isClosed, remoteServiceTask == nil, sessionService is UnavailableRemoteAgentSessionService else { return }
+        resolveRemoteService = resolve
+        remoteServiceTask = Task { [weak self] in
+            let service = await resolve()
+            guard let self, !self.isClosed, !Task.isCancelled else { return }
+            self.remoteServiceTask = nil
+            self.sessionService = service
+            if !(service is UnavailableRemoteAgentSessionService) {
+                self.resolveRemoteService = nil
+                self.refreshGitStatus()
+            }
+        }
     }
 
     func startIfNeeded() {
@@ -2326,6 +2345,18 @@ final class AgentSessionPaneController: ScrollModePane {
 
     private func performConnect(forceReconnect: Bool = false) async {
         guard !isClosed, !Task.isCancelled else { return }
+        // Resolve before consuming the one-time history load. A missing profile must
+        // leave the saved thread and resume ID intact for Reconnect.
+        if let resolveRemoteService {
+            state.markConnecting()
+            prepareRemoteService(using: resolveRemoteService)
+            await remoteServiceTask?.value
+            guard !isClosed, !Task.isCancelled else { return }
+        }
+        if let unavailable = sessionService as? UnavailableRemoteAgentSessionService {
+            state.apply(.error(message: unavailable.unavailableError().localizedDescription, recoverable: false))
+            return
+        }
         var skippedHistory = false
         if needsInitialThreadLoad {
             let id = state.threadID
