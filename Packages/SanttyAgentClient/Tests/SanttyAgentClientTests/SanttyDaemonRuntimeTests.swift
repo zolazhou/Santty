@@ -151,6 +151,63 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         XCTAssertEqual(received, [event(3)])
     }
 
+    func testHermesReconnectUsesConfirmedModelAfterAcceptedRPC() async throws {
+        let id = UUID()
+        let hello = AgentDaemonInfo(daemonID: "test", protocolVersion: SanttyDaemonVersion.protocolVersion,
+            binaryVersion: SanttyDaemonVersion.binaryVersion, pid: 1, socketPath: "", isInProcess: false,
+            activeSessionCount: 0, runningTurnCount: 0, isDraining: false)
+        var state = AgentThreadCoreState(threadID: id, providerID: .hermes, workingDirectory: "/tmp")
+        state.sessionID = "native"
+        state.selectedModelID = "original"
+        let ensured = AgentSessionEnsureResponse(threadID: id, epoch: 1, latestSeq: 1, snapshot: state)
+        let payload = AgentSessionSubscribePayload(threadID: id, epoch: 1, latestSeq: 1, snapshot: nil, replayedEvents: [])
+        func line(_ value: some Encodable) throws -> String {
+            String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        }
+        for confirmed in [false, true] {
+            let output = tempDir.appendingPathComponent("reconnect-\(confirmed)")
+            let notification = SanttyDaemonRPCNotification(method: SanttyDaemonMethod.notifySessionEvent,
+                params: try SanttyDaemonWireCodec.encodeValue(AgentSessionEventEnvelope(
+                    threadID: id, epoch: 1, seq: 2, event: .modelChanged(modelID: "accepted", reasoningEffort: nil))))
+            // First process drops the transport after the acknowledgement. The next reports a swept session.
+            let client = SanttyDaemonClient(transport: .customStdio(executablePath: "/bin/sh", arguments: [
+                "-c", """
+                if [ ! -f "$1.started" ]; then
+                    : > "$1.started"
+                    read -r request && printf '%s\\n' "$2"
+                    read -r request && printf '%s\\n' "$3"
+                    read -r request && printf '%s\\n' "$4"
+                    read -r request && printf '%s\\n' "$5" '{"jsonrpc":"2.0","id":4,"result":{"ok":true}}'
+                    sleep 0.1
+                else
+                    read -r request && printf '%s\\n' "$6"
+                    read -r request && printf '%s\\n' "$7"
+                    read -r request && printf '%s\\n' "$request" > "$1"
+                    read -r request
+                fi
+                """, "fixture", output.path, try line(SanttyDaemonRPCSuccess(id: 1, result: hello)),
+                try line(SanttyDaemonRPCSuccess(id: 2, result: ensured)),
+                try line(SanttyDaemonRPCSuccess(id: 3, result: payload)), confirmed ? try line(notification) : "",
+                try line(SanttyDaemonRPCSuccess(id: 5, result: hello)),
+                try line(SanttyDaemonRPCResponse(id: 6, error: .init(message: "closed", kind: "closed")))
+            ]))
+            defer { Task { await client.disconnect() } }
+            _ = try await client.ensureSession(.init(threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .hermes)),
+                                                     workingDirectory: "/tmp", modelID: "unapproved"))
+            let sub = try await client.subscribeSession(threadID: id, epoch: 1, afterSeq: 1)
+            try await client.setModel(threadID: id, modelID: "requested", reasoningEffort: nil)
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: output.path) {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            await client.disconnect()
+            struct Reconnect: Decodable { let params: AgentSessionEnsureRequest }
+            let request = try JSONDecoder().decode(Reconnect.self, from: Data(contentsOf: output)).params
+            XCTAssertEqual(request.modelID, confirmed ? "accepted" : "original")
+            XCTAssertEqual(request.resumeSessionID, "native")
+            withExtendedLifetime(sub) {}
+        }
+    }
+
     func testHomePathsDefaultAndEnvironmentOverrides() {
         let defaultHome = SanttyHomePaths.homeDirectory(environment: [:])
         XCTAssertEqual(defaultHome.lastPathComponent, ".santty")
@@ -198,6 +255,62 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
             SanttyDaemonPaths.defaultThreadStoreDirectory(environment: explicitOverrideEnv).path,
             "/tmp/override-threads"
         )
+    }
+
+    @MainActor
+    func testHermesStartupAndBetweenTurnApprovalDoNotChangeHistory() throws {
+        let spec = try XCTUnwrap(AgentProviderLaunchSpec.builtIn(for: .hermes))
+        XCTAssertEqual(spec.providerID.rawValue, "hermes")
+        XCTAssertEqual(spec.executableName, "hermes-acp")
+        XCTAssertEqual(spec.defaultArguments, [])
+        XCTAssertEqual(spec.protocolKind, .acp)
+        var state = AgentThreadCoreState(providerID: .codex, workingDirectory: "/tmp", permissionMode: .fullAccess)
+        XCTAssertTrue(state.prepareProviderSwitch(to: .hermes))
+        XCTAssertEqual(state.permissionMode, .ask)
+        XCTAssertTrue(state.availablePermissionModes.isEmpty)
+        XCTAssertEqual(AgentSessionSwitchProviderRequest(threadID: state.threadID, launchSpec: spec,
+                                                         permissionMode: .fullAccess).permissionMode, .ask)
+        state.apply(.sessionReady(sessionID: "original", serverName: "hermes-agent", serverVersion: nil,
+                                  capabilities: .init(supportsResume: true, supportsPermissionModes: true,
+                                                      supportedPermissionModes: [.ask, .autoEdit, .fullAccess]),
+                                  models: [.init(id: "new"), .init(id: "old")],
+                                  selectedModelID: "old", selectedReasoningEffort: nil))
+        XCTAssertEqual(state.availablePermissionModes, [.ask, .autoEdit])
+        XCTAssertFalse(state.updatePermissionMode(.fullAccess))
+        XCTAssertTrue(state.updatePermissionMode(.autoEdit))
+        var change = HermesModelChange()
+        let request = AgentApprovalRequest(id: "1", toolCallID: nil, title: "Switch?", detail: nil, kind: .other,
+            options: [.init(id: "allow_session", label: "Session", kind: .allowAlways),
+                      .init(id: "allow_always", label: "Always", kind: .allowAlways),
+                      .init(id: "reject", label: "Deny", kind: .rejectOnce)])
+        for round in 0...1 {
+            if round == 1 {
+                state.beginUserTurn(turnID: "t", text: "hello")
+                state.apply(.turnCompleted(turnID: "t", stopReason: .endTurn, usage: nil))
+            }
+            let before = state.turns
+            state.apply(.approvalRequested(request))
+            XCTAssertFalse(state.isBusy)
+            XCTAssertTrue(change.blocksActions(in: state))
+            XCTAssertEqual(state.pendingApprovals.first?.options.map(\.id), ["allow_session", "allow_always", "reject"])
+            let denial = AgentSessionEvent.approvalResolved(requestID: "1", decision: .selected(optionID: "reject"))
+            change.receive(denial, before: state)
+            state.apply(denial)
+            change.receive(.notice("Denied"), before: state)
+            state.apply(.notice("Denied"))
+            XCTAssertEqual(change.notice, "Denied")
+            XCTAssertFalse(change.blocksActions(in: state))
+            XCTAssertEqual(state.selectedModelID, "old")
+            XCTAssertEqual(state.turns, before)
+        }
+        let persisted = state.snapshotForPersistence()
+        state.restore(from: persisted)
+        XCTAssertEqual(state.resumableNativeSessionID(for: .hermes), "original")
+        state.apply(.approvalRequested(request))
+        state.apply(.disconnected(reason: "Timed out"))
+        XCTAssertFalse(state.hasPendingInteraction)
+        XCTAssertEqual(state.providerBindings[.hermes]?.nativeSessionID, "original")
+        XCTAssertEqual(state.turns.count, 1)
     }
 
     func testNoticeWhenIdleDoesNotMakeSessionBusy() {

@@ -159,6 +159,14 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
     private var thinkingRowViews: [AgentThinkingLevelRowView] = []
     private let thinkingEmptyLabel = NSTextField(labelWithString: "Default")
 
+    private var favorites = Set<AgentModelFavorite>()
+    var onSetFavorite: ((AgentModelFavorite, Bool) -> Void)?
+
+    func updateFavorites(_ favorites: [AgentModelFavorite]) {
+        self.favorites = Set(favorites)
+        rebuildDisplayedEntries(preserveHighlight: true)
+    }
+
     var onRequestProbeProvider: ((NativeAgentProviderID) -> Void)?
     var onCommit: ((NativeAgentProviderID, String?, String?) -> Void)?
     var onCancel: (() -> Void)?
@@ -184,7 +192,8 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
         unavailableReasonByProvider: [NativeAgentProviderID: String] = [:],
         isBusy: Bool = false
     ) {
-        var resolvedProviders = providers
+        var seen = Set<NativeAgentProviderID>()
+        var resolvedProviders = providers.filter { seen.insert($0.id).inserted }
         if !resolvedProviders.contains(where: { $0.id == activeProviderID }) {
             let fallback = NativeAgentProviderDescriptor.builtIn(for: activeProviderID)
                 ?? NativeAgentProviderDescriptor(
@@ -491,8 +500,10 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
 
         if trimmed.isEmpty {
             if let descriptor = providersByID[selectedProviderID] {
-                let models = modelsByProvider[selectedProviderID] ?? []
-                displayedEntries = models.map { Entry(provider: descriptor, model: $0) }
+                let models = unavailableReasonByProvider[selectedProviderID] == nil ? modelsByProvider[selectedProviderID] ?? [] : []
+                let starred = Set(favorites.filter { $0.providerID == selectedProviderID }.map(\.modelID))
+                displayedEntries = models.sorted { starred.contains($0.id) && !starred.contains($1.id) }
+                    .map { Entry(provider: descriptor, model: $0) }
             } else {
                 displayedEntries = []
             }
@@ -681,7 +692,7 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
             return
         }
         // Allow switching to an empty/unprobed non-active provider on Return when not searching.
-        if !isGlobalSearchActive, !isBusy, selectedProviderID != activeProviderID {
+        if !isGlobalSearchActive, !isBusy, selectedProviderID != activeProviderID, unavailableReasonByProvider[selectedProviderID] == nil {
             onCommit?(selectedProviderID, nil, nil)
         }
     }
@@ -1029,7 +1040,11 @@ final class AgentModelPickerView: NSView, NSTableViewDataSource, NSTableViewDele
             ?? AgentModelPickerRowCell()
         cell.identifier = AgentModelPickerRowCell.reuseID
         let isActive = (entry.provider.id == activeProviderID && entry.model.id == activeModelID)
+        let favorite = AgentModelFavorite(providerID: entry.provider.id, modelID: entry.model.id)
+        let isFavorite = favorites.contains(favorite)
+        cell.onFavorite = { [weak self] in self?.onSetFavorite?(favorite, !isFavorite) }
         cell.configure(
+            isFavorite: isFavorite,
             provider: entry.provider,
             model: entry.model,
             shortcutIndex: row < 9 ? (row + 1) : nil,
@@ -1208,6 +1223,10 @@ private final class AgentModelPickerRowCell: NSTableCellView {
     private let bgView = FlippedContainerView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
+    private let favoriteButton = NSButton(title: "", target: nil, action: nil)
+    var onFavorite: (() -> Void)?
+    @objc private func toggleFavorite() { onFavorite?() }
+
     private let shortcutBadge = FlippedContainerView()
     private let shortcutLabel = NSTextField(labelWithString: "")
     private var isActiveRow = false
@@ -1229,6 +1248,12 @@ private final class AgentModelPickerRowCell: NSTableCellView {
         titleLabel.maximumNumberOfLines = 1
         bgView.addSubview(titleLabel)
 
+        favoriteButton.isBordered = false
+        favoriteButton.refusesFirstResponder = true
+        favoriteButton.target = self
+        favoriteButton.action = #selector(toggleFavorite)
+        bgView.addSubview(favoriteButton)
+
         shortcutBadge.wantsLayer = true
         shortcutBadge.layer?.cornerRadius = 5
         shortcutBadge.layer?.borderWidth = 1
@@ -1243,12 +1268,18 @@ private final class AgentModelPickerRowCell: NSTableCellView {
     required init?(coder: NSCoder) { nil }
 
     func configure(
+        isFavorite: Bool,
         provider: NativeAgentProviderDescriptor,
         model: NativeAgentModelInfo,
         shortcutIndex: Int?,
         isActive: Bool,
         isHighlighted: Bool
     ) {
+        let action = isFavorite ? "Remove from favorites" : "Add to favorites"
+        favoriteButton.image = NSImage(systemSymbolName: isFavorite ? "star.fill" : "star", accessibilityDescription: action)
+        favoriteButton.toolTip = action
+        favoriteButton.setAccessibilityLabel("\(action) · \(model.displayName)")
+        favoriteButton.contentTintColor = isFavorite ? .systemYellow : .secondaryLabelColor
         isActiveRow = isActive
         isHighlightedRow = isHighlighted
         iconView.image = AgentProviderIconBadge.iconImage(for: provider, size: 18)
@@ -1329,12 +1360,13 @@ private final class AgentModelPickerRowCell: NSTableCellView {
             rightLimit = bgView.bounds.width - 10
         }
 
+        favoriteButton.frame = NSRect(x: rightLimit - 22, y: (h - 22) / 2, width: 22, height: 22)
         let textX = iconView.frame.maxX + 9
         let labelH: CGFloat = 19
         titleLabel.frame = NSRect(
             x: textX,
             y: floor((h - labelH) / 2),
-            width: max(20, rightLimit - textX),
+            width: max(20, favoriteButton.frame.minX - 4 - textX),
             height: labelH
         )
     }
@@ -1534,11 +1566,12 @@ final class AgentPermissionPickerPopoverController: NSObject {
     init(
         currentMode: NativeAgentPermissionMode,
         availableModes: [NativeAgentPermissionMode] = NativeAgentPermissionMode.allCases,
+        providerID: NativeAgentProviderID? = nil,
         previousFirstResponder: NSResponder?,
         onSelect: @escaping (NativeAgentPermissionMode) -> Void,
         onClose: @escaping () -> Void = {}
     ) {
-        self.pickerView = AgentPermissionPickerView(currentMode: currentMode, modes: availableModes)
+        self.pickerView = AgentPermissionPickerView(currentMode: currentMode, modes: availableModes, providerID: providerID)
         super.init()
 
         let controller = AgentFloatingPanelController(
@@ -1595,7 +1628,7 @@ private final class AgentPermissionPickerView: NSView {
         NSSize(width: 288, height: max(88, 34 + CGFloat(modes.count) * 44 + 10))
     }
 
-    init(currentMode: NativeAgentPermissionMode, modes: [NativeAgentPermissionMode]) {
+    init(currentMode: NativeAgentPermissionMode, modes: [NativeAgentPermissionMode], providerID: NativeAgentProviderID?) {
         let resolvedModes = modes.isEmpty ? NativeAgentPermissionMode.standardWithoutAuto : modes
         self.modes = resolvedModes
         self.activeMode = currentMode
@@ -1614,7 +1647,7 @@ private final class AgentPermissionPickerView: NSView {
         addSubview(hintLabel)
 
         for (idx, mode) in modes.enumerated() {
-            let row = AgentPermissionRowView(mode: mode, isActive: mode == activeMode)
+            let row = AgentPermissionRowView(mode: mode, isActive: mode == activeMode, providerID: providerID)
             row.onClick = { [weak self] in
                 self?.selectedIndex = idx
                 self?.confirm()
@@ -1691,7 +1724,7 @@ private final class AgentPermissionRowView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(mode: NativeAgentPermissionMode, isActive: Bool) {
+    init(mode: NativeAgentPermissionMode, isActive: Bool, providerID: NativeAgentProviderID?) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 7
@@ -1702,7 +1735,7 @@ private final class AgentPermissionRowView: NSView {
         titleLabel.textColor = SanttyColors.textPrimary
         addSubview(titleLabel)
 
-        subtitleLabel.stringValue = Self.subtitle(for: mode)
+        subtitleLabel.stringValue = mode.subtitle(for: providerID)
         subtitleLabel.font = typography.bodyFont(ofSize: 11, weight: .regular)
         subtitleLabel.textColor = SanttyColors.textSecondary
         addSubview(subtitleLabel)
@@ -1718,10 +1751,6 @@ private final class AgentPermissionRowView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    private static func subtitle(for mode: NativeAgentPermissionMode) -> String {
-        mode.subtitle
-    }
 
     override func layout() {
         super.layout()

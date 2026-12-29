@@ -91,7 +91,7 @@ public struct AgentSessionEnsureRequest: Codable, Sendable, Equatable {
         self.resumeSessionID = resumeSessionID
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
-        self.permissionMode = permissionMode
+        self.permissionMode = launchSpec.providerID == .hermes && permissionMode != .autoEdit ? .ask : permissionMode
         self.initialThread = initialThread
     }
 }
@@ -203,7 +203,7 @@ public struct AgentSessionSwitchProviderRequest: Codable, Sendable, Equatable {
         self.launchSpec = launchSpec
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
-        self.permissionMode = permissionMode
+        self.permissionMode = launchSpec.providerID == .hermes && permissionMode != .autoEdit ? .ask : permissionMode
     }
 }
 
@@ -332,6 +332,11 @@ public struct AgentProviderAvailability: Codable, Sendable, Equatable, Identifia
     public let installed: Bool
     public let resolvedExecutablePath: String?
     public let isManagedAdapter: Bool
+
+    public func unavailableReason(on host: String) -> String {
+        let reason = "\(displayName) ('\(executableName)') is not installed on \(host)."
+        return providerID == .hermes ? reason + " Install hermes-acp there and run hermes-acp --check or hermes-acp --setup." : reason
+    }
 
     public init(
         providerID: NativeAgentProviderID,

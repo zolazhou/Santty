@@ -1744,6 +1744,7 @@ final class AgentComposerView: NSView {
     private let sendButton = NSButton(title: "", target: nil, action: nil)
 
     private var hasContextUsage = false
+    var actionsBlocked = false
     private var isBusy = false
     private var paneDragActive = false
     private var composerCardDragActive = false
@@ -2824,6 +2825,9 @@ final class AgentComposerView: NSView {
 
         // Send / Stop button
         isBusy = state.isBusy
+        modelPill.isEnabled = !actionsBlocked
+        permissionPill.isEnabled = !actionsBlocked
+        sendButton.isEnabled = !actionsBlocked && (state.providerID != .hermes || state.core.isReady)
         updateSendButtonAppearance()
 
         needsLayout = true
@@ -3272,7 +3276,7 @@ final class AgentComposerView: NSView {
     }
 
     private func submitCurrentText() {
-        if isBusy { return }
+        guard !isBusy, sendButton.isEnabled else { return }
         let trimmed = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         let submittedAttachments = attachments

@@ -382,6 +382,8 @@ final class AgentSessionPaneController: ScrollModePane {
     private var lastCommandPaletteButtonDismissTime: CFAbsoluteTime = 0
     private var completionSearchTask: Task<Void, Never>?
     private var pendingResumeSessionID: String?
+    private var modelChange = HermesModelChange()
+    private var blocksActions: Bool { modelChange.blocksActions(in: state.core) }
     private var pendingModelID: String?
     private var pendingReasoningEffort: String?
     private var needsInitialThreadLoad: Bool
@@ -423,6 +425,7 @@ final class AgentSessionPaneController: ScrollModePane {
 
                 let targetThreadID = self.subscribedThreadID ?? self.state.threadID
                 let wasBusy = self.hasActiveTurn
+                let canCancel = self.state.isBusy && !self.blocksActions
                 let sharedWithOtherPane = self.isSessionSharedWithOtherPane?() == true
 
                 if intent == .detach, let pendingPrompt = self.promptTask {
@@ -438,7 +441,7 @@ final class AgentSessionPaneController: ScrollModePane {
                     // leave the backend session running uninterrupted inside santtyd.
                     break
                 case .terminate:
-                    if wasBusy {
+                    if canCancel {
                         try? await self.sessionService.cancelTurn(threadID: targetThreadID)
                     }
                     if wasBusy || !sharedWithOtherPane {
@@ -486,7 +489,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
     var providerID: NativeAgentProviderID { state.providerID }
     var hasActiveTurn: Bool {
-        state.isBusy || !state.pendingApprovals.isEmpty || !state.pendingQuestions.isEmpty
+        state.isBusy || state.core.hasPendingInteraction || blocksActions
     }
     var isLive: Bool {
         if case .ready = state.connectionState { return true }
@@ -629,7 +632,7 @@ final class AgentSessionPaneController: ScrollModePane {
             if let modelID, !modelID.isEmpty {
                 return NativeAgentModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
             }
-            if threadID == nil, resumeSessionID == nil {
+            if remote == nil, threadID == nil, resumeSessionID == nil {
                 return settingsStore.lastUsedModelSelection(for: providerID)
             }
             return nil
@@ -693,7 +696,7 @@ final class AgentSessionPaneController: ScrollModePane {
             providerID: state.providerID.rawValue,
             threadID: state.threadID,
             sessionID: state.sessionID ?? pendingResumeSessionID,
-            modelID: state.selectedModelID ?? pendingModelID,
+            modelID: state.providerID == .hermes ? state.selectedModelID : state.selectedModelID ?? pendingModelID,
             reasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort,
             permissionMode: state.permissionMode.rawValue
         )
@@ -762,7 +765,8 @@ final class AgentSessionPaneController: ScrollModePane {
         if attachments.isEmpty, handleDirectSlashCommand(trimmed) {
             return
         }
-        guard !state.isBusy else { return }
+        guard !hasActiveTurn else { return }
+        if state.providerID == .hermes, subscription == nil || !state.core.isReady { return }
 
         onProviderUsed?(state.providerID)
 
@@ -1139,6 +1143,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func cancelActiveTurn() {
+        guard !blocksActions else { return }
         let threadID = state.threadID
         let service = sessionService
         if subscription == nil {
@@ -1179,11 +1184,43 @@ final class AgentSessionPaneController: ScrollModePane {
         }
     }
 
+    private func watchModelChange() {
+        modelChange.begin { [weak self] in
+            guard let self else { return }
+            self.modelChange.finish()
+            self.state.apply(.disconnected(reason: "Hermes model approval timed out. Reconnect to retry."))
+            await self.unsubscribeFromService()
+        }
+    }
+
     func selectModel(_ modelID: String, reasoningEffort: String?) {
+        guard !blocksActions else { return }
+        if state.providerID == .hermes {
+            guard !state.isBusy else { return }
+            guard subscription != nil else {
+                pendingModelID = modelID
+                connect()
+                return
+            }
+            guard modelID != state.selectedModelID else { return }
+            watchModelChange()
+            syncViews(immediate: true)
+            let threadID = state.threadID
+            Task { [weak self, sessionService] in
+                do {
+                    try await sessionService.setModel(threadID: threadID, modelID: modelID, reasoningEffort: nil)
+                } catch {
+                    guard let self, self.state.threadID == threadID, self.modelChange.isPending else { return }
+                    self.modelChange.finish(notice: error.localizedDescription)
+                    self.syncViews(immediate: true)
+                }
+            }
+            return
+        }
         pendingModelID = modelID
         pendingReasoningEffort = reasoningEffort
         state.updateModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
-        settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: state.providerID)
+        if !isRemote { settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: state.providerID) }
         onStatePersistChange?(id)
         if subscription != nil {
             let threadID = state.threadID
@@ -1213,6 +1250,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func selectPermissionMode(_ mode: NativeAgentPermissionMode) {
+        guard !blocksActions else { return }
         let allowed = state.availablePermissionModes
         guard !allowed.isEmpty else { return }
         let resolved = allowed.contains(mode) ? mode : (allowed.contains(.ask) ? .ask : allowed[0])
@@ -1235,6 +1273,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func openModelPicker() {
+        guard !blocksActions else { return }
         if let existing = modelPickerPopover, existing.isShown {
             existing.close()
             return
@@ -1258,25 +1297,25 @@ final class AgentSessionPaneController: ScrollModePane {
         var modelsByProvider: [NativeAgentProviderID: [NativeAgentModelInfo]] = [:]
         var rememberedByProvider: [NativeAgentProviderID: NativeAgentModelSelection] = [:]
         for provider in providers {
-            if unavailableReasons[provider.id] == nil {
+            if !isRemote, unavailableReasons[provider.id] == nil {
                 let cached = settingsStore.cachedModels(for: provider.id)
                 if !cached.isEmpty {
                     modelsByProvider[provider.id] = cached
                 }
             }
-            if let remembered = settingsStore.lastUsedModelSelection(for: provider.id) {
+            if !isRemote, let remembered = settingsStore.lastUsedModelSelection(for: provider.id) {
                 rememberedByProvider[provider.id] = remembered
             }
         }
         if !state.availableModels.isEmpty {
             modelsByProvider[state.providerID] = state.availableModels
-            settingsStore.cacheModels(state.availableModels, for: state.providerID)
+            if !isRemote { settingsStore.cacheModels(state.availableModels, for: state.providerID) }
         }
 
         let popover = AgentModelPickerPopoverController(
             providers: providers,
             activeProviderID: state.providerID,
-            activeModelID: state.selectedModelID ?? pendingModelID,
+            activeModelID: restorationSnapshot.modelID,
             activeReasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort,
             modelsByProvider: modelsByProvider,
             rememberedSelectionByProvider: rememberedByProvider,
@@ -1302,18 +1341,37 @@ final class AgentSessionPaneController: ScrollModePane {
         if (modelsByProvider[state.providerID] ?? []).isEmpty, case .connecting = state.connectionState {
             popover.setProviderLoading(state.providerID, isLoading: true)
         }
+        popover.pickerView.onSetFavorite = { [weak popover, sessionService] favorite, enabled in
+            Task { @MainActor in
+                do {
+                    let catalog = try await sessionService.setModelFavorite(
+                        providerID: favorite.providerID, modelID: favorite.modelID, isFavorite: enabled
+                    )
+                    popover?.pickerView.updateFavorites(catalog.favorites)
+                } catch {
+                    NSSound.beep()
+                }
+            }
+        }
         modelPickerPopover = popover
         container.composerView.setModelPopoverOpen(true)
         popover.show(relativeTo: container.composerView.modelPickerAnchorView)
 
-        if let remote, remoteProviderAvailability == nil {
+        if let remote {
             refreshRemoteProviderAvailabilityInBackground(for: remote)
+        } else if settingsStore.launchSpec(for: .hermes)?.executableOverridePath == nil {
+            Task { [weak popover, sessionService] in
+                guard let entry = try? await sessionService.listAvailableProviders().first(where: { $0.providerID == .hermes }),
+                      !entry.installed else { return }
+                popover?.updateUnavailableReasons([.hermes: entry.unavailableReason(on: "this Mac")])
+            }
         }
 
         // Hydrate picker with server-managed catalog from santtyd (local or remote).
         Task { @MainActor [weak self, sessionService] in
             guard let self, let catalog = try? await sessionService.modelCatalog() else { return }
             guard !self.isClosed else { return }
+            self.modelPickerPopover?.pickerView.updateFavorites(catalog.favorites)
             for (pid, models) in catalog.typedModelsByProvider where !models.isEmpty {
                 if self.remote == nil {
                     self.settingsStore.cacheModels(models, for: pid)
@@ -1344,7 +1402,7 @@ final class AgentSessionPaneController: ScrollModePane {
                     ))
                 }
                 if !entry.installed {
-                    reasons[entry.providerID] = "\(entry.displayName) ('\(entry.executableName)') is not installed on \(remote.name)."
+                    reasons[entry.providerID] = entry.unavailableReason(on: remote.name)
                 }
             }
         }
@@ -1369,7 +1427,7 @@ final class AgentSessionPaneController: ScrollModePane {
         guard !isClosed, modelProbeTasks[providerID] == nil else { return }
         if providerID == state.providerID {
             if !state.availableModels.isEmpty {
-                settingsStore.cacheModels(state.availableModels, for: providerID)
+                if !isRemote { settingsStore.cacheModels(state.availableModels, for: providerID) }
                 modelPickerPopover?.updateModels(state.availableModels, for: providerID)
                 return
             }
@@ -1387,7 +1445,7 @@ final class AgentSessionPaneController: ScrollModePane {
                 modelPickerPopover?.updateModels(
                     [],
                     for: providerID,
-                    errorMessage: "\(entry.displayName) ('\(entry.executableName)') is not installed on \(remote.name)."
+                    errorMessage: entry.unavailableReason(on: remote.name)
                 )
                 return
             }
@@ -1416,7 +1474,9 @@ final class AgentSessionPaneController: ScrollModePane {
                 self.modelPickerPopover?.updateModels(
                     [],
                     for: providerID,
-                    errorMessage: error.localizedDescription
+                    errorMessage: providerID == .hermes
+                        ? "\(error.localizedDescription) Run hermes-acp --check on \(remote?.name ?? "this Mac")."
+                        : error.localizedDescription
                 )
             }
         }
@@ -1475,7 +1535,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func presentEmbeddedCommandPalette(_ page: CommandPalettePage, initialQuery: String = "") {
-        guard !isClosed else { return }
+        guard !isClosed, !blocksActions else { return }
         exitScrollMode()
         closeAllPopovers()
         paletteTrigger = nil
@@ -1666,6 +1726,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func openPermissionPicker() {
+        guard !blocksActions else { return }
         if let existing = permissionPickerPopover, existing.isShown {
             existing.close()
             return
@@ -1679,6 +1740,7 @@ final class AgentSessionPaneController: ScrollModePane {
         let popover = AgentPermissionPickerPopoverController(
             currentMode: state.permissionMode,
             availableModes: availableModes,
+            providerID: state.providerID,
             previousFirstResponder: container.composerView.textView,
             onSelect: { [weak self] mode in
                 self?.selectPermissionMode(mode)
@@ -1712,16 +1774,19 @@ final class AgentSessionPaneController: ScrollModePane {
         modelID: String? = nil,
         reasoningEffort: String? = nil
     ) async {
-        guard !isClosed, !state.isBusy, nextProvider != state.providerID else { return }
+        guard !isClosed, !hasActiveTurn, nextProvider != state.providerID else { return }
         await persistCurrentThreadNow()
+        guard !isClosed, !hasActiveTurn, nextProvider != state.providerID else { return }
 
         let rememberedMode = settingsStore.lastUsedPermissionMode(for: nextProvider)
         let targetSelection: NativeAgentModelSelection?
         if let modelID, !modelID.isEmpty {
             targetSelection = NativeAgentModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
-            settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: nextProvider)
+            if nextProvider != .hermes, !isRemote {
+                settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: nextProvider)
+            }
         } else {
-            targetSelection = settingsStore.lastUsedModelSelection(for: nextProvider)
+            targetSelection = isRemote || nextProvider == .hermes ? nil : settingsStore.lastUsedModelSelection(for: nextProvider)
         }
 
         guard let launchSpec = resolvedLaunchSpec(for: nextProvider) else {
@@ -1732,8 +1797,6 @@ final class AgentSessionPaneController: ScrollModePane {
 
         needsInitialThreadLoad = false
         onProviderUsed?(nextProvider)
-        pendingModelID = targetSelection?.modelID
-        pendingReasoningEffort = targetSelection?.reasoningEffort
 
         if subscription != nil {
             // Live session already exists in daemon/runtime: switch provider directly in place so all
@@ -1762,12 +1825,14 @@ final class AgentSessionPaneController: ScrollModePane {
         await cancelUITasksAndUnsubscribe()
         guard !isClosed else { return }
 
+        pendingModelID = targetSelection?.modelID
+        pendingReasoningEffort = targetSelection?.reasoningEffort
         state.prepareProviderSwitch(to: nextProvider)
         if let rememberedMode {
             state.updatePermissionMode(rememberedMode)
         }
         pendingResumeSessionID = state.resumableNativeSessionID(for: nextProvider)
-        if let targetSelection {
+        if nextProvider != .hermes, let targetSelection {
             state.updateModelSelection(
                 modelID: targetSelection.modelID,
                 reasoningEffort: targetSelection.reasoningEffort
@@ -1842,7 +1907,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func loadThreadAsync(id threadID: UUID) async {
-        guard !isClosed, !state.isBusy else { return }
+        guard !isClosed, !hasActiveTurn else { return }
         if threadID == state.threadID, !needsInitialThreadLoad {
             return
         }
@@ -1898,6 +1963,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func startNewSessionAsync(saveCurrent: Bool = true) async {
+        guard !blocksActions else { return }
         guard !isClosed else { return }
         if saveCurrent {
             await persistCurrentThreadNow()
@@ -1909,7 +1975,7 @@ final class AgentSessionPaneController: ScrollModePane {
                     reasoningEffort: state.selectedReasoningEffort ?? pendingReasoningEffort
                 )
             }
-            return settingsStore.lastUsedModelSelection(for: state.providerID)
+            return isRemote ? nil : settingsStore.lastUsedModelSelection(for: state.providerID)
         }()
         let oldThreadID = state.threadID
         let wasShared = isSessionSharedWithOtherPane?() == true
@@ -1925,7 +1991,7 @@ final class AgentSessionPaneController: ScrollModePane {
         }
         guard !isClosed else { return }
         state.resetForNewThread()
-        if let retainedModelSelection {
+        if state.providerID != .hermes, let retainedModelSelection {
             state.updateModelSelection(
                 modelID: retainedModelSelection.modelID,
                 reasoningEffort: retainedModelSelection.reasoningEffort
@@ -2167,6 +2233,10 @@ final class AgentSessionPaneController: ScrollModePane {
 
     private func approvePending(kind preferredKind: AgentApprovalOptionKind) {
         guard let pending = state.pendingApprovals.first else { return }
+        if preferredKind == .allowAlways, let exact = pending.options.first(where: { $0.kind == .allowAlways && $0.id == "allow_always" }) {
+            respondToApproval(requestID: pending.id, decision: .selected(optionID: exact.id))
+            return
+        }
         if let option = pending.options.first(where: { $0.kind == preferredKind })
             ?? (preferredKind == .allowAlways ? pending.options.first(where: { $0.kind == .allowOnce }) : nil) {
             respondToApproval(requestID: pending.id, decision: .selected(optionID: option.id))
@@ -2272,7 +2342,7 @@ final class AgentSessionPaneController: ScrollModePane {
                 syncViews(immediate: true)
             }
         }
-        if !skippedHistory, pendingModelID == nil, state.turns.isEmpty, pendingResumeSessionID == nil,
+        if !isRemote, !skippedHistory, pendingModelID == nil, state.turns.isEmpty, pendingResumeSessionID == nil,
            let remembered = settingsStore.lastUsedModelSelection(for: state.providerID) {
             pendingModelID = remembered.modelID
             pendingReasoningEffort = pendingReasoningEffort ?? remembered.reasoningEffort
@@ -2295,6 +2365,10 @@ final class AgentSessionPaneController: ScrollModePane {
                 SanttyAgentServiceRegistry.shared.recordRemoteProviders(availability, for: remote.id)
                 let currentInstalled = availability.first(where: { $0.providerID == state.providerID })?.installed ?? true
                 if !currentInstalled {
+                    if state.providerID == .hermes, let entry = availability.first(where: { $0.providerID == .hermes }) {
+                        state.apply(.error(message: entry.unavailableReason(on: remote.name), recoverable: false))
+                        return
+                    }
                     if state.turns.isEmpty, pendingResumeSessionID == nil {
                         if let firstInstalled = availability.first(where: \.installed) {
                             state.prepareProviderSwitch(to: firstInstalled.providerID)
@@ -2400,15 +2474,19 @@ final class AgentSessionPaneController: ScrollModePane {
                     if Task.isCancelled || self.isClosed { break }
                     self.handleIncomingEnvelope(env)
                 }
+                if !Task.isCancelled, !self.isClosed, self.state.providerID == .hermes, self.state.core.isReady {
+                    self.modelChange.finish()
+                    self.state.apply(.disconnected(reason: "Hermes could not resume this session. Retry to reconnect."))
+                }
             }
 
             resyncTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 for await payload in sub.resyncs {
                     if Task.isCancelled || self.isClosed { break }
-                    self.currentEpoch = payload.epoch
-                    self.lastSeenSeq = payload.latestSeq
                     if let snapshot = payload.snapshot {
+                        self.currentEpoch = payload.epoch
+                        self.lastSeenSeq = payload.latestSeq
                         self.applyRuntimeSnapshot(snapshot)
                     } else {
                         for env in payload.replayedEvents {
@@ -2429,7 +2507,9 @@ final class AgentSessionPaneController: ScrollModePane {
                     if let persisted { state.restore(from: persisted) }
                 }
                 let message: String
-                if let remote,
+                if state.providerID == .hermes {
+                    message = "\(error.localizedDescription) Run hermes-acp --check or hermes-acp --setup on \(remote?.name ?? "this Mac"), then retry."
+                } else if let remote,
                    let transportError = error as? AgentTransportError,
                    transportError.kind == .notInstalled
                 {
@@ -2460,19 +2540,25 @@ final class AgentSessionPaneController: ScrollModePane {
         if isRemote {
             effective = remappingRemoteImagesToLocalCache(in: effective)
         }
+        if effective.providerID == .hermes, !effective.isBusy, effective.hasPendingInteraction {
+            watchModelChange()
+        } else {
+            modelChange.finish()
+        }
         state.applyRuntimeSnapshot(effective)
-        if let sid = snapshot.sessionID {
-            pendingResumeSessionID = sid
-        }
-        if let modelID = snapshot.selectedModelID {
-            pendingModelID = modelID
-            pendingReasoningEffort = snapshot.selectedReasoningEffort
-        } else if let effort = snapshot.selectedReasoningEffort {
-            pendingReasoningEffort = effort
-        }
+        pendingResumeSessionID = snapshot.sessionID ?? state.resumableNativeSessionID(for: snapshot.providerID)
+        rememberConfirmedModel()
         if !snapshot.availableModels.isEmpty {
-            settingsStore.cacheModels(snapshot.availableModels, for: snapshot.providerID)
+            if !isRemote { settingsStore.cacheModels(snapshot.availableModels, for: snapshot.providerID) }
             modelPickerPopover?.updateModels(snapshot.availableModels, for: snapshot.providerID)
+        }
+    }
+
+    private func rememberConfirmedModel() {
+        pendingModelID = state.selectedModelID
+        pendingReasoningEffort = state.selectedReasoningEffort
+        if state.providerID == .hermes, !isRemote, let model = state.selectedModelID {
+            settingsStore.recordLastUsedModel(model, reasoningEffort: nil, for: .hermes)
         }
     }
 
@@ -2494,9 +2580,21 @@ final class AgentSessionPaneController: ScrollModePane {
                 modelID: modelID
             )
         }
+        modelChange.receive(eventToApply, before: state.core)
         state.apply(eventToApply)
+        if state.providerID == .hermes, !state.isBusy, state.core.hasPendingInteraction, !modelChange.isPending {
+            watchModelChange()
+        }
+        switch env.event {
+        case .modelChanged, .sessionReady, .providerSwitched:
+            rememberConfirmedModel()
+            onStatePersistChange?(id)
+        case .notice where state.providerID == .hermes:
+            syncViews(immediate: true)
+        default: break
+        }
         if case let .sessionReady(_, _, _, _, models, _, _) = env.event, !models.isEmpty {
-            settingsStore.cacheModels(models, for: state.providerID)
+            if !isRemote { settingsStore.cacheModels(models, for: state.providerID) }
             modelPickerPopover?.updateModels(models, for: state.providerID)
         }
         if state.sessionID != oldSessionID {
@@ -2615,6 +2713,7 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     private func unsubscribeFromService() async {
+        modelChange.finish()
         eventTask?.cancel()
         eventTask = nil
         resyncTask?.cancel()
@@ -2673,6 +2772,7 @@ final class AgentSessionPaneController: ScrollModePane {
         container.timelineView.onApprovalDecision = { [weak self] requestID, decision in
             self?.respondToApproval(requestID: requestID, decision: decision)
         }
+        container.headerView.onRetry = { [weak self] in self?.connect(forceReconnect: true) }
         container.timelineView.onRetryConnection = { [weak self] in
             self?.connect()
         }
@@ -2964,9 +3064,16 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     private func syncViews(immediate: Bool) {
-        container.headerView.update(state: state)
+        if blocksActions && !container.composerView.actionsBlocked {
+            dismissEmbeddedCommandPalette(restoreFocus: false)
+            dismissCompletion()
+            modelPickerPopover?.close()
+            permissionPickerPopover?.close()
+        }
+        container.headerView.update(state: state, notice: modelChange.notice)
         container.approvalPanelView.update(pendingApprovals: state.pendingApprovals)
         container.questionPanelView.update(pendingQuestions: state.pendingQuestions)
+        container.composerView.actionsBlocked = blocksActions
         container.composerView.update(state: state)
         updateSubscriptionUsage()
         if let contextUsagePopover, contextUsagePopover.isShown {

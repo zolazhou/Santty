@@ -29,6 +29,7 @@ struct MobileAgentProviderIconView: View {
         case .antigravity: "BrandAntigravity"
         case .pi: "BrandPi"
         case .opencode: "BrandOpenCode"
+        case .hermes: "BrandHermes"
         case .copilot: "BrandGitHubCopilot"
         default: nil
         }
@@ -148,7 +149,7 @@ struct MobileAgentModelPickerSheet: View {
 
         var seededReasoning: [ModelKey: String] = [:]
         for (pid, models) in modelsByProvider {
-            let remembered = rememberedSelectionByProvider[pid]
+            let remembered = pid == .hermes ? nil : rememberedSelectionByProvider[pid]
             for model in models {
                 let key = ModelKey(providerID: pid, modelID: model.id)
                 if pid == activeProviderID,
@@ -262,7 +263,7 @@ struct MobileAgentModelPickerSheet: View {
     }
 
     private var showsPermissionOption: Bool {
-        !availablePermissionModes.isEmpty
+        (selectedProviderID == activeProviderID || selectedProviderID == nil) && !availablePermissionModes.isEmpty
     }
 
     private var showsOptionsSection: Bool {
@@ -503,7 +504,7 @@ struct MobileAgentModelPickerSheet: View {
                     .buttonStyle(.bordered)
                     if pid != activeProviderID {
                         Button("Switch to \(name)") {
-                            let remembered = rememberedSelectionByProvider[pid]
+                            let remembered = pid == .hermes ? nil : rememberedSelectionByProvider[pid]
                             onCommit(pid, remembered?.modelID, remembered?.reasoningEffort)
                             dismiss()
                         }
@@ -712,7 +713,8 @@ struct MobileAgentModelPickerSheet: View {
         let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
 
         if tokens.isEmpty {
-            guard let provider = providers.first(where: { $0.id == selectedProviderID }) else { return [] }
+            guard unavailableReasonByProvider[selectedProviderID] == nil,
+                  let provider = providers.first(where: { $0.id == selectedProviderID }) else { return [] }
             return (modelsByProvider[selectedProviderID] ?? []).map { Entry(provider: provider, model: $0) }
         }
 

@@ -251,6 +251,7 @@ let project = Project(
             resources: [
                 "Santty/Resources/TerminalThemes.json",
                 "Santty/Resources/Assets.xcassets",
+                "Santty/Resources/BrandIcons/LICENSE-Hermes.txt",
                 "Santty/Resources/AppIcon.icon",
             ],
             dependencies: [

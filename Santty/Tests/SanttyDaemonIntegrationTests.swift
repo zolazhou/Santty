@@ -100,6 +100,15 @@ private actor ControlledIntegrationAdapter: AgentProviderAdapter {
     }
 
     func setModel(_ modelID: String, reasoningEffort: String?) async throws {
+        if providerID == .hermes {
+            continuation.yield(.approvalRequested(.init(
+                id: modelID, toolCallID: nil, title: "Switch model?", detail: nil, kind: .other,
+                options: [.init(id: "allow_session", label: "Session", kind: .allowAlways),
+                          .init(id: "allow_always", label: "Always", kind: .allowAlways),
+                          .init(id: "reject", label: "Reject", kind: .rejectOnce)]
+            )))
+            return
+        }
         continuation.yield(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
     }
 
@@ -130,6 +139,51 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
         super.tearDown()
+    }
+
+    func testHermesModelAcknowledgementDoesNotCommitOrReopenTurn() async throws {
+        let suite = "Hermes.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = NativeAgentSettingsStore(defaults: defaults)
+        let adapter = ControlledIntegrationAdapter(providerID: .hermes)
+        let store = AgentThreadStore(baseDirectory: tempDir)
+        var existing = AgentThreadCoreState(providerID: .hermes, workingDirectory: tempDir.path)
+        existing.turns = [AgentTurn(id: "one", providerID: .hermes, userText: "hello", status: .completed(.endTurn))]
+        try await store.saveThread(existing.snapshotForPersistence())
+        let client = MockAgentService(threadStore: store, adapterFactory: { _ in adapter })
+        let pane = AgentSessionPaneController(providerID: .hermes, workingDirectory: tempDir.path,
+                                              threadID: existing.threadID, settingsStore: settings, sessionService: client)
+        let view = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        pane.startIfNeeded()
+        for _ in 0..<100 where pane.state.selectedModelID != "m1" { try await Task.sleep(for: .milliseconds(20)) }
+        let turns = pane.state.turns
+        XCTAssertEqual(turns.count, 1)
+        pane.selectModel("denied", reasoningEffort: nil)
+        for _ in 0..<100 where pane.state.pendingApprovals.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(view.composerView.isShowingEmbeddedApproval)
+        XCTAssertEqual(pane.restorationSnapshot.modelID, "m1")
+        XCTAssertEqual(settings.lastUsedModelSelection(for: .hermes)?.modelID, "m1")
+        pane.cancelActiveTurn()
+        pane.sendUserMessage("blocked")
+        view.approvalPanelView.skip()
+        for _ in 0..<100 where pane.hasActiveTurn { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(view.headerView.displayedLeadingText, "Model change declined.")
+        XCTAssertEqual(pane.state.turns, turns)
+        XCTAssertEqual(pane.state.selectedModelID, "m1")
+        let cancelCount = await adapter.cancelCount
+        XCTAssertEqual(cancelCount, 0)
+        pane.selectModel("accepted", reasoningEffort: nil)
+        for _ in 0..<100 where pane.state.pendingApprovals.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        pane.respondToApproval(requestID: "accepted", decision: .selected(optionID: "allow_session"))
+        for _ in 0..<100 where !pane.state.pendingApprovals.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(pane.hasActiveTurn)
+        await adapter.emit(.modelChanged(modelID: "accepted", reasoningEffort: nil))
+        for _ in 0..<100 where pane.hasActiveTurn { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(settings.lastUsedModelSelection(for: .hermes)?.modelID, "accepted")
+        XCTAssertEqual(pane.restorationSnapshot.modelID, "accepted")
+        XCTAssertEqual(pane.state.turns, turns)
+        await client.stopSession(threadID: existing.threadID)
     }
 
     func testSubscriptionRefreshReachesLiveViewersWithoutPersistingQuota() async throws {

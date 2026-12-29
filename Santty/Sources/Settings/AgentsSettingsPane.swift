@@ -413,6 +413,7 @@ struct AgentsSettingsPane: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 if let icon = descriptor.brandIcon?.image(size: 24) { Image(nsImage: icon) }
+                else { Image(systemName: "sparkles") }
                 Text(descriptor.displayName)
                     .fontWeight(.medium)
                 Spacer()
@@ -441,6 +442,12 @@ struct AgentsSettingsPane: View {
                 if !binding.wrappedValue.isEmpty {
                     Button("Reset") { binding.wrappedValue = "" }
                 }
+            }
+            if descriptor.id == .hermes {
+                Text("Install hermes-acp on the agent host. Run hermes-acp --check to verify it or hermes-acp --setup to configure it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
             if descriptor.id == .claudeCode, installed[descriptor.id] == false, binding.wrappedValue.isEmpty {
                 Button("Find Claude Agent in ACP Adapters…") {

@@ -103,11 +103,13 @@ final class NativeAgentSettingsStore: ObservableObject {
     }
 
     func lastUsedPermissionMode(for providerID: NativeAgentProviderID) -> NativeAgentPermissionMode? {
-        lastUsedPermissionModesByProvider[providerID.rawValue]
+        if providerID == .hermes { return .ask }
+        return lastUsedPermissionModesByProvider[providerID.rawValue]
     }
 
     func resolvedDefaultPermissionMode(for providerID: NativeAgentProviderID) -> NativeAgentPermissionMode {
-        lastUsedPermissionModesByProvider[providerID.rawValue]
+        if providerID == .hermes { return .ask }
+        return lastUsedPermissionModesByProvider[providerID.rawValue]
             ?? lastUsedPermissionMode
             ?? .ask
     }
@@ -249,11 +251,11 @@ final class NativeAgentSettingsStore: ObservableObject {
     /// Registry installations of built-in agents share their picker entry.
     func allAvailableDescriptors() -> [NativeAgentProviderDescriptor] {
         var result = NativeAgentProviderDescriptor.builtInDefaults
-        let existingIDs = Set(result.map(\.id))
+        var existingIDs = Set(result.map(\.id))
 
         for managed in installedManagedAdapters {
             let id = NativeAgentProviderID(rawValue: managed.id)
-            guard !existingIDs.contains(id) else { continue }
+            guard existingIDs.insert(id).inserted else { continue }
             result.append(NativeAgentProviderDescriptor(
                 id: id,
                 displayName: managed.name,
@@ -266,6 +268,7 @@ final class NativeAgentSettingsStore: ObservableObject {
 
         for custom in customAgents {
             let id = NativeAgentProviderID(rawValue: custom.id)
+            guard existingIDs.insert(id).inserted else { continue }
             result.append(NativeAgentProviderDescriptor(
                 id: id,
                 displayName: custom.name,
@@ -288,6 +291,7 @@ final class NativeAgentSettingsStore: ObservableObject {
         if lower.contains("claude") { return .claudeCode }
         if lower.contains("codex") { return .codex }
         if lower.contains("opencode") || lower.contains("open-code") { return .opencode }
+        if lower == "hermes" || lower == "hermes-agent" || lower == "hermes-acp" { return .hermes }
         if lower.contains("freehand") { return .freehand }
         if lower.contains("copilot") { return .copilot }
         if lower.contains("antigravity") { return .antigravity }

@@ -11,6 +11,14 @@ final class MobileAgentPaneController {
     private(set) var providerID: NativeAgentProviderID
     private(set) var workingDirectory: String
     private(set) var state: AgentThreadCoreState
+    private var modelChange = HermesModelChange()
+    var sessionNotice: String? { modelChange.notice }
+    var blocksActions: Bool { modelChange.blocksActions(in: state) }
+    var canSend: Bool {
+        guard !blocksActions, !isSending, !isSwitchingProvider, !isLoading, !isClosing else { return false }
+        return state.providerID != .hermes || (state.isReady && !state.isBusy)
+    }
+    var canRetry: Bool { !isLoading && subscription == nil && errorMessage != nil }
     private(set) var isLoading = false
     private(set) var isSending = false
     private(set) var isSwitchingProvider = false
@@ -24,7 +32,7 @@ final class MobileAgentPaneController {
     private(set) var pendingPaneTarget: MobileAgentPaneTarget?
 
     var canStartNewThread: Bool {
-        !isClosing && !isLoading && (onNewPane != nil || hostController.allowsStandaloneThreads)
+        !blocksActions && !isClosing && !isLoading && (onNewPane != nil || hostController.allowsStandaloneThreads)
     }
 
     private(set) var isClosing = false
@@ -92,7 +100,7 @@ final class MobileAgentPaneController {
     var unavailableReasonByProvider: [NativeAgentProviderID: String] {
         var reasons: [NativeAgentProviderID: String] = [:]
         for entry in effectiveProviderAvailability where !entry.installed {
-            reasons[entry.providerID] = "\(entry.displayName) ('\(entry.executableName)') is not installed on \(hostController.host.name)."
+            reasons[entry.providerID] = entry.unavailableReason(on: hostController.host.name)
         }
         return reasons
     }
@@ -157,6 +165,7 @@ final class MobileAgentPaneController {
         attachTask?.cancel()
         attachTask = nil
         isLoading = false
+        modelChange.finish()
         unsubscribe()
     }
 
@@ -173,7 +182,7 @@ final class MobileAgentPaneController {
     }
 
     var canCloseSession: Bool {
-        !isClosing && !isLoading && !isSwitchingProvider && !isSending && !isForking
+        !isClosing && (blocksActions || (!isLoading && !isSwitchingProvider && !isSending && !isForking))
     }
 
     func closeSession() async -> Bool {
@@ -200,6 +209,7 @@ final class MobileAgentPaneController {
     }
 
     func switchThread(to summary: AgentThreadSummary) {
+        guard !blocksActions else { return }
         detach()
         pendingPaneTarget = nil
         threadID = summary.id
@@ -261,7 +271,7 @@ final class MobileAgentPaneController {
 
         do {
             // 1. Load persisted history first so user sees full context immediately.
-            let persisted = try? await client.loadThread(id: threadID)
+            let persisted = try await client.loadThread(id: threadID)
             guard !Task.isCancelled else { return }
             if let persisted {
                 providerID = persisted.summary.activeProviderID
@@ -284,8 +294,15 @@ final class MobileAgentPaneController {
                 sub = try await client.subscribeSession(threadID: threadID, epoch: nil, afterSeq: nil)
             } catch {
                 guard !Task.isCancelled else { return }
+                if providerID == .hermes { _ = await providersFetch }
+                guard !Task.isCancelled else { return }
+                if providerID == .hermes, let reason = unavailableReasonByProvider[providerID] {
+                    errorMessage = reason
+                    return
+                }
                 let spec = launchSpec(for: providerID)
                 let resumeID = persisted?.providerBindings[providerID.rawValue]?.nativeSessionID
+                    ?? state.providerBindings[providerID]?.nativeSessionID
                 let ensured = try await client.ensureSession(
                     AgentSessionEnsureRequest(
                         threadID: threadID,
@@ -300,9 +317,7 @@ final class MobileAgentPaneController {
                     )
                 )
                 guard !Task.isCancelled else { return }
-                state = ensured.snapshot
-                providerID = ensured.snapshot.providerID
-                recordRememberedSelectionFromState()
+                applySnapshot(ensured.snapshot)
                 sub = try await client.subscribeSession(
                     threadID: threadID,
                     epoch: ensured.epoch,
@@ -319,18 +334,25 @@ final class MobileAgentPaneController {
         } catch {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
+            if providerID == .hermes {
+                errorMessage = "\(error.localizedDescription) Run hermes-acp --check or hermes-acp --setup on \(hostController.host.name), then retry."
+                state.apply(.disconnected(reason: errorMessage))
+                modelChange.finish()
+                unsubscribe()
+            }
         }
         _ = await providersFetch
     }
 
-    private func launchSpec(for targetProviderID: NativeAgentProviderID) -> AgentProviderLaunchSpec {
+    func launchSpec(for targetProviderID: NativeAgentProviderID) -> AgentProviderLaunchSpec {
         if let avail = effectiveProviderAvailability.first(where: { $0.providerID == targetProviderID }) {
             return AgentProviderLaunchSpec(
                 providerID: avail.providerID,
                 displayName: avail.displayName,
                 protocolKind: avail.protocolKind,
                 executableName: avail.executableName,
-                defaultArguments: avail.defaultArguments
+                defaultArguments: avail.defaultArguments,
+                executableOverridePath: avail.isManagedAdapter ? avail.resolvedExecutablePath : nil
             )
         }
         return AgentProviderLaunchSpec.builtIn(for: targetProviderID)
@@ -349,49 +371,69 @@ final class MobileAgentPaneController {
         }
     }
 
+    private func watchModelChange() {
+        modelChange.begin { [weak self] in
+            self?.applySessionEvent(.disconnected(reason: "Hermes model approval timed out. Retry to reconnect."))
+        }
+    }
+
+    private func applySnapshot(_ snapshot: AgentThreadCoreState) {
+        state = snapshot
+        state.validatePermissionMode()
+        providerID = state.providerID
+        if providerID == .hermes, !state.isBusy, state.hasPendingInteraction {
+            watchModelChange()
+        } else {
+            modelChange.finish()
+        }
+        recordRememberedSelectionFromState()
+    }
+
+    func applySessionEvent(_ event: AgentSessionEvent) {
+        modelChange.receive(event, before: state)
+        state.apply(event)
+        providerID = state.providerID
+        if providerID == .hermes {
+            if case let .disconnected(reason) = event {
+                errorMessage = reason ?? "Hermes disconnected. Retry to reconnect."
+                unsubscribe()
+            } else if !state.isBusy, state.hasPendingInteraction {
+                watchModelChange()
+            }
+        }
+        recordRememberedSelectionFromState()
+    }
+
+    private func applyPayload(_ payload: AgentSessionSubscribePayload) {
+        if let snapshot = payload.snapshot { applySnapshot(snapshot) }
+        for envelope in payload.replayedEvents { applySessionEvent(envelope.event) }
+    }
+
     private func installSubscription(_ sub: AgentSessionSubscription) {
         unsubscribe()
         subscription = sub
-
-        if let snap = sub.initial.snapshot {
-            state = snap
-            providerID = snap.providerID
-            recordRememberedSelectionFromState()
-        }
-        for env in sub.initial.replayedEvents {
-            _ = state.apply(env.event)
-        }
-        providerID = state.providerID
-        recordRememberedSelectionFromState()
+        applyPayload(sub.initial)
 
         eventTask = Task { [weak self] in
             for await envelope in sub.events {
-                if Task.isCancelled { break }
-                guard let self else { break }
-                _ = self.state.apply(envelope.event)
-                self.providerID = self.state.providerID
-                self.recordRememberedSelectionFromState()
+                guard !Task.isCancelled, let self else { break }
+                self.applySessionEvent(envelope.event)
+            }
+            if !Task.isCancelled, let self, self.providerID == .hermes, self.state.isReady {
+                self.applySessionEvent(.disconnected(reason: "Hermes could not resume this session. Retry to reconnect."))
             }
         }
 
         resyncTask = Task { [weak self] in
             for await payload in sub.resyncs {
-                if Task.isCancelled { break }
-                guard let self else { break }
-                if let snapshot = payload.snapshot {
-                    self.state = snapshot
-                    self.providerID = snapshot.providerID
-                }
-                for env in payload.replayedEvents {
-                    _ = self.state.apply(env.event)
-                }
-                self.providerID = self.state.providerID
-                self.recordRememberedSelectionFromState()
+                guard !Task.isCancelled, let self else { break }
+                self.applyPayload(payload)
             }
         }
     }
 
     func sendPrompt(text: String, uploadedAttachments: [AgentUploadedAttachment]) async {
+        guard canSend else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !uploadedAttachments.isEmpty else { return }
         guard let client = hostController.client else {
@@ -431,6 +473,7 @@ final class MobileAgentPaneController {
     }
 
     func cancelTurn() async {
+        guard !blocksActions else { return }
         guard let client = hostController.client else { return }
         do {
             try await client.cancelTurn(threadID: threadID)
@@ -481,10 +524,15 @@ final class MobileAgentPaneController {
     func setModel(modelID: String, reasoningEffort: String?) async {
         guard let client = hostController.client else { return }
         errorMessage = nil
-        rememberedSelections[state.providerID] = (modelID, reasoningEffort)
+        guard !blocksActions, !isSwitchingProvider, !isLoading else { return }
+        if state.providerID == .hermes {
+            guard !state.isBusy, state.selectedModelID != modelID else { return }
+            watchModelChange()
+        }
         do {
             try await client.setModel(threadID: threadID, modelID: modelID, reasoningEffort: reasoningEffort)
         } catch {
+            modelChange.finish()
             errorMessage = error.localizedDescription
         }
     }
@@ -494,7 +542,7 @@ final class MobileAgentPaneController {
         modelID: String? = nil,
         reasoningEffort: String? = nil
     ) async {
-        guard !state.isBusy, nextProvider != state.providerID else { return }
+        guard !blocksActions, !isSwitchingProvider, !isLoading, !state.isBusy, nextProvider != state.providerID else { return }
         guard let client = hostController.client else {
             errorMessage = "Disconnected from host."
             return
@@ -504,12 +552,17 @@ final class MobileAgentPaneController {
         errorMessage = nil
         defer { isSwitchingProvider = false }
 
-        let remembered = rememberedSelections[nextProvider]
+        if nextProvider == .hermes {
+            await refreshProviderAvailability()
+            guard !blocksActions, !isClosing else { return }
+            if let reason = unavailableReasonByProvider[nextProvider] {
+                errorMessage = reason
+                return
+            }
+        }
+        let remembered = nextProvider == .hermes ? nil : rememberedSelections[nextProvider]
         let resolvedModelID = (modelID?.isEmpty == false) ? modelID : remembered?.modelID
         let resolvedEffort = (modelID?.isEmpty == false) ? reasoningEffort : remembered?.reasoningEffort
-        if let resolvedModelID, !resolvedModelID.isEmpty {
-            rememberedSelections[nextProvider] = (resolvedModelID, resolvedEffort)
-        }
 
         do {
             let response = try await client.switchProvider(
@@ -518,17 +571,20 @@ final class MobileAgentPaneController {
                     launchSpec: launchSpec(for: nextProvider),
                     modelID: resolvedModelID,
                     reasoningEffort: resolvedEffort,
-                    permissionMode: state.permissionMode
+                    permissionMode: nextProvider == .hermes ? .ask : state.permissionMode
                 )
             )
-            state = response.snapshot
-            providerID = response.snapshot.providerID
-            recordRememberedSelectionFromState()
+            guard !isClosing else { return }
+            applySnapshot(response.snapshot)
             let sub = try await client.subscribeSession(
                 threadID: threadID,
                 epoch: response.epoch,
                 afterSeq: response.latestSeq
             )
+            guard !isClosing else {
+                await sub.unsubscribe()
+                return
+            }
             installSubscription(sub)
         } catch {
             errorMessage = error.localizedDescription
@@ -536,7 +592,7 @@ final class MobileAgentPaneController {
     }
 
     func forkThread(throughTurnID turnID: String) async {
-        guard !isForking, let client = hostController.client else { return }
+        guard !blocksActions, !isForking, let client = hostController.client else { return }
         isForking = true
         errorMessage = nil
         defer { isForking = false }
@@ -549,6 +605,7 @@ final class MobileAgentPaneController {
     }
 
     func setPermissionMode(_ mode: NativeAgentPermissionMode) async {
+        guard !blocksActions, state.availablePermissionModes.contains(mode) else { return }
         guard let client = hostController.client else { return }
         do {
             try await client.setPermissionMode(threadID: threadID, mode: mode)
@@ -612,10 +669,8 @@ final class MobileAgentPaneController {
 
     #if DEBUG
     func applyPreviewStateForTesting(_ core: AgentThreadCoreState, availability: [AgentProviderAvailability] = []) {
-        self.state = core
-        self.providerID = core.providerID
+        applySnapshot(core)
         self.providerAvailability = availability
-        recordRememberedSelectionFromState()
     }
 
     func setCachedImageForTesting(_ image: UIImage, for pathOrID: String) {

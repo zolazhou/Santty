@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-15",
+  "date": "2026-12-29",
   "assets": [
     {
       "id": "herdr",
@@ -35,6 +35,15 @@
       "note": "官方 Brand 资源 · 深色主题版本",
       "url": "https://raw.githubusercontent.com/anomalyco/opencode/01276f906198db08d2ec7563c17ef202d3909705/packages/console/app/src/asset/brand/opencode-logo-dark.svg",
       "source": "https://opencode.ai/brand"
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes Agent",
+      "note": "Nous Research 官方 Nous Girl 单色图标",
+      "url": "https://raw.githubusercontent.com/NousResearch/hermes-agent/d03da8d8fa33f8c6f1594da7f1fa7c443da6a9a2/assets/nous-girl-black.svg",
+      "source": "https://github.com/NousResearch/hermes-agent/blob/d03da8d8fa33f8c6f1594da7f1fa7c443da6a9a2/assets/nous-girl-black.svg",
+      "license": "MIT (LICENSE-Hermes.txt)",
+      "mono": true
     },
     {
       "id": "freehand",

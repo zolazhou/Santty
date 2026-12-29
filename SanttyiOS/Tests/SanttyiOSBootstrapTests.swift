@@ -122,6 +122,72 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         XCTAssertLessThan(narrow[2], narrow[1])
     }
 
+    func testHermesMultiSelectPreservesRawIDs() {
+        let question = AgentQuestionItem(id: "tools", prompt: "Select tools", inputKind: .multiSelect,
+            options: [.init(id: "read_file", label: "Read"), .init(id: "write_file", label: "Write")])
+        let answer = question.answer(selected: ["write_file", "read_file"], text: "")
+        XCTAssertEqual(answer.selectedOptionIDs, ["write_file", "read_file"])
+        XCTAssertEqual(answer.displayValues, ["Write", "Read"])
+        XCTAssertNil(answer.customText)
+    }
+
+    @MainActor
+    func testHermesHostPickerAndModelApproval() throws {
+        let host = SavedMobileHost(id: UUID(), name: "Linux", daemonID: "d", deviceID: "dev", host: "127.0.0.1")
+        let pane = MobileAgentPaneController(hostController: HostConnectionController(host: host), threadID: UUID(),
+                                             providerID: .hermes, workingDirectory: "/work")
+        var core = pane.state
+        let missing = AgentProviderAvailability(providerID: .hermes, displayName: "Hermes Agent", protocolKind: .acp,
+                                                executableName: "hermes-acp", installed: false)
+        pane.applyPreviewStateForTesting(core, availability: [missing, missing])
+        XCTAssertEqual(pane.pickerProviders.filter { $0.id == .hermes }, [.hermes])
+        XCTAssertTrue(MobileAgentModelPickerSheet.filteredEntries(
+            providers: pane.pickerProviders, selectedProviderID: .hermes, activeProviderID: .codex,
+            modelsByProvider: [.hermes: [.init(id: "stale")]], unavailableReasonByProvider: pane.unavailableReasonByProvider,
+            isBusy: false, query: ""
+        ).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(pane.unavailableReasonByProvider[.hermes]).contains("hermes-acp --check"))
+        XCTAssertEqual(pane.launchSpec(for: .hermes), try XCTUnwrap(AgentProviderLaunchSpec.builtIn(for: .hermes)))
+        let iconName = try XCTUnwrap(MobileAgentProviderIconView.brandAssetName(for: .hermes))
+        XCTAssertEqual(iconName, "BrandHermes")
+        XCTAssertEqual(try XCTUnwrap(UIImage(named: iconName)).renderingMode, .alwaysOriginal)
+        let managed = AgentProviderAvailability(providerID: .hermes, displayName: "Hermes Agent", protocolKind: .acp,
+                                               executableName: "hermes-acp", installed: true,
+                                               resolvedExecutablePath: "/host/hermes-acp", isManagedAdapter: true)
+        core.connectionState = .ready(sessionID: "s")
+        core.permissionMode = .fullAccess
+        core.capabilities = .init(supportsPermissionModes: true, supportedPermissionModes: [.ask, .autoEdit])
+        core.selectedModelID = "original"
+        core.pendingApprovals = [.init(id: "switch", toolCallID: nil, title: "Switch?", detail: nil, kind: .other,
+                                       options: [.init(id: "deny", label: "Reject", kind: .rejectOnce),
+                                                 .init(id: "allow_session", label: "Session", kind: .allowAlways)])]
+        pane.applyPreviewStateForTesting(core, availability: [managed])
+        XCTAssertEqual(pane.launchSpec(for: .hermes).executableOverridePath, "/host/hermes-acp")
+        XCTAssertTrue(pane.launchSpec(for: .hermes).extraEnvironment.isEmpty)
+        XCTAssertEqual(pane.state.permissionMode, .ask)
+        XCTAssertFalse(pane.canSend)
+        XCTAssertTrue(pane.canCloseSession)
+        XCTAssertFalse(pane.canStartNewThread)
+        pane.applySessionEvent(.approvalResolved(requestID: "switch", decision: .selected(optionID: "deny")))
+        pane.applySessionEvent(.notice("Model rejected"))
+        XCTAssertEqual(pane.sessionNotice, "Model rejected")
+        XCTAssertTrue(pane.canSend)
+        XCTAssertEqual(pane.rememberedSelectionByProvider[.hermes]?.modelID, "original")
+        XCTAssertTrue(pane.state.turns.isEmpty)
+        pane.applySessionEvent(.approvalRequested(core.pendingApprovals[0]))
+        pane.applySessionEvent(.approvalResolved(requestID: "switch", decision: .selected(optionID: "allow_session")))
+        XCTAssertEqual(pane.rememberedSelectionByProvider[.hermes]?.modelID, "original")
+        XCTAssertFalse(pane.canSend)
+        pane.applySessionEvent(.modelChanged(modelID: "approved", reasoningEffort: nil))
+        XCTAssertEqual(pane.rememberedSelectionByProvider[.hermes]?.modelID, "approved")
+        XCTAssertFalse(pane.blocksActions)
+        pane.applySessionEvent(.approvalRequested(core.pendingApprovals[0]))
+        pane.applySessionEvent(.disconnected(reason: "Timed out"))
+        XCTAssertTrue(pane.canRetry)
+        XCTAssertFalse(pane.canSend)
+        XCTAssertTrue(pane.state.pendingApprovals.isEmpty)
+    }
+
     @MainActor
     func testNewAgentSplitsWithoutReplacingSourceOrStartsStandaloneWithoutWorkspaces() async throws {
         let host = SavedMobileHost(id: UUID(), name: "Host", daemonID: "d", deviceID: "dev", host: "127.0.0.1")

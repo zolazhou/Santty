@@ -10,6 +10,7 @@ extension NativeAgentProviderDescriptor {
         case "pi": return .pi
         case "claudecode", "claude": return .claudeCode
         case "opencode": return .opencode
+        case "hermes": return .hermes
         case "freehand": return .freehand
         case "copilot": return .copilot
         default: return nil
@@ -30,6 +31,7 @@ extension NativeAgentProviderDescriptor {
         case .pi: "pi"
         case .claudeCode: "claudecode"
         case .opencode: "opencode"
+        case .hermes: "hermes"
         case .freehand: "freehand"
         case .copilot: "copilot"
         case .herdr: "herdr"

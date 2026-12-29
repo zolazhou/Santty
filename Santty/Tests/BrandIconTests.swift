@@ -10,6 +10,7 @@ final class BrandIconTests: XCTestCase {
             (.claudeCode, "Claude Code", ["claude", "claude-code", "claude_code", "claude code", "claude-acp"]),
             (.pi, "pi", ["pi", "pi-coding-agent"]),
             (.opencode, "OpenCode", ["opencode", "open-code"]),
+            (.hermes, "Hermes Agent", ["hermes", "hermes-agent", "hermes-acp"]),
             (.freehand, "Freehand", ["freehand", "FreeHand"]),
             (.copilot, "GitHub Copilot", ["copilot", "github-copilot", "github_copilot", "github copilot", "copilot-cli"]),
             (.antigravity, "Antigravity", ["antigravity", "ANTIGRAVITY", "google-antigravity", "google_antigravity", "google antigravity", "agy"]),

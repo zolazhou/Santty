@@ -219,6 +219,7 @@ struct MobileAgentPaneView: View {
                     } label: {
                         Label("Agent & Model…", systemImage: "cpu")
                     }
+                    .disabled(controller.blocksActions)
 
                     if controller.state.subscriptionUsage != nil {
                         Button {
@@ -228,7 +229,7 @@ struct MobileAgentPaneView: View {
                         }
                     }
 
-                    if !controller.state.availablePermissionModes.isEmpty {
+                    if !controller.blocksActions && !controller.state.availablePermissionModes.isEmpty {
                         Menu {
                             ForEach(controller.state.availablePermissionModes, id: \.self) { mode in
                                 Button {
@@ -250,7 +251,7 @@ struct MobileAgentPaneView: View {
                         }
                     }
 
-                    if controller.state.isBusy {
+                    if controller.state.isBusy && !controller.blocksActions {
                         Divider()
                         Button(role: .destructive) {
                             Task { await controller.cancelTurn() }
@@ -287,6 +288,13 @@ struct MobileAgentPaneView: View {
         }
         .onChange(of: hostController.connectionGeneration) {
             controller.attachIfNeeded()
+        }
+        .onChange(of: controller.blocksActions) {
+            if controller.blocksActions {
+                activeComposerPalette = nil
+                showModelPicker = false
+                showThreadsSheet = false
+            }
         }
         .onChange(of: controller.threadID) {
             activeComposerPalette = nil
@@ -1025,7 +1033,7 @@ struct MobileAgentPaneView: View {
 
     private var floatingBottomOverlay: some View {
         VStack(spacing: 8) {
-            if let palette = activeComposerPalette {
+            if let palette = activeComposerPalette, !controller.blocksActions {
                 MobileComposerPaletteCardView(
                     rootPage: palette.page,
                     initialQuery: palette.initialQuery,
@@ -1072,13 +1080,19 @@ struct MobileAgentPaneView: View {
                 }
             }
 
+            if let notice = controller.sessionNotice {
+                Text(notice).font(.callout).padding(.horizontal, 14)
+            }
+            if controller.canRetry {
+                Button("Retry connection") { controller.attachIfNeeded() }
+            }
             floatingComposerCard
         }
         .animation(.easeOut(duration: 0.16), value: activeComposerPalette?.id)
     }
 
     private var floatingComposerCard: some View {
-        let canSend = !controller.isSending
+        let canSend = controller.canSend
             && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingUploads.isEmpty)
 
         return VStack(spacing: 8) {
@@ -1183,7 +1197,7 @@ struct MobileAgentPaneView: View {
                         .background(Color(.tertiarySystemFill), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(controller.isSwitchingProvider)
+                    .disabled(controller.isSwitchingProvider || controller.blocksActions)
                     .accessibilityLabel("Select Agent, Model and Thinking Level")
 
                     // Context Usage Ring (mirrors macOS AgentComposerContextUsageView)
@@ -1201,7 +1215,7 @@ struct MobileAgentPaneView: View {
                     Spacer(minLength: 2)
 
                     // Permission Mode Pill (mirrors macOS iconOnly collapse on compact width)
-                    if !controller.state.availablePermissionModes.isEmpty {
+                    if !controller.blocksActions && !controller.state.availablePermissionModes.isEmpty {
                         Menu {
                             ForEach(controller.state.availablePermissionModes, id: \.self) { mode in
                                 Button {
@@ -1238,6 +1252,7 @@ struct MobileAgentPaneView: View {
                             Task { await controller.cancelTurn() }
                         }
                     )
+                    .disabled(controller.blocksActions)
                 }
             }
             .padding(.horizontal, 14)
@@ -1275,7 +1290,7 @@ struct MobileAgentPaneView: View {
     }
 
     private func sendCurrentComposerMessage() {
-        guard !controller.isSending else { return }
+        guard controller.canSend else { return }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !pendingUploads.isEmpty else { return }
         activeComposerPalette = nil
@@ -1319,6 +1334,7 @@ struct MobileAgentPaneView: View {
             : { @MainActor in showSubscriptionUsage = true }
         let page = MobileComposerPaletteBuilder.makeCommandsPage(
             providerName: providerDisplayName,
+            providerID: controller.providerID,
             isBusy: controller.state.isBusy,
             permissionMode: controller.state.permissionMode,
             availablePermissionModes: controller.state.availablePermissionModes,
@@ -1900,10 +1916,22 @@ private struct ApprovalBannerView: View {
     }
 }
 
+extension AgentQuestionItem {
+    func answer(selected ids: [String], text: String) -> AgentQuestionAnswer {
+        let labels = ids.compactMap { id in options.first { $0.id == id }?.label }
+        return AgentQuestionAnswer(
+            questionID: id, selectedOptionIDs: ids,
+            customText: text.isEmpty ? nil : text,
+            displayValues: text.isEmpty ? labels : labels + [text]
+        )
+    }
+}
+
 private struct QuestionBannerView: View {
     let request: AgentQuestionRequest
     let onRespond: (AgentQuestionResolution) -> Void
     @State private var answers: [String: String] = [:]
+    @State private var selections: [String: [String]] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1916,9 +1944,18 @@ private struct QuestionBannerView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(q.options) { opt in
-                                    let selected = answers[q.id] == opt.id
+                                    let selected = selections[q.id]?.contains(opt.id) == true
                                     Button(opt.label) {
-                                        answers[q.id] = opt.id
+                                        if q.inputKind == .multiSelect {
+                                            if selected {
+                                                selections[q.id]?.removeAll { $0 == opt.id }
+                                            } else {
+                                                selections[q.id, default: []].append(opt.id)
+                                            }
+                                        } else {
+                                            selections[q.id] = [opt.id]
+                                            answers[q.id] = nil
+                                        }
                                     }
                                     .buttonStyle(.bordered)
                                     .tint(selected ? .accentColor : .secondary)
@@ -1928,10 +1965,20 @@ private struct QuestionBannerView: View {
                         }
                     }
                     if q.options.isEmpty || q.allowsOther {
-                        TextField(q.placeholder ?? "Your answer…", text: Binding(
+                        let answer = Binding(
                             get: { answers[q.id] ?? "" },
-                            set: { answers[q.id] = $0 }
-                        ))
+                            set: {
+                                answers[q.id] = $0
+                                if q.inputKind != .multiSelect { selections[q.id] = nil }
+                            }
+                        )
+                        Group {
+                            if q.isSecret {
+                                SecureField(q.placeholder ?? "Your answer…", text: answer)
+                            } else {
+                                TextField(q.placeholder ?? "Your answer…", text: answer)
+                            }
+                        }
                         .textFieldStyle(.roundedBorder)
                         .font(.caption)
                     }
@@ -1945,19 +1992,7 @@ private struct QuestionBannerView: View {
                 Spacer()
                 Button("Submit") {
                     let built = request.questions.map { q -> AgentQuestionAnswer in
-                        let val = answers[q.id] ?? ""
-                        if let matched = q.options.first(where: { $0.id == val }) {
-                            return AgentQuestionAnswer(
-                                questionID: q.id,
-                                selectedOptionIDs: [matched.id],
-                                displayValues: [matched.label]
-                            )
-                        }
-                        return AgentQuestionAnswer(
-                            questionID: q.id,
-                            customText: val,
-                            displayValues: val.isEmpty ? [] : [val]
-                        )
+                        q.answer(selected: selections[q.id] ?? [], text: answers[q.id] ?? "")
                     }
                     onRespond(.answered(built))
                 }

@@ -19,6 +19,7 @@ struct ACPRegistryEntry: Codable, Sendable, Equatable, Identifiable {
         if lower.contains("claude") { return .claudeCode }
         if lower.contains("codex") { return .codex }
         if lower.contains("opencode") || lower.contains("open-code") { return .opencode }
+        if lower == "hermes" || lower == "hermes-agent" || lower == "hermes-acp" { return .hermes }
         if lower.contains("freehand") { return .freehand }
         if lower.contains("copilot") { return .copilot }
         if lower.contains("antigravity") || lower == "agy" { return .antigravity }

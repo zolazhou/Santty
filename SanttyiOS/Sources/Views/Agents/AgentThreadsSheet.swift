@@ -23,6 +23,10 @@ struct AgentThreadsSheet: View {
     ) {
         self.hostController = hostController
         self.allowsCreation = allowsCreation
+        let installed = hostController.availableProviders.filter(\.installed)
+        if !installed.contains(where: { $0.providerID == .codex }), let first = installed.first {
+            _selectedProvider = State(initialValue: first.providerID)
+        }
         self.onSelectThread = onSelectThread
         self.onCreateThread = onCreateThread
         self._newCwd = State(initialValue: workingDirectory.isEmpty ? "~" : workingDirectory)
@@ -34,17 +38,20 @@ struct AgentThreadsSheet: View {
                 if allowsCreation {
                     Section("New Agent Session") {
                         Picker("Provider", selection: $selectedProvider) {
-                            let providers = hostController.availableProviders.filter(\.installed)
+                            let providers = hostController.availableProviders
                             if providers.isEmpty {
-                                Text("Codex").tag(NativeAgentProviderID.codex)
-                                Text("Claude Code").tag(NativeAgentProviderID.claudeCode)
-                                Text("Antigravity").tag(NativeAgentProviderID.antigravity)
-                                Text("Pi").tag(NativeAgentProviderID.pi)
+                                ForEach(NativeAgentProviderDescriptor.builtInDefaults, id: \.id) { provider in
+                                    Text(provider.displayName).tag(provider.id)
+                                }
                             } else {
                                 ForEach(providers, id: \.providerID) { p in
-                                    Text(p.displayName).tag(p.providerID)
+                                    Text(p.installed ? p.displayName : "\(p.displayName) · Not installed").tag(p.providerID)
                                 }
                             }
+                        }
+                        let missing = hostController.availableProviders.first { $0.providerID == selectedProvider && !$0.installed }
+                        if let missing {
+                            Text(missing.unavailableReason(on: hostController.host.name)).font(.caption)
                         }
                         TextField("Working Directory", text: $newCwd)
                             .textInputAutocapitalization(.never)
@@ -56,6 +63,7 @@ struct AgentThreadsSheet: View {
                         } label: {
                             Label("Start New Thread", systemImage: "plus.bubble.fill")
                         }
+                        .disabled(missing != nil)
                     }
                 }
 
@@ -76,7 +84,7 @@ struct AgentThreadsSheet: View {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     HStack(spacing: 6) {
-                                        Text(thread.activeProviderID.rawValue)
+                                        Text(NativeAgentProviderDescriptor.builtIn(for: thread.activeProviderID)?.displayName ?? thread.activeProviderID.rawValue)
                                             .font(.caption2.weight(.semibold))
                                         Text("·")
                                         Text((thread.workingDirectory as NSString).lastPathComponent)

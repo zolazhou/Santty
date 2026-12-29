@@ -138,6 +138,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         let commands: [(NativeAgentProviderID, String, String, [String])] = [
             (.claudeCode, "Claude Code", "claude-agent-acp", []),
             (.opencode, "OpenCode", "opencode", ["acp"]),
+            (.hermes, "Hermes Agent", "hermes-acp", []),
         ]
         for (id, name, executable, arguments) in commands {
             XCTAssertEqual(store.descriptor(for: id)?.displayName, name)
@@ -148,6 +149,29 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             XCTAssertEqual(spec.defaultArguments, arguments)
             XCTAssertNotNil(store.launchSpec(for: id))
         }
+
+        store.addCustomAgent(.init(id: "Hermes", name: "Duplicate", executablePath: "local", arguments: ["secret"]))
+        store.setExecutableOverride("/local/bin/hermes-acp", for: .hermes)
+        XCTAssertEqual(store.allAvailableDescriptors().filter { $0.id == .hermes }, [.hermes])
+        XCTAssertEqual(store.launchSpec(for: .hermes)?.executableOverridePath, "/local/bin/hermes-acp")
+        XCTAssertEqual(store.launchSpec(for: .hermes, isRemote: true), .builtIn(for: .hermes))
+        store.recordLastUsedPermissionMode(.fullAccess, for: .codex)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .hermes), .ask)
+        let pane = AgentSessionPaneController(providerID: .codex, workingDirectory: root.path,
+                                              settingsStore: store, adapterFactory: { _ in nil })
+        XCTAssertEqual(pane.state.permissionMode, .fullAccess)
+        await pane.switchProviderAsync(to: .hermes, modelID: "unapproved")
+        XCTAssertEqual(pane.state.permissionMode, .ask)
+        XCTAssertNil(store.lastUsedModelSelection(for: .hermes))
+        XCTAssertNil(pane.restorationSnapshot.modelID)
+        pane.state.apply(.approvalRequested(.init(id: "model", toolCallID: nil, title: "Switch?", detail: nil,
+                                                 kind: .other, options: [])))
+        XCTAssertTrue(pane.hasActiveTurn)
+        XCTAssertFalse(pane.state.isBusy)
+        pane.sendUserMessage("blocked")
+        await pane.switchProviderAsync(to: .codex)
+        XCTAssertTrue(pane.state.turns.isEmpty)
+        XCTAssertEqual(pane.state.providerID, .hermes)
 
         let freehand = NativeAgentProviderID(rawValue: "freehand")
         store.recordLastUsedProvider(freehand)

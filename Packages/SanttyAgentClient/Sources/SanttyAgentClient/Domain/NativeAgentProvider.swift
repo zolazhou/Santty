@@ -12,6 +12,7 @@ public struct NativeAgentProviderID: RawRepresentable, Codable, Sendable, Hashab
     public static let pi = Self(rawValue: "pi")
     public static let claudeCode = Self(rawValue: "claude-acp")
     public static let opencode = Self(rawValue: "opencode")
+    public static let hermes = Self(rawValue: "hermes")
     public static let copilot = Self(rawValue: "copilot")
     public static let gemini = Self(rawValue: "gemini")
 }
@@ -35,6 +36,11 @@ public enum NativeAgentPermissionMode: String, Codable, Sendable, CaseIterable, 
         case .auto: "Auto"
         case .fullAccess: "Full Access"
         }
+    }
+
+    public func subtitle(for provider: NativeAgentProviderID?) -> String {
+        guard provider == .hermes else { return subtitle }
+        return self == .autoEdit ? "Allow safe workspace and temporary edits" : "Ask before edits. Hermes checks commands."
     }
 
     public var subtitle: String {
@@ -489,12 +495,22 @@ public struct NativeAgentProviderDescriptor: Codable, Sendable, Equatable {
         protocolKind: .acp
     )
 
+    public static let hermes = NativeAgentProviderDescriptor(
+        id: .hermes,
+        displayName: "Hermes Agent",
+        brandIconID: "hermes",
+        executableName: "hermes-acp",
+        defaultArguments: [],
+        protocolKind: .acp
+    )
+
     public static let builtInDefaults: [NativeAgentProviderDescriptor] = [
         .antigravity,
         .codex,
         .pi,
         .claudeCode,
         .opencode,
+        .hermes,
     ]
 
     public static func builtIn(for id: NativeAgentProviderID) -> NativeAgentProviderDescriptor? {

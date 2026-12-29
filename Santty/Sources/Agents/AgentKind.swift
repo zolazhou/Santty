@@ -37,6 +37,7 @@ struct AgentKind: RawRepresentable, Codable, Sendable, Equatable {
         case "codex": .codex
         case "pi", "pi-coding-agent": .pi
         case "opencode", "open-code": .opencode
+        case "hermes", "hermes-agent", "hermes-acp": .hermes
         case "freehand": .freehand
         case "copilot", "github-copilot", "github_copilot", "github copilot", "copilot-cli": .copilot
         case "antigravity", "google-antigravity", "google_antigravity", "google antigravity", "agy": .antigravity
@@ -50,6 +51,7 @@ struct AgentKind: RawRepresentable, Codable, Sendable, Equatable {
         case .codex: return "Codex"
         case .pi: return "pi"
         case .opencode: return "OpenCode"
+        case .hermes: return "Hermes Agent"
         case .freehand: return "Freehand"
         case .copilot: return "GitHub Copilot"
         case .antigravity: return "Antigravity"

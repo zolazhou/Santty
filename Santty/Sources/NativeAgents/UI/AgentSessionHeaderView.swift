@@ -10,6 +10,8 @@ final class AgentSessionHeaderView: NSView {
     private let bottomDividerView = NSView()
     private let folderIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
+    private let retryButton = NSButton(title: "Retry", target: nil, action: nil)
+    var onRetry: (() -> Void)?
     private let gitActionButton = NSButton(title: "", target: nil, action: nil)
 
     private var isFloatingPane = false
@@ -64,6 +66,12 @@ final class AgentSessionHeaderView: NSView {
         titleLabel.lineBreakMode = .byTruncatingHead
         titleLabel.maximumNumberOfLines = 1
         addSubview(titleLabel)
+
+        retryButton.isHidden = true
+        retryButton.controlSize = .small
+        retryButton.target = self
+        retryButton.action = #selector(retryTapped)
+        addSubview(retryButton)
 
         gitActionButton.isBordered = false
         gitActionButton.refusesFirstResponder = true
@@ -129,11 +137,19 @@ final class AgentSessionHeaderView: NSView {
         }
     }
 
-    func update(state: AgentThreadState) {
+    @objc private func retryTapped() { onRetry?() }
+
+    func update(state: AgentThreadState, notice: String? = nil) {
         lastState = state
         let abbreviatedDirectory = (state.workingDirectory as NSString).abbreviatingWithTildeInPath
 
-        if let conversationTitle = state.conversationTitle {
+        var message = notice
+        retryButton.isHidden = true
+        if state.providerID == .hermes, case let .failed(reason) = state.connectionState {
+            message = reason
+            retryButton.isHidden = false
+        }
+        if let conversationTitle = message ?? state.conversationTitle {
             isShowingConversationTitle = true
             folderIconView.isHidden = true
             titleLabel.font = typography.bodyFont(ofSize: typography.composerCwdFontSize, weight: .medium)
@@ -222,6 +238,10 @@ final class AgentSessionHeaderView: NSView {
             gitActionButton.frame = .zero
         }
 
+        if !retryButton.isHidden {
+            retryButton.frame = NSRect(x: trailingLimitX - 64, y: (h - 24) / 2, width: 64, height: 24)
+            trailingLimitX -= 70
+        }
         let titleMaxW = max(0, trailingLimitX - leadingX)
         let titleH = max(16, ceil(titleLabel.attributedStringValue.size().height) + 2)
         titleLabel.isHidden = titleMaxW < 12

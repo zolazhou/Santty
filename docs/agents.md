@@ -3,7 +3,7 @@
 ## Agent Chat
 
 Open **New Agent Pane** and press **⌘/** to choose an agent. Santty includes
-Antigravity, Codex, pi, Claude Code and OpenCode in the picker.
+Antigravity, Codex, pi, Claude Code, OpenCode and Hermes Agent in the picker.
 **Settings → Agents → Built-in Agents** shows which executables Santty can
 find on this Mac and lets you override their paths.
 
@@ -11,6 +11,20 @@ find on this Mac and lets you override their paths.
 | --- | --- | --- |
 | Claude Code | `claude-agent-acp` | Install **Claude Agent** from **ACP Adapters** or provide the [ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) executable. The interactive `claude` command alone cannot serve this connection. |
 | OpenCode | `opencode acp` | Run `opencode auth login` if needed. Santty adds `--pure` to skip external plugins only when `opencode acp --help` lists it. |
+| Hermes Agent | `hermes-acp` | Install Hermes Agent on the host running `santtyd`. Run `hermes-acp --check` to verify the installation and `hermes-acp --setup` to configure it. |
+
+Hermes requires a Hermes-capable `santtyd` (1.5.11 or later). Remote workspaces
+and iOS use the host’s providers, models and credentials. A Mac executable
+override applies only to local sessions.
+Cold starts can take about 20 seconds. If probing fails, retry or switch to
+Hermes with its default model.
+
+Hermes starts in **Ask**. When advertised by the session, **Auto Edit**
+(`accept_edits`) allows non-sensitive edits in the workspace and temporary
+directories. Sensitive paths still require approval. Hermes manages command
+approvals. A model change can ask for approval at startup, on resume, or
+between messages. The selected model stays unchanged until confirmed. If
+the session disconnects or fails to resume, retry the same thread.
 
 An installed ACP adapter with the same ID supplies its own command and arguments
 unless you set an explicit executable path. Remote workspaces use programs

@@ -428,6 +428,10 @@ public actor SanttyDaemonClient: AgentSessionService {
                         deliverResubscribePayload(effectivePayload, for: threadID)
                     } catch {
                         Self.logger.error("Failed re-ensuring thread \(threadID.uuidString) after reconnect: \(error.localizedDescription)")
+                        if savedRequest.launchSpec.providerID == .hermes, !Task.isCancelled {
+                            // End only these viewers. Retry must reuse the existing native session binding.
+                            for entry in entries.values { entry.eventCont.finish() }
+                        }
                     }
                 } catch {
                     Self.logger.error("Failed resubscribing thread \(threadID.uuidString): \(error.localizedDescription)")
@@ -439,8 +443,55 @@ public actor SanttyDaemonClient: AgentSessionService {
         }
     }
 
+    // setModel may only acknowledge receipt. Reconnect with the last confirmed selection.
+    private func cacheConfirmedEvent(_ envelope: AgentSessionEventEnvelope) {
+        guard let cached = ensuredRequests[envelope.threadID] else { return }
+        let sessionID: String?
+        let model: String?
+        let effort: String?
+        switch envelope.event {
+        case let .sessionReady(id, _, _, _, _, selected, reasoning):
+            sessionID = id
+            model = selected
+            effort = reasoning
+        case let .modelChanged(selected, reasoning):
+            sessionID = cached.resumeSessionID
+            model = selected
+            effort = reasoning
+        case let .providerSwitched(_, provider, _) where provider != cached.launchSpec.providerID:
+            ensuredRequests.removeValue(forKey: envelope.threadID)
+            return
+        default:
+            return
+        }
+        ensuredRequests[envelope.threadID] = AgentSessionEnsureRequest(
+            threadID: cached.threadID, launchSpec: cached.launchSpec, workingDirectory: cached.workingDirectory,
+            resumeSessionID: sessionID, modelID: model, reasoningEffort: effort, permissionMode: cached.permissionMode
+        )
+    }
+
+    private func cacheConfirmedSnapshot(_ snapshot: AgentThreadCoreState, request: AgentSessionEnsureRequest) {
+        guard request.launchSpec.providerID == snapshot.providerID else {
+            ensuredRequests.removeValue(forKey: request.threadID)
+            return
+        }
+        ensuredRequests[request.threadID] = AgentSessionEnsureRequest(
+            threadID: request.threadID, launchSpec: request.launchSpec, workingDirectory: request.workingDirectory,
+            resumeSessionID: snapshot.sessionID ?? request.resumeSessionID, modelID: snapshot.selectedModelID,
+            reasoningEffort: snapshot.selectedReasoningEffort, permissionMode: snapshot.permissionMode
+        )
+    }
+
+    private func cacheSubscription(_ payload: AgentSessionSubscribePayload) {
+        if let snapshot = payload.snapshot, let request = ensuredRequests[payload.threadID] {
+            cacheConfirmedSnapshot(snapshot, request: request)
+        }
+        for envelope in payload.replayedEvents { cacheConfirmedEvent(envelope) }
+    }
+
     private func deliverResubscribePayload(_ payload: AgentSessionSubscribePayload, for threadID: UUID) {
         guard var currentEntries = threadSubscriptions[threadID] else { return }
+        cacheSubscription(payload)
         for (subID, var entry) in currentEntries {
             if let snapshot = payload.snapshot {
                 entry.lastEpoch = payload.epoch
@@ -497,28 +548,19 @@ public actor SanttyDaemonClient: AgentSessionService {
                 AgentSessionEventEnvelope.self,
                 from: notification.params
             ) else { return }
-            if case let .sessionReady(sessionID, _, _, _, _, selectedModelID, selectedReasoningEffort) = envelope.event,
-               let cached = ensuredRequests[envelope.threadID] {
-                ensuredRequests[envelope.threadID] = AgentSessionEnsureRequest(
-                    threadID: cached.threadID,
-                    launchSpec: cached.launchSpec,
-                    workingDirectory: cached.workingDirectory,
-                    resumeSessionID: sessionID,
-                    modelID: selectedModelID ?? cached.modelID,
-                    reasoningEffort: selectedReasoningEffort ?? cached.reasoningEffort,
-                    permissionMode: cached.permissionMode,
-                    initialThread: nil
-                )
-            }
             let waiting = pendingSubscriptions.keys.filter { pendingSubscriptions[$0]?.threadID == envelope.threadID }
             for id in waiting {
                 pendingSubscriptions[id]?.events.append(envelope)
             }
             guard var entries = threadSubscriptions[envelope.threadID] else { return }
+            if entries.values.allSatisfy({
+                $0.lastEpoch < envelope.epoch || ($0.lastEpoch == envelope.epoch && $0.lastSeq < envelope.seq)
+            }) {
+                cacheConfirmedEvent(envelope)
+            }
             for (subID, var entry) in entries {
-                if envelope.epoch == entry.lastEpoch, envelope.seq <= entry.lastSeq {
-                    continue
-                }
+                guard envelope.epoch > entry.lastEpoch ||
+                        (envelope.epoch == entry.lastEpoch && envelope.seq > entry.lastSeq) else { continue }
                 entry.lastEpoch = envelope.epoch
                 entry.lastSeq = envelope.seq
                 entry.eventCont.yield(envelope)
@@ -657,7 +699,11 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     public func listAvailableProviders() async throws -> [AgentProviderAvailability] {
-        try await call(method: SanttyDaemonMethod.providersList, params: nil, timeout: .seconds(10))
+        let entries: [AgentProviderAvailability] = try await call(
+            method: SanttyDaemonMethod.providersList, params: nil, timeout: .seconds(10)
+        )
+        var seen = Set<NativeAgentProviderID>()
+        return entries.filter { seen.insert($0.providerID).inserted }
     }
 
     public func modelCatalog() async throws -> AgentModelCatalogSnapshot {
@@ -695,7 +741,10 @@ public actor SanttyDaemonClient: AgentSessionService {
         let encoded = try SanttyDaemonWireCodec.encodeValue(
             DaemonProbeProviderModelsParams(providerID: providerID)
         )
-        return try await call(method: SanttyDaemonMethod.modelsProbe, params: encoded, timeout: .seconds(20))
+        return try await call(
+            method: SanttyDaemonMethod.modelsProbe, params: encoded,
+            timeout: providerID == .hermes ? .seconds(45) : .seconds(20)
+        )
     }
 
     public func setModelFavorite(
@@ -951,16 +1000,7 @@ public actor SanttyDaemonClient: AgentSessionService {
             params: params,
             timeout: .seconds(45)
         )
-        ensuredRequests[request.threadID] = AgentSessionEnsureRequest(
-            threadID: request.threadID,
-            launchSpec: request.launchSpec,
-            workingDirectory: request.workingDirectory,
-            resumeSessionID: response.snapshot.sessionID ?? request.resumeSessionID,
-            modelID: response.snapshot.selectedModelID ?? request.modelID,
-            reasoningEffort: response.snapshot.selectedReasoningEffort ?? request.reasoningEffort,
-            permissionMode: response.snapshot.permissionMode,
-            initialThread: nil
-        )
+        cacheConfirmedSnapshot(response.snapshot, request: request)
         return response
     }
 
@@ -986,6 +1026,7 @@ public actor SanttyDaemonClient: AgentSessionService {
             params: params
         )
 
+        cacheSubscription(payload)
         var entry = ThreadSubEntry(
             id: subID,
             threadID: threadID,
@@ -999,6 +1040,7 @@ public actor SanttyDaemonClient: AgentSessionService {
                     (envelope.epoch == entry.lastEpoch && envelope.seq > entry.lastSeq) else { continue }
             entry.lastEpoch = envelope.epoch
             entry.lastSeq = envelope.seq
+            cacheConfirmedEvent(envelope)
             eventCont.yield(envelope)
         }
         threadSubscriptions[threadID, default: [:]][subID] = entry
@@ -1087,19 +1129,10 @@ public actor SanttyDaemonClient: AgentSessionService {
             modelID: modelID,
             reasoningEffort: reasoningEffort
         ))
-        let _: DaemonEmptyResult = try await call(method: SanttyDaemonMethod.sessionSetModel, params: params)
-        if let cached = ensuredRequests[threadID] {
-            ensuredRequests[threadID] = AgentSessionEnsureRequest(
-                threadID: cached.threadID,
-                launchSpec: cached.launchSpec,
-                workingDirectory: cached.workingDirectory,
-                resumeSessionID: cached.resumeSessionID,
-                modelID: modelID,
-                reasoningEffort: reasoningEffort,
-                permissionMode: cached.permissionMode,
-                initialThread: nil
-            )
-        }
+        let _: DaemonEmptyResult = try await call(
+            method: SanttyDaemonMethod.sessionSetModel, params: params,
+            timeout: ensuredRequests[threadID]?.launchSpec.providerID == .hermes ? .seconds(45) : .seconds(30)
+        )
     }
 
     public func setPermissionMode(threadID: UUID, mode: NativeAgentPermissionMode) async throws {
@@ -1129,18 +1162,10 @@ public actor SanttyDaemonClient: AgentSessionService {
             params: params,
             timeout: .seconds(45)
         )
-        if let cached = ensuredRequests[request.threadID] {
-            ensuredRequests[request.threadID] = AgentSessionEnsureRequest(
-                threadID: cached.threadID,
-                launchSpec: request.launchSpec,
-                workingDirectory: cached.workingDirectory,
-                resumeSessionID: response.snapshot.sessionID,
-                modelID: response.snapshot.selectedModelID ?? request.modelID,
-                reasoningEffort: response.snapshot.selectedReasoningEffort ?? request.reasoningEffort,
-                permissionMode: response.snapshot.permissionMode,
-                initialThread: nil
-            )
-        }
+        cacheConfirmedSnapshot(response.snapshot, request: AgentSessionEnsureRequest(
+            threadID: request.threadID, launchSpec: request.launchSpec,
+            workingDirectory: response.snapshot.workingDirectory
+        ))
         return response
     }
 

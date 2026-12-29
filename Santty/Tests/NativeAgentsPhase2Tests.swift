@@ -1300,6 +1300,23 @@ final class NativeAgentsPhase2Tests: XCTestCase {
     }
 
     @MainActor
+    func testHermesPickerScopesFavoritesAndBlocksUnavailableProvider() {
+        let picker = AgentModelPickerView(
+            providers: [.codex, .hermes, .hermes], activeProviderID: .codex,
+            activeModelID: "one", activeReasoningEffort: nil,
+            modelsByProvider: [.hermes: [.init(id: "one"), .init(id: "two")], .codex: [.init(id: "one")]]
+        )
+        XCTAssertEqual(picker.providers.map(\.id), [.codex, .hermes])
+        picker.updateFavorites([.init(providerID: .hermes, modelID: "two")])
+        picker.selectProvider(.hermes)
+        XCTAssertEqual(picker.displayedEntries.map(\.model.id), ["two", "one"])
+        picker.updateUnavailableReasons([.hermes: "Install hermes-acp"])
+        XCTAssertTrue(picker.displayedEntries.isEmpty)
+        picker.onCommit = { _, _, _ in XCTFail("Unavailable provider was selected") }
+        picker.commitSelection()
+    }
+
+    @MainActor
     func testUnifiedModelPickerRailGlobalSearchCmdDigitsAndBusyLock() throws {
         let neonAG = NativeAgentModelInfo(
             id: "gemini-4-neon",

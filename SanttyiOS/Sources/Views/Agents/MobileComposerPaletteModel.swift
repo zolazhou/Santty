@@ -251,6 +251,7 @@ enum MobileComposerPaletteBuilder {
 
     static func makeCommandsPage(
         providerName: String,
+        providerID: NativeAgentProviderID? = nil,
         isBusy: Bool,
         permissionMode: NativeAgentPermissionMode,
         availablePermissionModes: [NativeAgentPermissionMode],
@@ -292,6 +293,7 @@ enum MobileComposerPaletteBuilder {
                 keywords: ["permission", "permissions", "approval", "auto"],
                 kind: .subpage {
                     makePermissionModePage(
+                        providerID: providerID,
                         currentMode: permissionMode,
                         availableModes: availablePermissionModes,
                         onSelect: onSelectPermissionMode
@@ -539,6 +541,7 @@ enum MobileComposerPaletteBuilder {
     }
 
     static func makePermissionModePage(
+        providerID: NativeAgentProviderID? = nil,
         currentMode: NativeAgentPermissionMode,
         availableModes: [NativeAgentPermissionMode],
         onSelect: @escaping @MainActor (NativeAgentPermissionMode) -> Void
@@ -547,7 +550,7 @@ enum MobileComposerPaletteBuilder {
             MobileComposerPaletteItem(
                 id: "composer.permission.\(mode.rawValue)",
                 title: mode.displayName,
-                subtitle: permissionSubtitle(for: mode),
+                subtitle: providerID == .hermes ? mode.subtitle(for: providerID) : permissionSubtitle(for: mode),
                 symbolName: permissionSymbol(for: mode),
                 isSelected: mode == currentMode,
                 kind: .action {

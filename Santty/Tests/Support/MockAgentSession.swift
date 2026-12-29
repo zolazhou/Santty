@@ -505,6 +505,8 @@ actor MockAgentSession {
         if let activeAdapter = adapter {
             try await activeAdapter.setModel(modelID, reasoningEffort: reasoningEffort)
         }
+        // Hermes acknowledges before its adapter publishes the final decision.
+        guard core.providerID != .hermes else { return }
         await recordAndBroadcast(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
         if !core.turns.isEmpty {
             await persistNow()

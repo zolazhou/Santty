@@ -164,7 +164,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         self.updatedAt = now
         self.providerID = providerID
         self.workingDirectory = workingDirectory
-        self.permissionMode = permissionMode
+        self.permissionMode = providerID == .hermes ? .ask : permissionMode
     }
 
     public var pendingHandoffFrom: NativeAgentProviderID? { pendingHandoff?.fromProvider }
@@ -173,7 +173,24 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         turns.last?.status.isActive == true
     }
 
+    public mutating func validatePermissionMode() {
+        if providerID == .hermes, !availablePermissionModes.contains(permissionMode) { permissionMode = .ask }
+    }
+
+    public var isReady: Bool {
+        if case .ready = connectionState { return true }
+        return false
+    }
+
+    public var hasPendingInteraction: Bool {
+        !pendingApprovals.isEmpty || !pendingQuestions.isEmpty
+    }
+
     public var availablePermissionModes: [NativeAgentPermissionMode] {
+        if providerID == .hermes {
+            guard isReady, capabilities.supportsPermissionModes else { return [] }
+            return [.ask, .autoEdit].filter { capabilities.supportedPermissionModes.contains($0) }
+        }
         if case .ready = connectionState {
             return capabilities.effectivePermissionModes
         }
@@ -195,6 +212,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     }
 
     public var selectedModelInfo: NativeAgentModelInfo? {
+        if providerID == .hermes { return availableModels.first { $0.id == selectedModelID } }
         guard let selectedModelID else { return availableModels.first }
         return availableModels.first { $0.id == selectedModelID } ?? availableModels.first
     }
@@ -256,6 +274,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     }
 
     public mutating func updatePermissionMode(_ mode: NativeAgentPermissionMode) -> Bool {
+        if providerID == .hermes && !availablePermissionModes.contains(mode) { return false }
         guard permissionMode != mode else { return false }
         permissionMode = mode
         revision &+= 1
@@ -333,6 +352,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         guard nextProvider != providerID else { return false }
         let previous = providerID
         providerID = nextProvider
+        if providerID == .hermes { permissionMode = .ask }
         connectionState = .idle
         sessionID = nil
         serverName = nil
@@ -382,6 +402,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         updatedAt = persisted.summary.updatedAt
         isPinned = persisted.summary.isPinned
         providerID = persisted.summary.activeProviderID
+        if providerID == .hermes { permissionMode = .ask }
         if !persisted.summary.workingDirectory.isEmpty {
             workingDirectory = persisted.summary.workingDirectory
         }
@@ -485,6 +506,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
 
     public mutating func resetForNewThread() {
         threadID = UUID()
+        if providerID == .hermes { permissionMode = .ask }
         forkOrigin = nil
         title = "New Chat"
         let now = Date()
@@ -527,18 +549,19 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             self.serverName = serverName
             self.serverVersion = serverVersion
             self.capabilities = capabilities
-            let supportedModes = capabilities.effectivePermissionModes
-            if !supportedModes.isEmpty, !supportedModes.contains(self.permissionMode) {
+            self.connectionState = .ready(sessionID: sessionID)
+            let supportedModes = availablePermissionModes
+            validatePermissionMode()
+            if providerID != .hermes, !supportedModes.isEmpty, !supportedModes.contains(self.permissionMode) {
                 self.permissionMode = supportedModes.contains(.ask) ? .ask : supportedModes[0]
             }
             self.availableModels = models
-            if let selectedModelID {
+            if selectedModelID != nil || providerID == .hermes {
                 self.selectedModelID = selectedModelID
                 self.selectedReasoningEffort = selectedReasoningEffort
             } else if let selectedReasoningEffort {
                 self.selectedReasoningEffort = selectedReasoningEffort
             }
-            self.connectionState = .ready(sessionID: sessionID)
             // Finalize any synthetic replay turn created during session/load handshake
             // (never touches a locally submitted optimistic user turn which carries userText/userImages).
             if let lastIdx = turns.indices.last,
@@ -665,6 +688,12 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             return (true, nil)
 
         case let .approvalRequested(request):
+            if providerID == .hermes, !isBusy {
+                guard !pendingApprovals.contains(where: { $0.id == request.id }) else { return (false, nil) }
+                pendingApprovals.append(request)
+                revision &+= 1
+                return (true, .waitingApproval(request: request))
+            }
             let turnIndex = ensureActiveTurnIndex(for: nil)
             closeStreamingTextItems(in: turnIndex)
             let enrichedRequest = enrichApprovalDiffs(request, in: turnIndex)
@@ -681,6 +710,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             return (true, .waitingApproval(request: enrichedRequest))
 
         case let .approvalAutoApproved(request, decision):
+            if providerID == .hermes, !isBusy { return (false, nil) }
             let turnIndex = ensureActiveTurnIndex(for: nil)
             if let existingIndex = turns[turnIndex].items.firstIndex(where: { $0.id == "approval:\(request.id)" }) {
                 turns[turnIndex].items[existingIndex] = .approval(request: request, resolution: decision)
@@ -692,6 +722,10 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
 
         case let .approvalResolved(requestID, decision, timedOut):
             pendingApprovals.removeAll { $0.id == requestID }
+            if providerID == .hermes, !isBusy {
+                revision &+= 1
+                return (true, nil)
+            }
             for turnIdx in turns.indices.reversed() {
                 if let itemIdx = turns[turnIdx].items.firstIndex(where: { $0.id == "approval:\(requestID)" }),
                    case let .approval(request, _) = turns[turnIdx].items[itemIdx] {
@@ -710,6 +744,12 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             return (true, nil)
 
         case let .questionRequested(request):
+            if providerID == .hermes, !isBusy {
+                guard !pendingQuestions.contains(where: { $0.id == request.id }) else { return (false, nil) }
+                pendingQuestions.append(request)
+                revision &+= 1
+                return (true, .waitingQuestion(request: request))
+            }
             let turnIndex = ensureActiveTurnIndex(for: nil)
             closeStreamingTextItems(in: turnIndex)
             if !pendingQuestions.contains(where: { $0.id == request.id }) {
@@ -726,6 +766,10 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
 
         case let .questionResolved(requestID, resolution, timedOut):
             pendingQuestions.removeAll { $0.id == requestID }
+            if providerID == .hermes, !isBusy {
+                revision &+= 1
+                return (true, nil)
+            }
             for turnIdx in turns.indices.reversed() {
                 if let itemIdx = turns[turnIdx].items.firstIndex(where: { $0.id == "question:\(requestID)" }),
                    case let .question(request, _) = turns[turnIdx].items[itemIdx] {
@@ -786,6 +830,8 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             return (changed, nil)
 
         case let .notice(text):
+            // Session-level notices are presented outside the transcript.
+            if providerID == .hermes, !isBusy { return (false, nil) }
             let noticeItem = AgentTimelineItem.notice(id: nextGeneratedID(prefix: "notice"), text: text)
             if let lastIdx = turns.indices.last {
                 turns[lastIdx].items.append(noticeItem)
@@ -1152,6 +1198,7 @@ public final class AgentThreadState {
     public func applyRuntimeSnapshot(_ snapshot: AgentThreadCoreState) {
         let nextRevision = max(core.revision &+ 1, snapshot.revision)
         core = snapshot
+        core.validatePermissionMode()
         core.revision = nextRevision
         onChange?()
     }
