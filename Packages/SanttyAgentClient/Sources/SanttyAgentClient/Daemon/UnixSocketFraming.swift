@@ -98,10 +98,20 @@ public enum UnixSocketSupport {
         arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> pid_t {
+        func check(_ code: Int32, _ operation: String) throws {
+            guard code == 0 else { throw UnixSocketError.system(operation: operation, errnoValue: code) }
+        }
+
         var attr: posix_spawnattr_t?
-        posix_spawnattr_init(&attr)
+        try check(posix_spawnattr_init(&attr), "posix_spawnattr_init")
         defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+        // Dispatch workers may block SIGCHLD. Only change the daemon's mask.
+        var childMask = sigset_t()
+        try check(pthread_sigmask(SIG_BLOCK, nil, &childMask), "pthread_sigmask")
+        sigdelset(&childMask, SIGCHLD)
+        try check(posix_spawnattr_setsigmask(&attr, &childMask), "posix_spawnattr_setsigmask")
+        let flags = Int16(POSIX_SPAWN_SETSID) | Int16(POSIX_SPAWN_SETSIGMASK)
+        try check(posix_spawnattr_setflags(&attr, flags), "posix_spawnattr_setflags")
 
         var fileActions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fileActions)
@@ -122,9 +132,7 @@ public enum UnixSocketSupport {
 
         var childPID: pid_t = 0
         let rc = posix_spawn(&childPID, executablePath, &fileActions, &attr, cArgv, cEnv)
-        guard rc == 0 else {
-            throw UnixSocketError.system(operation: "posix_spawn \(executablePath)", errnoValue: rc)
-        }
+        try check(rc, "posix_spawn \(executablePath)")
         return childPID
     }
 }

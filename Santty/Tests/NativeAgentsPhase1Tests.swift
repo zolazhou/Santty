@@ -1,8 +1,34 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import Santty
 
 final class NativeAgentsPhase1Tests: XCTestCase {
+
+    func testDetachedDaemonLaunchUnblocksChildExitNotifications() async throws {
+        let status = try await Task.detached {
+            var blocked = sigset_t()
+            sigaddset(&blocked, SIGCHLD)
+            var previous = sigset_t()
+            let rc = pthread_sigmask(SIG_BLOCK, &blocked, &previous)
+            guard rc == 0 else { throw UnixSocketError.system(operation: "pthread_sigmask", errnoValue: rc) }
+            defer { pthread_sigmask(SIG_SETMASK, &previous, nil) }
+
+            let probe = """
+            import signal, sys
+            sys.exit(1 if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []) else 0)
+            """
+            let pid = try UnixSocketSupport.spawnDetached(
+                executablePath: "/usr/bin/python3", arguments: ["-I", "-c", probe]
+            )
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) == -1 {
+                if errno != EINTR { throw UnixSocketError.system(operation: "waitpid", errnoValue: errno) }
+            }
+            return status
+        }.value
+        XCTAssertEqual(status, 0)
+    }
 
     // MARK: - StdioLineTransport
 

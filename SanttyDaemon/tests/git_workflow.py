@@ -1,6 +1,27 @@
 import json
+import shutil
+import signal
 from pathlib import Path
 from repo import Repo
+
+# A launcher can block SIGCHLD. Close the pipes before exiting so pipe EOF
+# cannot also wake Tokio to reap an already-exited Git process.
+with Repo() as d:
+    d.env["REAL_GIT"] = shutil.which("git", path=d.env["PATH"])
+    d.script("git", """
+if [ "$1" = rev-parse ] && [ "$2" = --show-toplevel ]; then
+    "$REAL_GIT" "$@"
+    exec 1>&- 2>&-
+    exec sleep 0.15
+fi
+exec "$REAL_GIT" "$@"
+""")
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+    try:
+        d.a = d.start()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    assert d.status()["branch"] == "main"
 
 fixture = json.loads(Path("../../contracts/corpus/replay/git_status_fixture.json").read_text())
 with Repo() as d:

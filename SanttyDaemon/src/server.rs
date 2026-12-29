@@ -66,12 +66,12 @@ pub async fn run(p: Paths) -> Result<()> {
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let _hup = signal(SignalKind::hangup())?;
-    // SSH and other launchers can pass a blocked signal mask through exec.
-    // Install handlers first, then unblock only the signals we handle.
+    // SSH and GUI launchers can pass a blocked signal mask through exec.
+    // Tokio's child.wait() needs SIGCHLD even after both output pipes close.
     unsafe {
         let mut mask = std::mem::zeroed();
         libc::sigemptyset(&mut mask);
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGCHLD] {
             libc::sigaddset(&mut mask, sig);
         }
         let rc = libc::pthread_sigmask(libc::SIG_UNBLOCK, &mask, std::ptr::null_mut());
