@@ -123,6 +123,55 @@ final class SanttyiOSBootstrapTests: XCTestCase {
     }
 
     @MainActor
+    func testNewAgentSplitsWithoutReplacingSourceOrStartsStandaloneWithoutWorkspaces() async throws {
+        let host = SavedMobileHost(id: UUID(), name: "Host", daemonID: "d", deviceID: "dev", host: "127.0.0.1")
+        let controller = HostConnectionController(host: host)
+        let old = UUID()
+        let direct = MobileAgentPaneController(hostController: controller, threadID: old, providerID: .codex, workingDirectory: "~")
+        XCTAssertFalse(direct.canStartNewThread)
+        controller.applyPreviewStateForTesting(state: .connected, workspaceSnapshot: .init(available: false))
+        direct.startNewThread(providerID: .codex, workingDirectory: "~")
+        XCTAssertNotEqual(direct.threadID, old)
+        XCTAssertNil(direct.pendingPaneTarget)
+
+        let workspace = MobileWorkspaceItem(id: UUID(), name: "Mac", kind: .local, tabs: [])
+        controller.applyPreviewStateForTesting(
+            state: .disconnected,
+            workspaceSnapshot: MobileWorkspaceSnapshot(available: true, workspaces: [workspace])
+        )
+        XCTAssertFalse(direct.canStartNewThread)
+        let paneID = UUID()
+        var created: MobileAgentPaneController?
+        let pane = MobileAgentPaneController(
+            hostController: controller, threadID: old, providerID: .codex, workingDirectory: "~",
+            onNewPane: { provider, cwd in
+                created = MobileAgentPaneController(
+                    hostController: controller, threadID: UUID(), providerID: provider,
+                    workingDirectory: cwd, split: .init(anchorPaneID: paneID)
+                )
+            }
+        )
+        pane.startNewThread(providerID: .codex, workingDirectory: "/project")
+        XCTAssertEqual(pane.threadID, old)
+        XCTAssertNil(pane.pendingPaneTarget)
+        let newPane = try XCTUnwrap(created)
+        XCTAssertNotEqual(newPane.threadID, old)
+        XCTAssertEqual(newPane.workingDirectory, "/project")
+        let split = try XCTUnwrap(newPane.pendingPaneTarget)
+        XCTAssertEqual(split.anchorPaneID, paneID)
+        XCTAssertNotEqual(split.newPaneID, paneID)
+        XCTAssertEqual(WorkspacesRootView.resolvedSelectedPaneID(
+            for: .directAgent(hostID: host.id, threadID: newPane.threadID, providerID: "codex",
+                              workingDirectory: "/project", title: nil, subtitle: "", split: split),
+            controllers: [host.id: controller]
+        ), split.newPaneID)
+        let closed = await pane.closeSession()
+        XCTAssertFalse(closed)
+        XCTAssertFalse(pane.isClosing)
+        XCTAssertNotNil(pane.errorMessage)
+    }
+
+    @MainActor
     func testWorkspaceSelectedPaneHighlightFollowsLocalRouteAndIgnoresDesktopFocusedPaneID() {
         let hostID = UUID()
         let wsID = UUID()
@@ -381,7 +430,6 @@ final class SanttyiOSBootstrapTests: XCTestCase {
                     workspaceID: wsSantty.id,
                     onSelectPane: { _, _, _ in },
                     onOpenNewTerminal: {},
-                    onOpenNewAgent: {},
                     onBrowseAllPanes: {}
                 )
             }
@@ -617,7 +665,6 @@ final class SanttyiOSBootstrapTests: XCTestCase {
                 workspaceID: wsCore.id,
                 onSelectPane: { _, _, _ in },
                 onOpenNewTerminal: {},
-                onOpenNewAgent: {},
                 onBrowseAllPanes: {}
             )
         }
@@ -1820,6 +1867,7 @@ final class SanttyiOSBootstrapTests: XCTestCase {
         )
 
         // Root page has Go to Pane, Switch Host, Switch Theme, New Terminal, Add Host, Inbox, Hosts
+        XCTAssertFalse(rootPage.items.contains { $0.id == "global.newAgent" })
         XCTAssertEqual(rootPage.items.first?.id, "nav.goToPane")
         XCTAssertTrue(rootPage.items.first?.opensSubpage == true)
 

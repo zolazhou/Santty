@@ -22,7 +22,6 @@ struct WorkspaceTabsView: View {
     var selectedPaneID: UUID? = nil
     let onSelectPane: (MobileWorkspaceItem, MobileWorkspaceTab, MobileWorkspacePane) -> Void
     let onOpenNewTerminal: () -> Void
-    let onOpenNewAgent: () -> Void
     let onBrowseAllPanes: () -> Void
 
     private var effectiveSelectedPaneID: UUID? {
@@ -110,11 +109,6 @@ struct WorkspaceTabsView: View {
                         onOpenNewTerminal()
                     } label: {
                         Label("New Terminal", systemImage: "apple.terminal")
-                    }
-                    Button {
-                        onOpenNewAgent()
-                    } label: {
-                        Label("New Agent Thread", systemImage: "sparkles")
                     }
                     Divider()
                     Button {

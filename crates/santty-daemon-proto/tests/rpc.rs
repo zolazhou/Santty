@@ -9,7 +9,7 @@ fn rpc() {
     let methods = doc["methods"].as_object().unwrap();
     assert_eq!(methods.len(), 54);
     let notifications = doc["notifications"].as_object().unwrap();
-    assert_eq!(notifications.len(), 7);
+    assert_eq!(notifications.len(), 8);
     check::<(), AgentDaemonInfo>(&methods["daemon.hello"]);
     check::<(), DaemonDrainResult>(&methods["daemon.drain"]);
     check::<DaemonThreadListParams, Vec<AgentThreadSummary>>(&methods["thread.list"]);
@@ -93,6 +93,7 @@ fn rpc() {
     check::<MobileRevokeDeviceParams, MobileServerStatus>(&methods["mobile.device.revoke"]);
     check::<(), MobileHostEndpointsResult>(&methods["mobile.endpoints"]);
     roundtrip::<AgentSessionEventEnvelope>(&notifications["session.event"]);
+    roundtrip::<DaemonThreadIDParams>(&notifications["session.mobileStopped"]);
     roundtrip::<Vec<AgentRuntimeSessionSummary>>(&notifications["sessions.updated"]);
     roundtrip::<Heartbeat>(&notifications["daemon.heartbeat"]);
     roundtrip::<GitActionProgressEvent>(&notifications["git.progress"]);

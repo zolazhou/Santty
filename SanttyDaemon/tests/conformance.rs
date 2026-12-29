@@ -349,6 +349,53 @@ async fn mobile_pair_auth_and_revoke() {
         req
     };
     let (mut ws, _) = connect_async(req()).await.unwrap();
+    let agent = home.0.path().join("opencode");
+    fs::write(
+        &agent,
+        concat!("#!/usr/bin/env python3\n", include_str!("interactive.py")),
+    )
+    .unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut desktop = UnixStream::connect(home.0.path().join("run/santtyd.sock")).unwrap();
+    desktop
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    writeln!(
+        desktop,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"sessions.subscribe"})
+    )
+    .unwrap();
+    let mut lines = BufReader::new(desktop).lines();
+    let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(next()["result"], json!([]));
+    let thread = "11111111-2222-4333-8444-555555555555";
+    let ensure = json!({"threadID":thread,
+        "launchSpec":{"providerID":"opencode"}, "workingDirectory":"~","permissionMode":"ask"});
+    for (method, params) in [
+        ("session.ensure", ensure),
+        ("session.stop", json!({"threadID":thread})),
+    ] {
+        ws.send(Message::text(
+            json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}).to_string(),
+        ))
+        .await
+        .unwrap();
+        let reply: Value =
+            serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+        assert!(reply.get("result").is_some(), "{reply}");
+        if method == "session.ensure" {
+            let session = home.call("session.list", Value::Null);
+            assert!(session[0].get("mobilePaneTarget").is_none());
+            assert_eq!(session[0]["threadID"], thread);
+        }
+    }
+    let stopped = std::iter::repeat_with(next)
+        .take(12)
+        .find(|v| v["method"] == "session.mobileStopped")
+        .unwrap();
+    assert_eq!(stopped["params"]["threadID"], thread);
+    assert_eq!(home.call("session.list", Value::Null), json!([]));
     for method in [
         "daemon.hello",
         "mobile.status",

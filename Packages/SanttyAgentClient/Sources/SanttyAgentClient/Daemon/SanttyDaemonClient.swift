@@ -31,6 +31,7 @@ public actor SanttyDaemonClient: AgentSessionService {
     private var threadSubscriptions: [UUID: [UUID: ThreadSubEntry]] = [:]
     private var pendingSubscriptions: [UUID: (threadID: UUID, events: [AgentSessionEventEnvelope])] = [:]
     private var ensuredRequests: [UUID: AgentSessionEnsureRequest] = [:]
+    private var mobileStopHandlers: [UUID: @MainActor @Sendable (UUID) -> Void] = [:]
     private var sessionSummarySubscribers: [UUID: AsyncStream<[AgentRuntimeSessionSummary]>.Continuation] = [:]
     private var herdrEventSubscribers: [UUID: AsyncStream<HerdrBridgeEventPayload>.Continuation] = [:]
     private var workspaceSubscribers: [UUID: AsyncStream<MobileWorkspaceSnapshot>.Continuation] = [:]
@@ -525,6 +526,15 @@ public actor SanttyDaemonClient: AgentSessionService {
             }
             threadSubscriptions[envelope.threadID] = entries
 
+        case SanttyDaemonMethod.notifyMobileSessionStopped:
+            guard let params = try? SanttyDaemonWireCodec.decodeValue(
+                DaemonThreadIDParams.self, from: notification.params
+            ) else { return }
+            ensuredRequests.removeValue(forKey: params.threadID)
+            for handler in mobileStopHandlers.values {
+                await handler(params.threadID)
+            }
+
         case SanttyDaemonMethod.notifySessionsUpdated:
             guard let list = try? SanttyDaemonWireCodec.decodeValue(
                 [AgentRuntimeSessionSummary].self,
@@ -849,7 +859,14 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     public func subscribeRuntimeSessions() async -> AsyncStream<[AgentRuntimeSessionSummary]> {
+        await subscribeRuntimeSessions(onMobileStop: nil)
+    }
+
+    public func subscribeRuntimeSessions(
+        onMobileStop: (@MainActor @Sendable (UUID) -> Void)?
+    ) async -> AsyncStream<[AgentRuntimeSessionSummary]> {
         let subID = UUID()
+        mobileStopHandlers[subID] = onMobileStop
         let (stream, continuation) = AsyncStream<[AgentRuntimeSessionSummary]>.makeStream(
             bufferingPolicy: .bufferingNewest(8)
         )
@@ -922,6 +939,7 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     private func removeSummarySubscriber(_ subID: UUID) async {
+        mobileStopHandlers.removeValue(forKey: subID)
         sessionSummarySubscribers.removeValue(forKey: subID)
         await syncGlobalSummarySubscription()
     }

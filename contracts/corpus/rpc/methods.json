@@ -52,7 +52,7 @@
     "daemon.hello" : {
       "result" : {
         "activeSessionCount" : 1,
-        "binaryVersion" : "1.5.6",
+        "binaryVersion" : "1.5.10",
         "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
         "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
         "isDraining" : false,
@@ -2921,6 +2921,9 @@
         }
       },
       "seq" : 13,
+      "threadID" : "11111111-2222-4333-8444-555555555555"
+    },
+    "session.mobileStopped" : {
       "threadID" : "11111111-2222-4333-8444-555555555555"
     },
     "sessions.updated" : [

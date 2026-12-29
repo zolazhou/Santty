@@ -5,9 +5,13 @@ with Daemon() as d:
     a = d.start()
     b = d.client()
     assert a.call("sessions.subscribe") == []
-    one = a.send("session.ensure", d.ensure())
-    two = b.send("session.ensure", d.ensure())
+    request = dict(d.ensure(), permissionMode="fullAccess")
+    one = a.send("session.ensure", request)
+    two = b.send("session.ensure", request)
     info = a.reply(one)["result"]
+    assert info["snapshot"]["permissionMode"] == "ask"
+    assert info["snapshot"]["capabilities"]["supportedPermissionModes"] == ["ask", "autoEdit", "auto"]
+    assert (d.home / "mode").read_text() == "default"
     assert b.reply(two)["result"]["epoch"] == info["epoch"]
     assert (d.home / "starts").read_text() == "acp\n"
     a.until(lambda v: v.get("method") == "sessions.updated")
@@ -33,6 +37,7 @@ with Daemon() as d:
     assert a.call("session.list")[0]["latestSeq"] == end["seq"]
     a.call("session.setModel", dict(**d.id, modelID="favourite"))
     a.call("session.setPermissionMode", dict(**d.id, mode="autoEdit"))
+    assert (d.home / "mode").read_text() == "accept-edits"
     a.call("session.refreshSubscriptionUsage", d.id)
     assert a.event("subscriptionUsageUpdated")["event"]["subscriptionUsageUpdated"]["_0"]["windows"][0]["usedPercent"] == 12
     a.call("turn.send", d.turn("hold"))

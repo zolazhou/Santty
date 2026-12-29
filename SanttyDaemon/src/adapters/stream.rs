@@ -123,19 +123,7 @@ impl Adapter {
         if matches!(self.kind, Kind::Acp)
             && let Some(modes) = self.session["modes"]["availableModes"].as_array()
         {
-            let names: &[&str] = match mode {
-                NativeAgentPermissionMode::Ask => &["default", "ask"],
-                NativeAgentPermissionMode::AutoEdit => &["acceptEdits", "autoEdit"],
-                NativeAgentPermissionMode::Auto => &["auto"],
-                NativeAgentPermissionMode::FullAccess => {
-                    &["bypassPermissions", "fullAccess", "yolo"]
-                }
-            };
-            let id = modes
-                .iter()
-                .filter_map(|m| m["id"].as_str())
-                .find(|id| names.contains(id))
-                .context("Unsupported mode")?;
+            let id = acp_mode_id(modes, &mode).context("Unsupported mode")?;
             self.request(
                 "session/set_mode",
                 json!({"sessionId":self.session["sessionId"],"modeId":id}),

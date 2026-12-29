@@ -177,6 +177,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     var remoteNativeAgentSessionServiceForTesting: ((HerdrRemote) -> any AgentSessionService)?
     var runningAgentClosePromptHandler: ((AgentSessionPaneController) -> PaneCloseIntent?)?
     private var daemonSessionsTask: Task<Void, Never>?
+    private var mobileAgentPaneIDs: [UUID: PaneID] = [:]
     private var latestDaemonSessionSummaries: [AgentRuntimeSessionSummary] = []
     private var hasReceivedDaemonSessionBaseline = false
     private var remoteDaemonSessionsTasks: [String: Task<Void, Never>] = [:]
@@ -2040,7 +2041,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             }
 
             if tabState.paneControllers.isEmpty {
-                if forCLI { cliRemoveEmptyTab(tabState) }
+                if forCLI || !tabs.contains(where: { $0 === tabState }) { removeEmptyTab(tabState) }
                 else { closeTab(withID: tabState.id, bypassTabConfirmation: true) }
                 return
             }
@@ -2089,7 +2090,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
-        if forCLI { cliRemoveEmptyTab(tabState) }
+        if forCLI || !tabs.contains(where: { $0 === tabState }) { removeEmptyTab(tabState) }
         else { closeTab(withID: tabState.id, bypassTabConfirmation: true) }
     }
 
@@ -4145,16 +4146,66 @@ extension WorkspaceViewController {
         hasReceivedDaemonSessionBaseline = false
         let service = resolvedNativeAgentSessionService
         daemonSessionsTask = Task { @MainActor [weak self] in
-            let stream = await service.subscribeRuntimeSessions()
+            let stream: AsyncStream<[AgentRuntimeSessionSummary]>
+            if let client = service as? SanttyDaemonClient {
+                stream = await client.subscribeRuntimeSessions { [weak self] threadID in
+                    self?.closeMobileAgentPane(threadID: threadID)
+                }
+            } else {
+                stream = await service.subscribeRuntimeSessions()
+            }
             for await summaries in stream {
                 if Task.isCancelled { break }
                 guard let self, !self.isClosingWindow else { break }
                 self.latestDaemonSessionSummaries = summaries
+                self.reconcileMobileAgentPanes(summaries)
                 let isBaseline = !self.hasReceivedDaemonSessionBaseline
                 self.hasReceivedDaemonSessionBaseline = true
                 self.reconcileDaemonAgents(baseline: isBaseline)
             }
         }
+    }
+
+    private func reconcileMobileAgentPanes(_ summaries: [AgentRuntimeSessionSummary]) {
+        guard !isClosingWindow, !cliWindowClosePending else { return }
+        let requests = summaries.filter { $0.mobilePaneTarget != nil }
+        guard !requests.isEmpty || !mobileAgentPaneIDs.isEmpty else { return }
+        let active = Set(requests.map(\.threadID))
+        mobileAgentPaneIDs = mobileAgentPaneIDs.filter { threadID, paneID in
+            active.contains(threadID) || nativeAgentLocation(paneID)?.2.state.threadID == threadID
+        }
+        for summary in requests where mobileAgentPaneIDs[summary.threadID] == nil {
+            guard case .ready = summary.connectionState, let target = summary.mobilePaneTarget else { continue }
+            if let (_, _, existing) = nativeAgentLocation(target.newPaneID),
+               existing.remote == nil, existing.state.threadID == summary.threadID {
+                mobileAgentPaneIDs[summary.threadID] = existing.id
+                continue
+            }
+            let anchor = target.anchorPaneID
+            guard paneLocation(for: target.newPaneID) == nil,
+                  let tab = paneLocation(for: anchor)?.tab, let source = tab.paneControllers[anchor],
+                  cliOwner(of: tab)?.remote == nil, !closingHerdrPaneIDs.contains(anchor),
+                  paneOwnerTabs.reduce(0, { $0 + $1.paneControllers.count }) < 512,
+                  let layout = try? cliLayout(in: tab, paneID: anchor, allowFloating: true),
+                  (layout.path(to: anchor)?.count ?? 64) < 62 else { continue }
+
+            let pane = makeAgentSessionPaneController(
+                id: target.newPaneID, providerID: summary.providerID,
+                workingDirectory: summary.workingDirectory, threadID: summary.threadID
+            )
+            tab.activeAutoZoomState = nil
+            if insertPane(pane, relativeTo: anchor, in: tab, layout: layout,
+                          axis: automaticSplitAxis(for: source), before: false, focus: false) {
+                mobileAgentPaneIDs[summary.threadID] = pane.id
+            }
+        }
+    }
+
+    private func closeMobileAgentPane(threadID: UUID) {
+        guard !isClosingWindow, let id = mobileAgentPaneIDs.removeValue(forKey: threadID),
+              let (_, tab, pane) = nativeAgentLocation(id),
+              pane.remote == nil, pane.state.threadID == threadID else { return }
+        performClosePane(withID: id, in: tab, intent: .detach)
     }
 
     func ensureRemoteDaemonMonitoring(for remote: HerdrRemote) {
@@ -4420,10 +4471,13 @@ extension WorkspaceViewController {
         }
 
         // 2. Resolve target workspace & summary for either local or remote daemon host.
+        let summaries = remoteCoreID.map { latestRemoteDaemonSessionSummaries[$0] ?? [] } ?? latestDaemonSessionSummaries
+        guard let summary = summaries.first(where: { $0.threadID == threadID }) else {
+            rootView.toolbarView.showNavigationStatus("Agent session is no longer available")
+            return
+        }
         let targetRemote: HerdrRemote?
-        let summary: AgentRuntimeSessionSummary?
         if let remoteCoreID {
-            summary = latestRemoteDaemonSessionSummaries[remoteCoreID]?.first(where: { $0.threadID == threadID })
             if workspaceRemote?.id != remoteCoreID {
                 if let matchingWorkspace = localWorkspaceStates.first(where: { $0.remote?.id == remoteCoreID }) {
                     selectLocalWorkspace(matchingWorkspace.id)
@@ -4434,7 +4488,6 @@ extension WorkspaceViewController {
             }
             targetRemote = workspaceRemote
         } else {
-            summary = latestDaemonSessionSummaries.first(where: { $0.threadID == threadID })
             if workspaceRemote != nil, !sidebarIsFocused {
                 if let localWorkspace = localWorkspaceStates.first(where: { $0.remote == nil }) {
                     selectLocalWorkspace(localWorkspace.id)
@@ -4450,12 +4503,10 @@ extension WorkspaceViewController {
             rootView.toolbarView.showNavigationStatus("Agent unavailable in current layout")
             return
         }
-        let providerID = summary?.providerID ?? nativeAgentSettingsStore.resolvedDefaultProviderID()
-        let cwd = summary?.workingDirectory ?? resolvedWorkingDirectoryForNewAgentPane(for: targetRemote)
         splitFocusedPane(along: automaticSplitAxis(for: focusedPaneController)) {
             self.makeAgentSessionPaneController(
-                providerID: providerID,
-                workingDirectory: cwd,
+                providerID: summary.providerID,
+                workingDirectory: summary.workingDirectory,
                 remote: targetRemote,
                 threadID: threadID
             )
@@ -6330,7 +6381,7 @@ extension WorkspaceViewController {
         scheduleWorkspaceSave()
     }
 
-    private func cliRemoveEmptyTab(_ tab: WorkspaceTabState) {
+    private func removeEmptyTab(_ tab: WorkspaceTabState) {
         if let index = otherLocalWorkspaces.firstIndex(where: { $0.tabs.contains { $0 === tab } }) {
             otherLocalWorkspaces[index].tabs.removeAll { $0 === tab }
             if otherLocalWorkspaces[index].tabs.isEmpty { otherLocalWorkspaces.remove(at: index) }

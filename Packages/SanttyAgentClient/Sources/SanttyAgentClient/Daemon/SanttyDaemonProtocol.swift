@@ -2,7 +2,7 @@ import Foundation
 
 public enum SanttyDaemonVersion {
     public static let protocolVersion = 2
-    public static let binaryVersion = "1.5.6"
+    public static let binaryVersion = "1.5.10"
 }
 
 public enum SanttyDaemonPaths {
@@ -118,6 +118,7 @@ public enum SanttyDaemonMethod {
 
     // Server -> Client push notifications
     public static let notifySessionEvent = "session.event"
+    public static let notifyMobileSessionStopped = "session.mobileStopped"
     public static let notifySessionsUpdated = "sessions.updated"
     public static let notifyHeartbeat = "daemon.heartbeat"
     public static let notifyGitProgress = "git.progress"

@@ -2,6 +2,7 @@
 //! held only by the peer. Dropping the transport releases all its leases.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::broadcast;
 pub(super) struct Lease {
     pub tx: mpsc::Sender<(SwiftUuid, Value)>,
     pub key: SwiftUuid,
@@ -13,6 +14,7 @@ pub struct Peer {
     overflow: watch::Receiver<bool>,
     alarm: watch::Sender<bool>,
     leases: HashMap<SwiftUuid, Arc<Lease>>,
+    mobile_stops: Option<broadcast::Receiver<SwiftUuid>>,
     list: Option<watch::Receiver<Vec<AgentRuntimeSessionSummary>>>,
 }
 impl Default for Peer {
@@ -26,6 +28,7 @@ impl Default for Peer {
             overflow,
             leases: HashMap::new(),
             list: None,
+            mobile_stops: None,
         }
     }
 }
@@ -39,6 +42,10 @@ impl Peer {
                         return Ok(json!({"jsonrpc":"2.0","method":"session.event","params":params}))
                     }
                 }
+                stopped=async {
+                    let Some(rx)=&mut self.mobile_stops else{return std::future::pending().await};
+                    rx.recv().await
+                }=>return Ok(json!({"jsonrpc":"2.0","method":"session.mobileStopped","params":{"threadID":stopped?}})),
                 list=async {
                     let Some(rx)=&mut self.list else{return std::future::pending().await};
                     rx.changed().await.ok()?;
@@ -60,6 +67,7 @@ pub struct Manager {
     pub(super) store: Store,
     pub(super) idle: Duration,
     pub(super) socket: PathBuf,
+    mobile_stops: broadcast::Sender<SwiftUuid>,
     draining: AtomicBool,
 }
 impl Manager {
@@ -70,6 +78,7 @@ impl Manager {
             idle: Duration::from_secs(idle),
             sessions: Default::default(),
             summaries: watch::channel(vec![]).0,
+            mobile_stops: broadcast::channel(256).0,
             draining: AtomicBool::new(false),
         })
     }
@@ -129,10 +138,12 @@ impl Manager {
         match method {
             "session.list" => return Ok(json!(*self.summaries.borrow())),
             "sessions.subscribe" => {
+                peer.mobile_stops = local.then(|| self.mobile_stops.subscribe());
                 peer.list = Some(self.summaries.subscribe());
                 return Ok(json!(*self.summaries.borrow()));
             }
             "sessions.unsubscribe" => {
+                peer.mobile_stops = None;
                 peer.list = None;
                 return Ok(json!({"ok":true}));
             }
@@ -179,7 +190,10 @@ impl Manager {
         }
         let mut map = self.sessions.lock().await;
         if method == "session.ensure" && !map.get(&id).is_some_and(|s| !s.is_closed()) {
-            let req: AgentSessionEnsureRequest = parse(value.clone())?;
+            let mut req: AgentSessionEnsureRequest = parse(value.clone())?;
+            if local {
+                req.mobilePaneTarget = None;
+            }
             let (tx, rx) = mpsc::channel(64);
             let actor = session::Session::new(self.clone(), req).await?;
             map.insert(id, tx);
@@ -214,6 +228,9 @@ impl Manager {
         }
         if method == "session.stop" {
             peer.leases.remove(&id);
+            if !local {
+                let _ = self.mobile_stops.send(id);
+            }
         }
         Ok(result)
     }

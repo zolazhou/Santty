@@ -32,7 +32,10 @@ final class HostConnectionController: Identifiable {
     private(set) var activeRoute: ActiveRouteInfo?
     private(set) var needsRepair = false
     private(set) var daemonInfo: AgentDaemonInfo?
-    private(set) var workspaceSnapshot = MobileWorkspaceSnapshot(available: false)
+    private(set) var workspaceSnapshot = MobileWorkspaceSnapshot(available: false) {
+        didSet { allowsStandaloneThreads = !workspaceSnapshot.available }
+    }
+    private(set) var allowsStandaloneThreads = false
     private(set) var herdrStatus: HerdrBridgeStatusResult?
     private(set) var terminals: [HerdrBridgeTerminal] = []
     private(set) var machines: [HerdrBridgeMachine] = []
@@ -272,6 +275,7 @@ final class HostConnectionController: Identifiable {
         }
 
         workspaceTask?.cancel()
+        allowsStandaloneThreads = false
         workspaceTask = Task { [weak self] in
             guard let self else { return }
             let stream = await client.subscribeWorkspaceSnapshot()

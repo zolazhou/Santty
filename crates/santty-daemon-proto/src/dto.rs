@@ -204,9 +204,16 @@ pub struct DaemonUpdateModelCatalogParams {
     pub providerID: String,
     pub models: Vec<NativeAgentModelInfo>,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MobileAgentPaneTarget {
+    pub anchorPaneID: SwiftUuid,
+    pub newPaneID: SwiftUuid,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRuntimeSessionSummary {
     pub threadID: SwiftUuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobilePaneTarget: Option<MobileAgentPaneTarget>,
     pub providerID: String,
     pub providerDisplayName: String,
     pub title: String,
@@ -229,6 +236,8 @@ pub struct AgentRuntimeSessionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSessionEnsureRequest {
     pub threadID: SwiftUuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobilePaneTarget: Option<MobileAgentPaneTarget>,
     pub launchSpec: AgentProviderLaunchSpec,
     pub workingDirectory: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1012,7 +1021,7 @@ pub struct AgentProviderLaunchSpec {
     pub extraArguments: Vec<String>,
     pub extraEnvironment: BTreeMap<String, String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NativeAgentPermissionMode {
     #[serde(rename = "ask")]
     Ask,

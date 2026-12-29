@@ -273,6 +273,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
 
     private static let allNotificationNames: [String] = [
         SanttyDaemonMethod.notifySessionEvent,
+        SanttyDaemonMethod.notifyMobileSessionStopped,
         SanttyDaemonMethod.notifySessionsUpdated,
         SanttyDaemonMethod.notifyHeartbeat,
         SanttyDaemonMethod.notifyGitProgress,
@@ -1013,6 +1014,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
 
         let notifications: [String: AgentJSONValue] = [
             SanttyDaemonMethod.notifySessionEvent: try enc(eventEnvelope),
+            SanttyDaemonMethod.notifyMobileSessionStopped: try enc(DaemonThreadIDParams(threadID: Self.fixedThreadID1)),
             SanttyDaemonMethod.notifySessionsUpdated: try enc([sessionSummary]),
             SanttyDaemonMethod.notifyHeartbeat: .object(["ts": .int(1_760_000_000)]),
             SanttyDaemonMethod.notifyGitProgress: try enc(gitProgress),

@@ -314,16 +314,18 @@ enum MobileCommandPaletteBuilder {
                 }
             ))
 
-            items.append(MobileCommandPaletteItem(
-                id: "global.newAgent",
-                title: "New Agent Thread…",
-                keywords: ["create", "codex", "claude", "ai", "chat"],
-                kind: .action {
-                    dismiss(false)
-                    store.selectedTab = .workspaces
-                    store.pendingGlobalAction = .newAgent(hostID: targetHostID)
-                }
-            ))
+            if store.controllers[targetHostID]?.allowsStandaloneThreads == true {
+                items.append(MobileCommandPaletteItem(
+                    id: "global.newAgent",
+                    title: "New Agent Thread…",
+                    keywords: ["create", "codex", "claude", "ai", "chat"],
+                    kind: .action {
+                        dismiss(false)
+                        store.selectedTab = .workspaces
+                        store.pendingGlobalAction = .newAgent(hostID: targetHostID)
+                    }
+                ))
+            }
         }
 
         items.append(MobileCommandPaletteItem(

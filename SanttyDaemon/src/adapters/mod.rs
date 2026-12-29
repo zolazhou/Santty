@@ -43,6 +43,20 @@ fn string(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
 
+fn acp_mode_id<'a>(modes: &'a [Value], mode: &NativeAgentPermissionMode) -> Option<&'a str> {
+    use NativeAgentPermissionMode::*;
+    let names: &[&str] = match mode {
+        Ask => &["default", "ask"],
+        AutoEdit => &["acceptEdits", "autoEdit", "accept-edits"],
+        Auto => &["auto"],
+        FullAccess => &["bypassPermissions", "fullAccess", "yolo"],
+    };
+    modes
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .find(|id| names.contains(id))
+}
+
 impl Adapter {
     pub fn new(child: &mut Child, kind: Kind) -> Result<Self> {
         Ok(Self {
@@ -237,7 +251,13 @@ impl Adapter {
                     string(&self.session["sessionId"]),
                     string(&info["name"]),
                     string(&info["version"]),
-                    vec![Ask, AutoEdit, FullAccess],
+                    match self.session["modes"]["availableModes"].as_array() {
+                        Some(modes) => [Ask, AutoEdit, Auto, FullAccess]
+                            .into_iter()
+                            .filter(|mode| acp_mode_id(modes, mode).is_some())
+                            .collect(),
+                        None => vec![Ask, AutoEdit, FullAccess],
+                    },
                 )
             }
             Kind::CodexAppServer => {

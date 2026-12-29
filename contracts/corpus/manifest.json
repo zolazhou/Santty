@@ -1,5 +1,5 @@
 {
-  "binaryVersion" : "1.5.6",
+  "binaryVersion" : "1.5.10",
   "corpusVersion" : 1,
   "files" : [
     "manifest.json",
@@ -27,6 +27,7 @@
   ],
   "notifications" : [
     "session.event",
+    "session.mobileStopped",
     "sessions.updated",
     "daemon.heartbeat",
     "git.progress",

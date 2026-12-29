@@ -20,6 +20,15 @@ final class MobileAgentPaneController {
     private(set) var providerAvailability: [AgentProviderAvailability] = []
     private var rememberedSelections: [NativeAgentProviderID: (modelID: String, reasoningEffort: String?)] = [:]
 
+    let onNewPane: ((NativeAgentProviderID, String) -> Void)?
+    private(set) var pendingPaneTarget: MobileAgentPaneTarget?
+
+    var canStartNewThread: Bool {
+        !isClosing && !isLoading && (onNewPane != nil || hostController.allowsStandaloneThreads)
+    }
+
+    private(set) var isClosing = false
+    private var attachTask: Task<Void, Never>?
     private var subscription: AgentSessionSubscription?
     private var eventTask: Task<Void, Never>?
     private var resyncTask: Task<Void, Never>?
@@ -29,9 +38,13 @@ final class MobileAgentPaneController {
         hostController: HostConnectionController,
         threadID: UUID,
         providerID: NativeAgentProviderID,
-        workingDirectory: String
+        workingDirectory: String,
+        split: MobileAgentPaneTarget? = nil,
+        onNewPane: ((NativeAgentProviderID, String) -> Void)? = nil
     ) {
         self.hostController = hostController
+        pendingPaneTarget = split
+        self.onNewPane = onNewPane
         self.threadID = threadID
         self.providerID = providerID
         self.workingDirectory = workingDirectory
@@ -113,9 +126,12 @@ final class MobileAgentPaneController {
 
     func attachIfNeeded() {
         let gen = hostController.connectionGeneration
-        guard hostController.client != nil, attachedConnectionGen != gen || subscription == nil else { return }
+        guard !isClosing, hostController.client != nil,
+              attachedConnectionGen != gen || (subscription == nil && !isLoading) else { return }
         attachedConnectionGen = gen
-        Task { await performAttach() }
+        attachTask?.cancel()
+        isLoading = true
+        attachTask = Task { await performAttach() }
     }
 
     func refreshProviderAvailability() async {
@@ -138,6 +154,13 @@ final class MobileAgentPaneController {
     }
 
     func detach() {
+        attachTask?.cancel()
+        attachTask = nil
+        isLoading = false
+        unsubscribe()
+    }
+
+    private func unsubscribe() {
         eventTask?.cancel()
         eventTask = nil
         resyncTask?.cancel()
@@ -149,8 +172,36 @@ final class MobileAgentPaneController {
         }
     }
 
+    var canCloseSession: Bool {
+        !isClosing && !isLoading && !isSwitchingProvider && !isSending && !isForking
+    }
+
+    func closeSession() async -> Bool {
+        guard canCloseSession else { return false }
+        guard let client = hostController.client else {
+            errorMessage = "Disconnected from host."
+            return false
+        }
+        isClosing = true
+        let id = threadID
+        do {
+            try await client.stopSession(threadID: id)
+            guard threadID == id else {
+                isClosing = false
+                return false
+            }
+            detach()
+            return true
+        } catch {
+            isClosing = false
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     func switchThread(to summary: AgentThreadSummary) {
         detach()
+        pendingPaneTarget = nil
         threadID = summary.id
         providerID = summary.activeProviderID
         workingDirectory = summary.workingDirectory
@@ -165,7 +216,19 @@ final class MobileAgentPaneController {
     }
 
     func startNewThread(providerID: NativeAgentProviderID, workingDirectory: String) {
+        guard canStartNewThread else { return }
+        if let onNewPane {
+            onNewPane(providerID, workingDirectory)
+            return
+        }
+        resetThread(providerID: providerID, workingDirectory: workingDirectory)
+    }
+
+    private func resetThread(providerID: NativeAgentProviderID, workingDirectory: String) {
         detach()
+        pendingPaneTarget = nil
+        let keepModel = providerID == self.providerID
+        let previous = state
         let newID = UUID()
         self.threadID = newID
         self.providerID = providerID
@@ -173,27 +236,33 @@ final class MobileAgentPaneController {
         self.state = AgentThreadCoreState(
             threadID: newID,
             providerID: providerID,
-            workingDirectory: workingDirectory
+            workingDirectory: workingDirectory,
+            permissionMode: previous.permissionMode
         )
+        if keepModel {
+            state.selectedModelID = previous.selectedModelID
+            state.selectedReasoningEffort = previous.selectedReasoningEffort
+        }
         self.errorMessage = nil
         self.attachedConnectionGen = -1
         attachIfNeeded()
     }
 
     private func performAttach() async {
+        guard !Task.isCancelled else { return }
+        defer { if !Task.isCancelled { isLoading = false } }
         guard let client = hostController.client else {
             errorMessage = "Not connected to \(hostController.host.name)."
             return
         }
-        isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
 
         async let providersFetch: Void = refreshProviderAvailability()
 
         do {
             // 1. Load persisted history first so user sees full context immediately.
             let persisted = try? await client.loadThread(id: threadID)
+            guard !Task.isCancelled else { return }
             if let persisted {
                 providerID = persisted.summary.activeProviderID
                 if !persisted.summary.workingDirectory.isEmpty {
@@ -214,6 +283,7 @@ final class MobileAgentPaneController {
             do {
                 sub = try await client.subscribeSession(threadID: threadID, epoch: nil, afterSeq: nil)
             } catch {
+                guard !Task.isCancelled else { return }
                 let spec = launchSpec(for: providerID)
                 let resumeID = persisted?.providerBindings[providerID.rawValue]?.nativeSessionID
                 let ensured = try await client.ensureSession(
@@ -225,9 +295,11 @@ final class MobileAgentPaneController {
                         modelID: state.selectedModelID,
                         reasoningEffort: state.selectedReasoningEffort,
                         permissionMode: state.permissionMode,
-                        initialThread: persisted
+                        initialThread: persisted,
+                        mobilePaneTarget: pendingPaneTarget
                     )
                 )
+                guard !Task.isCancelled else { return }
                 state = ensured.snapshot
                 providerID = ensured.snapshot.providerID
                 recordRememberedSelectionFromState()
@@ -238,8 +310,14 @@ final class MobileAgentPaneController {
                 )
             }
 
+            guard !Task.isCancelled else {
+                await sub.unsubscribe()
+                return
+            }
+            pendingPaneTarget = nil
             installSubscription(sub)
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
         _ = await providersFetch
@@ -272,7 +350,7 @@ final class MobileAgentPaneController {
     }
 
     private func installSubscription(_ sub: AgentSessionSubscription) {
-        detach()
+        unsubscribe()
         subscription = sub
 
         if let snap = sub.initial.snapshot {
@@ -508,7 +586,7 @@ final class MobileAgentPaneController {
         guard let client = hostController.client else { return }
         try? await client.deleteThread(id: id)
         if id == threadID, !state.isBusy {
-            startNewThread(providerID: providerID, workingDirectory: workingDirectory)
+            resetThread(providerID: providerID, workingDirectory: workingDirectory)
         }
     }
 

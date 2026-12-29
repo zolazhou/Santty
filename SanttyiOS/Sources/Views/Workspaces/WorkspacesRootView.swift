@@ -6,7 +6,7 @@ enum WorkspaceRoute: Hashable {
     case hostAllPanes(hostID: UUID)
     case workspacePane(hostID: UUID, workspaceID: UUID, tabID: UUID, paneID: UUID)
     case directTerminal(hostID: UUID, binding: MobileWorkspaceHerdrBinding, title: String, subtitle: String)
-    case directAgent(hostID: UUID, threadID: UUID, providerID: String?, workingDirectory: String?, title: String?, subtitle: String)
+    case directAgent(hostID: UUID, threadID: UUID, providerID: String?, workingDirectory: String?, title: String?, subtitle: String, split: MobileAgentPaneTarget? = nil)
 
     var hidesBottomTabBar: Bool {
         switch self {
@@ -30,7 +30,7 @@ struct WorkspacesRootView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showAddHost = false
     @State private var newTerminalHostID: UUID?
-    @State private var newAgentHostID: UUID?
+    @State private var agentThreads: (hostID: UUID, anchor: MobileWorkspacePane?)?
 
     private var isRegularLayout: Bool {
         MobileLayoutMode.resolve(horizontalSizeClass: horizontalSizeClass) == .regular
@@ -74,8 +74,9 @@ struct WorkspacesRootView: View {
             }
             return nil
 
-        case let .directAgent(_, threadID, _, _, _, _):
-            for controller in controllers.values {
+        case let .directAgent(hostID, threadID, _, _, _, _, split):
+            if let split { return split.newPaneID }
+            if let controller = controllers[hostID] {
                 for ws in controller.workspaceSnapshot.workspaces {
                     for tab in ws.tabs {
                         if let pane = tab.panes.first(where: { $0.agentSession?.threadID == threadID }) {
@@ -155,13 +156,14 @@ struct WorkspacesRootView: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { newAgentHostID != nil },
-            set: { if !$0 { newAgentHostID = nil } }
+            get: { agentThreads != nil },
+            set: { if !$0 { agentThreads = nil } }
         )) {
-            if let hostID = newAgentHostID, let controller = store.controllers[hostID] {
+            if let agentThreads, let controller = store.controllers[agentThreads.hostID] {
                 AgentThreadsSheet(
                     hostController: controller,
-                    workingDirectory: "~",
+                    workingDirectory: agentThreads.anchor?.cwd ?? "~",
+                    allowsCreation: agentThreads.anchor != nil || controller.allowsStandaloneThreads,
                     onSelectThread: { summary in
                         openDetailRoute(
                             .directAgent(
@@ -175,16 +177,7 @@ struct WorkspacesRootView: View {
                         )
                     },
                     onCreateThread: { providerID, cwd in
-                        openDetailRoute(
-                            .directAgent(
-                                hostID: controller.id,
-                                threadID: UUID(),
-                                providerID: providerID.rawValue,
-                                workingDirectory: cwd,
-                                title: providerID.rawValue.capitalized,
-                                subtitle: controller.host.name
-                            )
-                        )
+                        openNewAgent(on: controller, beside: agentThreads.anchor?.id, provider: providerID, cwd: cwd)
                     }
                 )
             }
@@ -286,6 +279,22 @@ struct WorkspacesRootView: View {
         } else {
             path.append(route)
         }
+    }
+
+    private func openNewAgent(
+        on controller: HostConnectionController, beside anchor: UUID?, provider: NativeAgentProviderID, cwd: String
+    ) {
+        guard anchor != nil || controller.allowsStandaloneThreads else { return }
+        openDetailRoute(.directAgent(
+            hostID: controller.id, threadID: UUID(), providerID: provider.rawValue,
+            workingDirectory: cwd, title: provider.rawValue.capitalized, subtitle: controller.host.name,
+            split: anchor.map { MobileAgentPaneTarget(anchorPaneID: $0) }
+        ))
+    }
+
+    private func closeDetail(_ route: WorkspaceRoute) {
+        if selectedDetailRoute == route { selectedDetailRoute = nil }
+        if path.last == route { path.removeLast() }
     }
 
     private var emptyHostsView: some View {
@@ -465,7 +474,6 @@ struct WorkspacesRootView: View {
                         )
                     },
                     onOpenNewTerminal: { newTerminalHostID = hostID },
-                    onOpenNewAgent: { newAgentHostID = hostID },
                     onBrowseAllPanes: { pushSidebarRoute(.hostAllPanes(hostID: hostID)) }
                 )
             } else {
@@ -504,7 +512,7 @@ struct WorkspacesRootView: View {
                         )
                     },
                     onNewTerminal: { newTerminalHostID = hostID },
-                    onNewAgent: { newAgentHostID = hostID }
+                    onBrowseThreads: { agentThreads = (hostID, nil) }
                 )
             } else {
                 ContentUnavailableView("Host Not Found", systemImage: "server.rack")
@@ -521,6 +529,17 @@ struct WorkspacesRootView: View {
                     tab: tab,
                     controller: controller
                 )
+                .toolbar {
+                    if workspace.remoteCoreID == nil, pane.kind != .agentSession {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                agentThreads = (hostID, pane)
+                            } label: {
+                                Label("New Native Agent Pane", systemImage: "plus.bubble")
+                            }
+                        }
+                    }
+                }
             } else {
                 ContentUnavailableView(
                     "Pane Closed",
@@ -543,7 +562,7 @@ struct WorkspacesRootView: View {
                 ContentUnavailableView("Host Not Found", systemImage: "server.rack")
             }
 
-        case let .directAgent(hostID, threadID, providerID, workingDirectory, title, subtitle):
+        case let .directAgent(hostID, threadID, providerID, workingDirectory, title, subtitle, split):
             if let controller = store.controllers[hostID] {
                 MobileAgentPaneView(
                     hostController: controller,
@@ -551,7 +570,14 @@ struct WorkspacesRootView: View {
                     providerID: NativeAgentProviderID(rawValue: providerID ?? "codex"),
                     workingDirectory: workingDirectory ?? "~",
                     displayTitle: title,
-                    breadcrumb: subtitle
+                    breadcrumb: subtitle,
+                    split: split,
+                    onNewPane: split.map { target in
+                        { provider, cwd in
+                            openNewAgent(on: controller, beside: target.newPaneID, provider: provider, cwd: cwd)
+                        }
+                    },
+                    onClosed: { closeDetail(route) }
                 )
                 .id("direct-agent:\(hostID.uuidString):\(threadID.uuidString)")
             } else {
@@ -589,6 +615,7 @@ struct WorkspacesRootView: View {
             }
 
         case .agentSession:
+            let route = WorkspaceRoute.workspacePane(hostID: controller.id, workspaceID: workspace.id, tabID: tab.id, paneID: pane.id)
             let sessionMeta = pane.agentSession
             let provider = NativeAgentProviderID(rawValue: sessionMeta?.providerID ?? "codex")
             let threadID = sessionMeta?.threadID ?? pane.id
@@ -604,7 +631,8 @@ struct WorkspacesRootView: View {
                         providerID: provider,
                         workingDirectory: cwd,
                         displayTitle: pane.displayTitle,
-                        breadcrumb: breadcrumb
+                        breadcrumb: breadcrumb,
+                        onClosed: { closeDetail(route) }
                     )
                     .id("ws-remote-agent:\(directHost.id.uuidString):\(threadID.uuidString)")
                 } else {
@@ -627,9 +655,13 @@ struct WorkspacesRootView: View {
                     providerID: provider,
                     workingDirectory: cwd,
                     displayTitle: pane.displayTitle,
-                    breadcrumb: breadcrumb
+                    breadcrumb: breadcrumb,
+                    onNewPane: { provider, cwd in
+                        openNewAgent(on: controller, beside: pane.id, provider: provider, cwd: cwd)
+                    },
+                    onClosed: { closeDetail(route) }
                 )
-                .id("ws-agent:\(controller.id.uuidString):\(threadID.uuidString)")
+                .id("ws-agent:\(controller.id.uuidString):\(pane.id.uuidString):\(threadID.uuidString)")
             }
 
         case .localTerminal:
@@ -692,7 +724,7 @@ struct WorkspacesRootView: View {
                     )
                 },
                 onNewTerminal: { newTerminalHostID = controller.id },
-                onNewAgent: { newAgentHostID = controller.id }
+                onBrowseThreads: { agentThreads = (controller.id, nil) }
             )
         }
     }
@@ -702,7 +734,8 @@ struct WorkspacesRootView: View {
         case let .newTerminal(hostID):
             newTerminalHostID = hostID
         case let .newAgent(hostID):
-            newAgentHostID = hostID
+            guard store.controllers[hostID]?.allowsStandaloneThreads == true else { return }
+            agentThreads = (hostID, nil)
         case .addHost:
             showAddHost = true
         }
@@ -811,7 +844,7 @@ private struct HostAllPanesView: View {
     let onOpenTerminal: (HerdrBridgeTerminal) -> Void
     let onOpenAgent: (AgentRuntimeSessionSummary) -> Void
     let onNewTerminal: () -> Void
-    let onNewAgent: () -> Void
+    let onBrowseThreads: () -> Void
 
     var body: some View {
         List {
@@ -892,8 +925,12 @@ private struct HostAllPanesView: View {
                         }
                     }
                 }
-                Button(action: onNewAgent) {
-                    Label("Browse or Start Agent Thread", systemImage: "plus.bubble")
+                Button(action: onBrowseThreads) {
+                    if !hostController.allowsStandaloneThreads {
+                        Label("Browse Agent Threads", systemImage: "clock.arrow.circlepath")
+                    } else {
+                        Label("Browse or Start Agent Thread", systemImage: "plus.bubble")
+                    }
                 }
             }
             .listRowBackground(MobileSurfaceStyle.cardBackground)

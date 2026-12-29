@@ -38,7 +38,15 @@ for line in sys.stdin:
         if method == "session/load":
             assert req["params"]["sessionId"] == "sid"
             open("resumed", "w").close()
-        reply({"sessionId": "sid", "models": {"availableModels": [{"modelId": "test"}]}})
+        reply({"sessionId": "sid", "models": {"availableModels": [{"modelId": "test"}]},
+               "modes": {"currentModeId": "default", "availableModes": [
+                   {"id": m} for m in ("default", "accept-edits", "auto", "plan")]}})
+    elif method == "session/set_mode":
+        mode = req["params"]["modeId"]
+        assert mode in ("default", "accept-edits", "auto")
+        with open("mode", "w") as record:
+            record.write(mode)
+        reply({})
     elif method in ("thread/start", "thread/resume"):
         reply({"thread": {"id": "thread"}})
     elif method in ("model/list", "get_available_models", "set_model", "session/set_model",

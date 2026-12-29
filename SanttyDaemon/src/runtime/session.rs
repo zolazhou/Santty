@@ -3,6 +3,18 @@ use AgentConnectionState as Connection;
 use manager::{Call, Lease};
 use tokio::process::{Child, Command};
 
+fn supported_mode(
+    capabilities: &NativeAgentCapabilities,
+    requested: NativeAgentPermissionMode,
+) -> NativeAgentPermissionMode {
+    let choices = &capabilities.supportedPermissionModes;
+    if choices.is_empty() || choices.contains(&requested) {
+        requested
+    } else {
+        NativeAgentPermissionMode::Ask
+    }
+}
+
 struct Provider {
     executable: PathBuf,
     child: Child,
@@ -11,6 +23,7 @@ struct Provider {
 pub(super) struct Session {
     manager: Arc<Manager>,
     core: AgentThreadCoreState,
+    mobile_target: Option<MobileAgentPaneTarget>,
     spec: AgentProviderLaunchSpec,
     provider: Option<Provider>,
     baseline: Option<git::turn_tracker::Baseline>,
@@ -35,6 +48,9 @@ impl Session {
             )?;
             (db.threads.load(req.threadID)?, last as u64 + 1)
         };
+        let mobile_target = req
+            .mobilePaneTarget
+            .filter(|_| past.is_none() && req.initialThread.is_none());
         let mut core = state::new(&req, past)?;
         let path = &core.workingDirectory;
         if path.is_empty() || path == "~" {
@@ -48,6 +64,7 @@ impl Session {
         Ok(Self {
             manager,
             core,
+            mobile_target,
             spec: req.launchSpec,
             provider: None,
             baseline: None,
@@ -120,6 +137,7 @@ impl Session {
         let c = &self.core;
         let summary = AgentRuntimeSessionSummary {
             threadID: c.threadID,
+            mobilePaneTarget: self.mobile_target,
             providerID: c.providerID.clone(),
             providerDisplayName: self.spec.displayName.clone(),
             title: if c.title.is_empty() {
@@ -458,13 +476,7 @@ impl Session {
             }
             "session.setPermissionMode" => {
                 let p: DaemonSetPermissionModeParams = parse(v)?;
-                let choices = &self.core.capabilities.supportedPermissionModes;
-                let mode =
-                    if !choices.is_empty() && !choices.iter().any(|m| json!(m) == json!(p.mode)) {
-                        NativeAgentPermissionMode::Ask
-                    } else {
-                        p.mode
-                    };
+                let mode = supported_mode(&self.core.capabilities, p.mode);
                 timeout(
                     Duration::from_secs(10),
                     self.adapter()?.set_mode(mode.clone()),
@@ -696,7 +708,7 @@ impl Session {
         }
     }
     async fn launch(
-        &self,
+        &mut self,
         resume: Option<String>,
         model: Option<String>,
         effort: Option<String>,
@@ -772,7 +784,11 @@ impl Session {
             skills,
         );
         let ready = adapter.start(&self.core.workingDirectory, VERSION).await?;
-        adapter.set_mode(self.core.permissionMode.clone()).await?;
+        if let Event::SessionReady { capabilities, .. } = &ready {
+            let mode = supported_mode(capabilities, self.core.permissionMode.clone());
+            adapter.set_mode(mode.clone()).await?;
+            self.core.permissionMode = mode;
+        }
         Ok((
             Provider {
                 child,

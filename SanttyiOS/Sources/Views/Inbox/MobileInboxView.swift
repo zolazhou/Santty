@@ -248,7 +248,14 @@ struct MobileInboxView: View {
                     providerID: NativeAgentProviderID(rawValue: providerID ?? "codex"),
                     workingDirectory: workingDirectory ?? "~",
                     displayTitle: title,
-                    breadcrumb: breadcrumb
+                    breadcrumb: breadcrumb,
+                    onClosed: {
+                        if selectedRoute == route {
+                            selectedRoute = nil
+                            selectedItemID = nil
+                        }
+                        if compactPath.last == route { compactPath.removeLast() }
+                    }
                 )
                 .id("inbox-agent:\(hostID.uuidString):\(threadID.uuidString)")
             } else {

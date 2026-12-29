@@ -260,7 +260,7 @@ enum MobileComposerPaletteBuilder {
         onOpenModelPicker: @escaping @MainActor () -> Void,
         onSelectPermissionMode: @escaping @MainActor (NativeAgentPermissionMode) -> Void,
         onOpenUsage: (@MainActor () -> Void)? = nil,
-        onNewSession: @escaping @MainActor () -> Void,
+        onNewSession: (@MainActor () -> Void)?,
         onStopTurn: @escaping @MainActor () -> Void
     ) -> MobileComposerPalettePage {
         var allItems: [MobileComposerPaletteItem] = [
@@ -300,14 +300,16 @@ enum MobileComposerPaletteBuilder {
             ))
         }
 
-        allItems.append(MobileComposerPaletteItem(
-            id: "composer.new",
-            title: "new",
-            subtitle: "Save the current thread and start a fresh conversation.",
-            symbolName: "plus.bubble",
-            keywords: ["reset", "clear", "fresh", "thread", "session"],
-            kind: .action(onNewSession)
-        ))
+        if let onNewSession {
+            allItems.append(MobileComposerPaletteItem(
+                id: "composer.new",
+                title: "new",
+                subtitle: "Save the current thread and start a fresh conversation.",
+                symbolName: "plus.bubble",
+                keywords: ["reset", "clear", "fresh", "thread", "session"],
+                kind: .action(onNewSession)
+            ))
+        }
 
         let showBuiltInUsage = hasSubscriptionUsage && onOpenUsage != nil
         if let onOpenUsage, hasSubscriptionUsage {

@@ -334,6 +334,82 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         XCTAssertEqual(stopsAfterDetach, 0, "Detach close (window close / background) must keep backend running")
     }
 
+    func testMobileAgentSplitsBesideBackgroundPaneAndClosesOnlyNewPane() async throws {
+        let adapter = tempDir.appendingPathComponent("adapters/opencode")
+        try FileManager.default.createDirectory(at: adapter, withIntermediateDirectories: true)
+        let script = TestDaemon.repoRootURL().appendingPathComponent("SanttyDaemon/tests/interactive.py")
+        let manifest: [String: Any] = [
+            "id": "opencode", "name": "Offline", "executablePath": "/usr/bin/python3",
+            "arguments": [script.path, "acp"]
+        ]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: adapter.appendingPathComponent("manifest.json"))
+        let daemon = try await TestDaemon(home: tempDir)
+        defer { daemon.stop() }
+        let desktop = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false)
+        defer { Task { await desktop.disconnect() } }
+        let gateway = try await desktop.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: TestDaemon.pickUnusedLocalPort()))
+        let pairing = try await desktop.mobileCreatePairing()
+        let paired = try await SanttyMobilePairingClient.pair(
+            host: "127.0.0.1", port: gateway.port, pairingCode: pairing.payload.pairingCode, deviceName: "Test"
+        )
+        let url = try XCTUnwrap(SanttyMobilePairingClient.webSocketURL(host: "127.0.0.1", port: gateway.port))
+        let mobile = SanttyDaemonClient(webSocketURL: url, bearerToken: paired.token)
+        defer { Task { await mobile.disconnect() } }
+
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = HerdrCoreClient()
+        workspace.nativeAgentSessionServiceForTesting = desktop
+        workspace.debugLoadForTesting()
+        workspace.startDaemonAgentMonitoring()
+        let terminalID = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let terminal = try XCTUnwrap(workspace.debugPaneController(for: terminalID))
+        workspace.newAgentSessionPane(nil)
+        let pane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        let originalThreadID = pane.state.threadID
+        let workspaceID = try XCTUnwrap(workspace.savedWorkspace().localWorkspaceID)
+        workspace.newWorkspace(nil)
+        let before = workspace.savedWorkspace()
+        let tab = try XCTUnwrap(before.otherLocalWorkspaces?.first { $0.id == workspaceID }?.tabs.first)
+        for axis in [SplitAxis.horizontal, .vertical] {
+            let layout = try XCTUnwrap(workspace.savedWorkspace().otherLocalWorkspaces?.first?.tabs.first?.layout)
+            let source: any PaneControlling = axis == .horizontal ? pane : terminal
+            source.hostView.setFrameSize(axis == .horizontal
+                ? NSSize(width: 800, height: 400) : NSSize(width: 400, height: 800))
+            let target = MobileAgentPaneTarget(anchorPaneID: source.id)
+            let id = UUID()
+            _ = try await mobile.ensureSession(.init(
+                threadID: id, launchSpec: try XCTUnwrap(.builtIn(for: .opencode)),
+                workingDirectory: tempDir.path, mobilePaneTarget: target
+            ))
+            let sub = try await mobile.subscribeSession(threadID: id, epoch: nil, afterSeq: nil)
+            for _ in 0..<100 {
+                if workspace.savedWorkspace().otherLocalWorkspaces?.first?.tabs.first?.panes.count == 3 { break }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            await sub.unsubscribe()
+            let after = workspace.savedWorkspace()
+            XCTAssertEqual(after.localWorkspaceID, before.localWorkspaceID)
+            XCTAssertEqual(after.selectedTabID, before.selectedTabID)
+            let background = try XCTUnwrap(after.otherLocalWorkspaces?.first { $0.id == workspaceID })
+            XCTAssertEqual(background.tabs.count, 1)
+            let split = try XCTUnwrap(background.tabs.first)
+            XCTAssertEqual(split.id, tab.id)
+            XCTAssertEqual(split.layout, layout.insertingSplit(for: source.id, axis: axis, newPaneID: target.newPaneID))
+            XCTAssertEqual(split.panes.count, 3)
+            XCTAssertEqual(split.panes.first { $0.id == pane.id }?.agentSession?.threadID, originalThreadID)
+            XCTAssertEqual(split.panes.first { $0.id == target.newPaneID }?.agentSession?.threadID, id)
+            try await mobile.stopSession(threadID: id)
+            for _ in 0..<100 {
+                if workspace.savedWorkspace().otherLocalWorkspaces?.first?.tabs.first?.panes.count == 2 { break }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            let remaining = workspace.savedWorkspace().otherLocalWorkspaces?.first?.tabs.first?.layout
+            XCTAssertEqual(remaining, split.layout?.closingPane(target.newPaneID)?.root)
+            XCTAssertEqual(remaining?.paneIDsInTraversalOrder, layout.paneIDsInTraversalOrder)
+            XCTAssertEqual(workspace.savedWorkspace().selectedTabID, before.selectedTabID)
+        }
+    }
+
     func testRunningPaneCloseDetachSurfacesInAgentsPanelAndReopensLiveSession() async throws {
         let socketPath = tempDir.appendingPathComponent("ws-daemon.sock").path
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("ws-store", isDirectory: true))

@@ -624,6 +624,40 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(store.messages.filter { $0.nativePaneID == paneID }.count, 2)
     }
 
+    func testClosingFailedSidebarAgentStopsUnsubscribedSession() async throws {
+        let service = MockAgentService()
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = HerdrCoreClient()
+        workspace.nativeAgentSessionServiceForTesting = service
+        workspace.debugLoadForTesting()
+        workspace.startDaemonAgentMonitoring()
+        workspace.addSidebarAgentSession(nil)
+        let pane = try XCTUnwrap(workspace.debugFocusedAgentSessionPaneController)
+        pane.startIfNeeded()
+        for _ in 0..<100 {
+            if case .failed = pane.state.connectionState { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .failed = pane.state.connectionState else { return XCTFail("Expected adapter startup failure") }
+        let threadID = pane.state.threadID
+        let sessions = await service.listRuntimeSessions()
+        XCTAssertEqual(sessions.first?.threadID, threadID)
+        XCTAssertEqual(sessions.first?.subscriberCount, 0)
+        XCTAssertTrue(pane.state.turns.isEmpty)
+
+        workspace.closePane(nil)
+        for _ in 0..<100 {
+            if workspace.debugSidebarPane(pane.id) == nil && workspace.debugAgentSnapshots.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(workspace.debugSidebarPane(pane.id))
+        let remaining = await service.listRuntimeSessions()
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertTrue(workspace.debugAgentSnapshots.isEmpty)
+        workspace.navigateToAgent(.daemonThread(threadID))
+        XCTAssertTrue(workspace.debugAgentSnapshots.isEmpty)
+    }
+
     func testNativeAgentsAppearInAgentsPanelAndCommandPaletteAndNavigateAcrossWorkspacesAndSidebar() throws {
         let client = HerdrCoreClient()
         let workspace = WorkspaceViewController()

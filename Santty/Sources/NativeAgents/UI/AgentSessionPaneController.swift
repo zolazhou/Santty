@@ -353,6 +353,7 @@ final class AgentSessionPaneController: ScrollModePane {
 
     private var subscription: AgentSessionSubscription?
     private var subscribedThreadID: UUID?
+    private var requestedSessionThreadID: UUID?
     private var currentEpoch: UInt64?
     private var lastSeenSeq: UInt64?
     private var eventTask: Task<Void, Never>?
@@ -404,6 +405,7 @@ final class AgentSessionPaneController: ScrollModePane {
                 guard let self else { return false }
                 return self.subscription != nil
                     || self.connectTask != nil
+                    || self.requestedSessionThreadID == self.state.threadID
                     || self.promptTask != nil
                     || self.isSubmittingCLIPrompt
                     || !self.state.turns.isEmpty
@@ -438,9 +440,9 @@ final class AgentSessionPaneController: ScrollModePane {
                 case .terminate:
                     if wasBusy {
                         try? await self.sessionService.cancelTurn(threadID: targetThreadID)
-                        try? await self.sessionService.stopSession(threadID: targetThreadID)
-                    } else if !sharedWithOtherPane {
-                        try? await self.sessionService.stopSession(threadID: targetThreadID)
+                    }
+                    if wasBusy || !sharedWithOtherPane {
+                        try await self.sessionService.stopSession(threadID: targetThreadID)
                     }
                 }
             }
@@ -2360,6 +2362,8 @@ final class AgentSessionPaneController: ScrollModePane {
                 permissionMode: state.permissionMode,
                 initialThread: initialThreadForEnsure
             )
+            // santtyd can retain a session even when startup fails before subscription.
+            requestedSessionThreadID = ensureRequest.threadID
             let ensured = try await sessionService.ensureSession(ensureRequest)
             guard !isClosed, !Task.isCancelled else { return }
 

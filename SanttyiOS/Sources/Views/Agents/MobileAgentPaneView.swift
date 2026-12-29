@@ -36,6 +36,7 @@ struct MobileAgentPaneView: View {
     let initialWorkingDirectory: String
     let displayTitle: String?
     let breadcrumb: String
+    private let onClosed: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(SanttyMobileAppStore.self) private var store: SanttyMobileAppStore?
@@ -47,6 +48,7 @@ struct MobileAgentPaneView: View {
     @State private var pendingUploads: [(attachment: AgentUploadedAttachment, preview: UIImage)] = []
     @State private var isUploadingPhoto = false
     @State private var expandedRowIDs: Set<String> = []
+    @State private var showCloseConfirmation = false
     @State private var showThreadsSheet = false
     @State private var showModelPicker = false
     @State private var showContextUsage = false
@@ -64,8 +66,12 @@ struct MobileAgentPaneView: View {
         providerID: NativeAgentProviderID,
         workingDirectory: String,
         displayTitle: String? = nil,
-        breadcrumb: String = ""
+        breadcrumb: String = "",
+        split: MobileAgentPaneTarget? = nil,
+        onNewPane: ((NativeAgentProviderID, String) -> Void)? = nil,
+        onClosed: @escaping () -> Void
     ) {
+        self.onClosed = onClosed
         self.hostController = hostController
         self.initialThreadID = threadID
         self.initialProviderID = providerID
@@ -77,7 +83,9 @@ struct MobileAgentPaneView: View {
                 hostController: hostController,
                 threadID: threadID,
                 providerID: providerID,
-                workingDirectory: workingDirectory
+                workingDirectory: workingDirectory,
+                split: split,
+                onNewPane: onNewPane
             )
         )
     }
@@ -90,6 +98,7 @@ struct MobileAgentPaneView: View {
         initialExpandedRowIDs: Set<String> = [],
         autoScroll: TimelineAutoScrollController = TimelineAutoScrollController()
     ) {
+        self.onClosed = {}
         self.hostController = controller.hostController
         self.initialThreadID = controller.threadID
         self.initialProviderID = controller.providerID
@@ -191,6 +200,13 @@ struct MobileAgentPaneView: View {
                         Label("Command Palette", systemImage: "command")
                     }
 
+                    if controller.canStartNewThread {
+                        Button(action: startNewThread) {
+                            Label(controller.onNewPane == nil ? "New Agent Thread" : "New Native Agent Pane",
+                                  systemImage: "plus.bubble")
+                        }
+                    }
+
                     Button {
                         showThreadsSheet = true
                     } label: {
@@ -242,11 +258,29 @@ struct MobileAgentPaneView: View {
                             Label("Stop Current Turn", systemImage: "stop.circle")
                         }
                     }
+
+                    Divider()
+                    Button(role: .destructive) {
+                        showCloseConfirmation = true
+                    } label: {
+                        Label("Close Agent Session…", systemImage: "xmark.circle")
+                    }
+                    .disabled(!controller.canCloseSession)
                 } label: {
                     Image(systemName: "ellipsis")
                 }
                 .accessibilityLabel("Agent Options")
             }
+        }
+        .disabled(controller.isClosing)
+        .confirmationDialog("Close Agent Session?", isPresented: $showCloseConfirmation, titleVisibility: .visible) {
+            Button("Close Session", role: .destructive) {
+                Task {
+                    if await controller.closeSession() { onClosed() }
+                }
+            }
+        } message: {
+            Text("This stops the agent on the host for everyone, including any running turn. Saved history is kept. Go back to leave it running.")
         }
         .onAppear {
             controller.attachIfNeeded()
@@ -266,6 +300,7 @@ struct MobileAgentPaneView: View {
             AgentThreadsSheet(
                 hostController: hostController,
                 workingDirectory: controller.workingDirectory,
+                allowsCreation: controller.canStartNewThread,
                 onSelectThread: { summary in
                     expandedRowIDs.removeAll()
                     controller.switchThread(to: summary)
@@ -1265,6 +1300,11 @@ struct MobileAgentPaneView: View {
         }
     }
 
+    private func startNewThread() {
+        expandedRowIDs.removeAll()
+        controller.startNewThread(providerID: controller.providerID, workingDirectory: controller.workingDirectory)
+    }
+
     private func toggleComposerCommandsPalette() {
         if activeComposerPalette != nil {
             dismissComposerPalette(restoreFocus: true)
@@ -1295,13 +1335,7 @@ struct MobileAgentPaneView: View {
                 Task { await controller.setPermissionMode(mode) }
             },
             onOpenUsage: openUsageAction,
-            onNewSession: {
-                expandedRowIDs.removeAll()
-                controller.startNewThread(
-                    providerID: controller.providerID,
-                    workingDirectory: controller.workingDirectory
-                )
-            },
+            onNewSession: controller.canStartNewThread ? startNewThread : nil,
             onStopTurn: {
                 Task { await controller.cancelTurn() }
             }

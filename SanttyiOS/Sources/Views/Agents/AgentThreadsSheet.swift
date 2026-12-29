@@ -3,7 +3,7 @@ import SwiftUI
 
 struct AgentThreadsSheet: View {
     let hostController: HostConnectionController
-    let workingDirectory: String
+    let allowsCreation: Bool
     let onSelectThread: (AgentThreadSummary) -> Void
     let onCreateThread: (NativeAgentProviderID, String) -> Void
 
@@ -17,11 +17,12 @@ struct AgentThreadsSheet: View {
     init(
         hostController: HostConnectionController,
         workingDirectory: String,
+        allowsCreation: Bool,
         onSelectThread: @escaping (AgentThreadSummary) -> Void,
         onCreateThread: @escaping (NativeAgentProviderID, String) -> Void
     ) {
         self.hostController = hostController
-        self.workingDirectory = workingDirectory
+        self.allowsCreation = allowsCreation
         self.onSelectThread = onSelectThread
         self.onCreateThread = onCreateThread
         self._newCwd = State(initialValue: workingDirectory.isEmpty ? "~" : workingDirectory)
@@ -30,29 +31,31 @@ struct AgentThreadsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("New Agent Session") {
-                    Picker("Provider", selection: $selectedProvider) {
-                        let providers = hostController.availableProviders.filter(\.installed)
-                        if providers.isEmpty {
-                            Text("Codex").tag(NativeAgentProviderID.codex)
-                            Text("Claude Code").tag(NativeAgentProviderID.claudeCode)
-                            Text("Antigravity").tag(NativeAgentProviderID.antigravity)
-                            Text("Pi").tag(NativeAgentProviderID.pi)
-                        } else {
-                            ForEach(providers, id: \.providerID) { p in
-                                Text(p.displayName).tag(p.providerID)
+                if allowsCreation {
+                    Section("New Agent Session") {
+                        Picker("Provider", selection: $selectedProvider) {
+                            let providers = hostController.availableProviders.filter(\.installed)
+                            if providers.isEmpty {
+                                Text("Codex").tag(NativeAgentProviderID.codex)
+                                Text("Claude Code").tag(NativeAgentProviderID.claudeCode)
+                                Text("Antigravity").tag(NativeAgentProviderID.antigravity)
+                                Text("Pi").tag(NativeAgentProviderID.pi)
+                            } else {
+                                ForEach(providers, id: \.providerID) { p in
+                                    Text(p.displayName).tag(p.providerID)
+                                }
                             }
                         }
-                    }
-                    TextField("Working Directory", text: $newCwd)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.body.monospaced())
-                    Button {
-                        onCreateThread(selectedProvider, newCwd)
-                        dismiss()
-                    } label: {
-                        Label("Start New Thread", systemImage: "plus.bubble.fill")
+                        TextField("Working Directory", text: $newCwd)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.body.monospaced())
+                        Button {
+                            onCreateThread(selectedProvider, newCwd)
+                            dismiss()
+                        } label: {
+                            Label("Start New Thread", systemImage: "plus.bubble.fill")
+                        }
                     }
                 }
 

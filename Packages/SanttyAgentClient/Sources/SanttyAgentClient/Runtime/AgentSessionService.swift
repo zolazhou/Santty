@@ -51,8 +51,19 @@ public struct AgentSessionEventEnvelope: Codable, Sendable, Equatable {
     }
 }
 
+public struct MobileAgentPaneTarget: Codable, Sendable, Hashable {
+    public let anchorPaneID: UUID
+    public let newPaneID: UUID
+
+    public init(anchorPaneID: UUID, newPaneID: UUID = UUID()) {
+        self.anchorPaneID = anchorPaneID
+        self.newPaneID = newPaneID
+    }
+}
+
 public struct AgentSessionEnsureRequest: Codable, Sendable, Equatable {
     public let threadID: UUID
+    public let mobilePaneTarget: MobileAgentPaneTarget?
     public let launchSpec: AgentProviderLaunchSpec
     public let workingDirectory: String
     public let resumeSessionID: String?
@@ -70,9 +81,11 @@ public struct AgentSessionEnsureRequest: Codable, Sendable, Equatable {
         modelID: String? = nil,
         reasoningEffort: String? = nil,
         permissionMode: NativeAgentPermissionMode = .ask,
-        initialThread: PersistedAgentThread? = nil
+        initialThread: PersistedAgentThread? = nil,
+        mobilePaneTarget: MobileAgentPaneTarget? = nil
     ) {
         self.threadID = threadID
+        self.mobilePaneTarget = mobilePaneTarget
         self.launchSpec = launchSpec
         self.workingDirectory = workingDirectory
         self.resumeSessionID = resumeSessionID
@@ -231,6 +244,7 @@ public struct AgentRuntimeSessionNotableEvent: Codable, Sendable, Equatable {
 public struct AgentRuntimeSessionSummary: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID { threadID }
     public let threadID: UUID
+    public let mobilePaneTarget: MobileAgentPaneTarget?
     public let providerID: NativeAgentProviderID
     public let providerDisplayName: String
     public let title: String
@@ -263,9 +277,11 @@ public struct AgentRuntimeSessionSummary: Codable, Sendable, Equatable, Identifi
         subscriberCount: Int,
         epoch: UInt64,
         latestSeq: UInt64,
-        updatedAt: Date
+        updatedAt: Date,
+        mobilePaneTarget: MobileAgentPaneTarget? = nil
     ) {
         self.threadID = threadID
+        self.mobilePaneTarget = mobilePaneTarget
         self.providerID = providerID
         self.providerDisplayName = providerDisplayName
         self.title = title
