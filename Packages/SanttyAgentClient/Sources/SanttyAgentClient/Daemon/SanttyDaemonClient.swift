@@ -123,6 +123,30 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
     #endif
 
+    public typealias AppHandler = @Sendable (AgentJSONValue, Bool) async -> AgentJSONValue
+    private var appRegistration: AgentJSONValue?
+    private var appHandler: AppHandler?
+    private var appDelivered: (@Sendable (String) async -> Void)?
+
+    public func configureAppControl(appID: UUID, instanceID: UUID, relay: Bool,
+                                    handler: AppHandler?, delivered: @escaping @Sendable (String) async -> Void) async throws {
+        appHandler = handler
+        appDelivered = delivered
+        appRegistration = handler == nil ? nil : .object([
+            "appID": .string(appID.uuidString), "instanceID": .string(instanceID.uuidString), "relay": .bool(relay)
+        ])
+        if let connection {
+            try await registerApp(on: connection)
+        } else if handler != nil {
+            _ = try await ensureConnection()
+        }
+    }
+
+    private func registerApp(on conn: any SanttyDaemonLineStream) async throws {
+        let _: DaemonEmptyResult = try await callOnConnection(conn, method: SanttyDaemonMethod.appRegister,
+            params: appRegistration ?? .object(["disabled": .bool(true)]), timeout: .seconds(5))
+    }
+
     // MARK: - Connection Management
 
     public func disconnect() async {
@@ -195,7 +219,7 @@ public actor SanttyDaemonClient: AgentSessionService {
         readerTask = Task { [weak self] in
             for await line in conn.incomingLines {
                 if Task.isCancelled { break }
-                await self?.handleIncomingLine(line)
+                await self?.handleIncomingLine(line, from: conn)
             }
             await self?.handleConnectionClosed(conn)
         }
@@ -233,6 +257,10 @@ public actor SanttyDaemonClient: AgentSessionService {
                         timeout: .seconds(5)
                     )
                 }
+            }
+            if appRegistration != nil {
+                do { try await registerApp(on: conn) }
+                catch { NSLog("Santty app control registration failed. Check the remote daemon version.") }
             }
             return conn
         } catch {
@@ -285,7 +313,7 @@ public actor SanttyDaemonClient: AgentSessionService {
         failAllPendingRequests(closedError)
         failAllBinaryChannels(closedError)
 
-        if !threadSubscriptions.isEmpty
+        if appRegistration != nil || !threadSubscriptions.isEmpty
             || !sessionSummarySubscribers.isEmpty
             || !herdrEventSubscribers.isEmpty
             || !workspaceSubscribers.isEmpty
@@ -523,7 +551,8 @@ public actor SanttyDaemonClient: AgentSessionService {
         let error: SanttyDaemonRPCError?
     }
 
-    private func handleIncomingLine(_ line: Data) async {
+    private func handleIncomingLine(_ line: Data, from conn: any SanttyDaemonLineStream) async {
+        guard connection === conn else { return }
         // Distinguish response (has "id") vs notification (has "method").
         if let response = try? decoder.decode(ResponseHeader.self, from: line) {
             guard let cont = pendingRequests.removeValue(forKey: response.id) else { return }
@@ -543,6 +572,20 @@ public actor SanttyDaemonClient: AgentSessionService {
 
     private func handleNotification(_ notification: SanttyDaemonRPCNotification) async {
         switch notification.method {
+        case SanttyDaemonMethod.notifyAppRequest:
+            guard let handler = appHandler, let conn = connection,
+                  let id = notification.params?["id"], let request = notification.params?["request"],
+                  let relay = notification.params?["relay"]?.boolValue else { return }
+            // Keep reading the connection while the UI performs asynchronous close or input.
+            Task {
+                guard connection === conn else { return }
+                let response = await handler(request, relay)
+                guard connection === conn else { return }
+                let ack: DaemonEmptyResult? = try? await callOnConnection(conn, method: SanttyDaemonMethod.appRespond,
+                    params: .object(["id": id, "response": response]), timeout: .seconds(5))
+                if ack != nil, response["status"]?.stringValue == "closed",
+                   let token = response["requestID"]?.stringValue { await appDelivered?(token) }
+            }
         case SanttyDaemonMethod.notifySessionEvent:
             guard let envelope = try? SanttyDaemonWireCodec.decodeValue(
                 AgentSessionEventEnvelope.self,

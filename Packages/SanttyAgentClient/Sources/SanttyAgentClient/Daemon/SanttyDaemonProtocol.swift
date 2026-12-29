@@ -2,7 +2,7 @@ import Foundation
 
 public enum SanttyDaemonVersion {
     public static let protocolVersion = 2
-    public static let binaryVersion = "1.5.13"
+    public static let binaryVersion = "1.5.14"
 }
 
 public enum SanttyDaemonPaths {
@@ -46,6 +46,12 @@ public enum SanttyDaemonPaths {
 }
 
 public enum SanttyDaemonMethod {
+    public static let appRegister = "app.register"
+    public static let appList = "app.list"
+    public static let appInvoke = "app.invoke"
+    public static let appRespond = "app.respond"
+    public static let notifyAppRequest = "app.request"
+
     public static let daemonHello = "daemon.hello"
     public static let daemonDrain = "daemon.drain"
 

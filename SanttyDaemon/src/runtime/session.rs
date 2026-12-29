@@ -769,6 +769,7 @@ impl Session {
             .args(s.defaultArguments)
             .args(s.extraArguments)
             .env("PATH", platform::search_path())
+            .env_remove("SANTTY_TARGET")
             .envs(s.extraEnvironment)
             .env_remove("SANTTY_CONTROL_SOCKET")
             .env_remove("SANTTY_PANE_ID")

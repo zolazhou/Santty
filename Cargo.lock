@@ -1603,6 +1603,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "santty"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ed25519-dalek",
+ "futures-util",
+ "libc",
+ "rustls",
+ "santty-relay-proto",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "santty-daemon-proto"
 version = "0.1.0"
 dependencies = [

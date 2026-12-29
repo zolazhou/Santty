@@ -1,5 +1,47 @@
 {
   "methods" : {
+    "app.register" : {
+      "params" : {
+        "appID" : "11111111-2222-4333-8444-555555555555",
+        "instanceID" : "11111111-2222-4333-8444-555555555555",
+        "relay" : false
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
+    "app.list" : {
+      "result" : [
+        {
+          "appID" : "11111111-2222-4333-8444-555555555555",
+          "instanceID" : "11111111-2222-4333-8444-555555555555"
+        }
+      ]
+    },
+    "app.invoke" : {
+      "params" : {
+        "target" : "11111111-2222-4333-8444-555555555555",
+        "request" : {
+          "command" : "list"
+        }
+      },
+      "result" : {
+        "version" : 2,
+        "tabs" : []
+      }
+    },
+    "app.respond" : {
+      "params" : {
+        "id" : "11111111-2222-4333-8444-555555555555",
+        "response" : {
+          "version" : 2,
+          "tabs" : []
+        }
+      },
+      "result" : {
+        "ok" : true
+      }
+    },
     "approval.respond" : {
       "params" : {
         "decision" : {
@@ -52,7 +94,7 @@
     "daemon.hello" : {
       "result" : {
         "activeSessionCount" : 1,
-        "binaryVersion" : "1.5.13",
+        "binaryVersion" : "1.5.14",
         "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
         "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
         "isDraining" : false,
@@ -2770,6 +2812,13 @@
     }
   },
   "notifications" : {
+    "app.request" : {
+      "id" : "11111111-2222-4333-8444-555555555555",
+      "request" : {
+        "command" : "list"
+      },
+      "relay" : false
+    },
     "daemon.heartbeat" : {
       "ts" : 1760000000
     },

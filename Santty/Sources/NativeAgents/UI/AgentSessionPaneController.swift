@@ -2320,10 +2320,11 @@ final class AgentSessionPaneController: ScrollModePane {
     }
 
     func resolvedLaunchSpec(for providerID: NativeAgentProviderID) -> AgentProviderLaunchSpec? {
-        let identityEnv: [String: String] = [
+        var identityEnv: [String: String] = [
             "SANTTY_PANE_ID": id.uuidString,
             "SANTTY_THREAD_ID": state.threadID.uuidString,
         ]
+        if isRemote { identityEnv["SANTTY_TARGET"] = "app:" + CLIControlServer.appID.uuidString }
         if isRemote,
            let remoteEntry = remoteProviderAvailability?.first(where: { $0.providerID == providerID })
         {

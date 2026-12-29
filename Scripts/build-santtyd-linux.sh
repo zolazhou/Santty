@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build static Linux santtyd binaries. Linux defaults to the host architecture
+# Build static Linux santtyd and santty binaries. Linux defaults to the host architecture
 # using Cargo. macOS cross-compiles both architectures with cargo-zigbuild and Zig.
 # Usage: Scripts/build-santtyd-linux.sh [--arch x86_64|aarch64|all] [--output <dir>]
 # Install each <arch>-unknown-linux-musl target via rustup. Native Linux needs musl-tools.
@@ -36,14 +36,15 @@ build_rust_arch() {
     fi
   fi
   cargo "$command" --manifest-path "$ROOT_DIR/Cargo.toml" --locked --release \
-    -p santtyd --target "$target" --target-dir "$target_dir"
+    -p santtyd -p santty --target "$target" --target-dir "$target_dir"
   copy_binary "$1" "$target_dir/$target/release/santtyd"
+  copy_binary "$1" "$target_dir/$target/release/santty"
 }
 
 copy_binary() {
   local target_arch="$1" bin_path="$2"
   mkdir -p "$OUTPUT_DIR"
-  local out_bin="$OUTPUT_DIR/santtyd-linux-${target_arch}"
+  local out_bin="$OUTPUT_DIR/$(basename "$bin_path")-linux-${target_arch}"
   if ! file "$bin_path" | grep -Eq 'statically linked|static-pie linked'; then
     echo "Expected a static musl binary: $bin_path" >&2
     exit 1

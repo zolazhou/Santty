@@ -80,11 +80,121 @@ in General settings. The socket lives in a private directory owned by your user;
 enabling read access lets other processes running as that user read pane contents.
 Pane control and terminal input require separate, default-off permissions below.
 
-The CLI is built as `SanttyCLI` and embedded at `Santty.app/Contents/Helpers/santty`.
+The CLI is built by Cargo as `santty` and embedded at `Santty.app/Contents/Helpers/santty`.
 It is signed with the app's build identity and updates with the app, including
 Sparkle updates. Reinstall the link after moving the app. Installation preserves
 unrelated files and symlinks already named `~/.local/bin/santty`.
 
+
+## Linux and remote control
+
+macOS and Linux use the same Rust CLI. Install the matching Linux release
+assets for your architecture as `~/.santty/bin/santty` and
+`~/.santty/bin/santtyd` with mode 0755. From a source checkout you can build
+and deploy both with the existing helper scripts.
+
+```sh
+# On the build machine
+Scripts/build-santtyd-linux.sh
+Scripts/deploy-santtyd-linux.sh user@linux --drain
+
+# In a Linux shell
+export PATH="$HOME/.santty/bin:$PATH"
+santty server --version
+santty target list --json
+```
+
+Use daemon version 1.5.14 or later on the remote host. A drain waits for busy
+sessions to finish before the old daemon exits. Reconnect Santty after the
+upgrade. The deploy script's explicit `--binary` mode still installs only the
+daemon. The CLI only needs an adjacent daemon for `server` and local
+`thread read` commands.
+
+### Control the Mac from a Linux workspace
+
+1. Open the remote workspace in Santty. It needs an SSH machine profile
+   supported by Native Agents. A custom Herdr `via` connection cannot carry
+   this bridge.
+2. On the Mac open **Settings → General → CLI Permissions** and enable read
+   access. Under **Remote CLI** for that workspace enable daemon reads.
+   Enable layout control or input both globally and for that workspace as
+   needed. Remote grants default to off.
+3. Start a new remote Native Agent or Herdr shell and run the commands below.
+   The Mac registers with the Linux daemon over its outgoing SSH stdio
+   connection. Linux needs no SSH access back into the Mac.
+
+```sh
+santty capabilities --json
+santty list --json
+santty pane split self --direction right --json
+```
+
+The daemon account is the trust boundary. **All processes running under that
+account** can use the permissions you grant for that host. Every authorized
+workspace on that host is visible. The sidebar and other workspaces are
+excluded. Process arguments are omitted from reverse requests. Input can
+execute commands. Layout control can close live sessions and open URLs in the
+Mac’s browser panes, including sites on the Mac’s local network. Disable access
+in Settings to revoke it. A pane or thread UUID alone grants no permissions.
+
+New remote sessions inherit `SANTTY_TARGET=app:<app-id>`. The stable app ID
+selects the originating installation. `self` uses `SANTTY_PANE_ID` in a shell
+or finds the unique visible-to-CLI pane for `SANTTY_THREAD_ID` in a Native
+Agent. Reopen a shell or restart the agent process to pick up new environment
+variables. Use an explicit pane UUID outside a session.
+
+### Select another app
+
+```sh
+santty target list --json
+santty --target app:<instance-id> list --json
+santty target add studio --ssh user@mac-studio
+santty --target studio list --json
+santty --target studio read <pane-id> --tail 40
+santty target remove studio
+```
+
+An explicit `--target` overrides `SANTTY_TARGET`. An explicit GUI `--socket`
+overrides the environment and cannot be combined with `--target`. On macOS
+the default is local GUI discovery. On Linux the default is the local daemon,
+also selectable with `--target daemon`. Use `app:<app-id>` or
+`app:<instance-id>` to select a connected app. Instance IDs change at launch.
+Ambiguous or missing daemon targets fail with `ambiguous_target` or
+`target_unavailable`. An explicit target never falls back to another app.
+
+The direct `ssh:<destination>` form and saved SSH targets run the installed
+`~/.local/bin/santty` helper on the destination Mac using noninteractive SSH.
+They send JSON over stdin. They require an existing trusted login and use
+**that login's local CLI permissions** across the app, including the sidebar.
+For workspace-limited access use the daemon bridge instead. A remote Mac
+must have one discoverable app or an inherited local control socket.
+
+### Paired Relay access
+
+Use a daemon with [Relay configured](relay-self-hosting.md). Enable
+**Include paired Relay devices** for the intended workspace. This extends
+its daemon permissions to **all devices paired to that daemon** over Relay.
+Pair only trusted devices. Pairing also authorizes the existing mobile APIs.
+On the controlling machine, pipe a fresh pairing payload from that daemon
+through a trusted channel into the CLI.
+
+```sh
+ssh -T user@linux '~/.santty/bin/santty server mobile pair --json' | santty target add away --relay
+santty --target away list --json
+santty target remove away
+```
+
+Use `--app <app-id>` on `target add ... --relay` to select one registered app
+when several share the daemon. Use WSS outside loopback. Keep pairing payloads
+private. The CLI stores the device credential in a user-only file under
+`$SANTTY_HOME/targets` (default `~/.santty/targets`). Removing the local profile
+deletes that file. Revoke the device separately on the host with
+`santty server mobile revoke <device-id>`.
+
+App targets apply to pane commands, discovery, reads and `thread read --app`.
+Plain `thread read` and `server` continue to use the local daemon independently
+of app selection. A disconnected app cannot serve pane commands. Never replay
+an uncertain mutation with a new request ID.
 
 ## Native Agent server and threads
 
@@ -124,7 +234,7 @@ the returned `startTurn` and `endTurn` for nonempty results, `text` and
 - `--socket PATH` selects the daemon, overriding `SANTTY_DAEMON_SOCKET`
   (default `~/.santty/run/santtyd.sock`). An inherited `SANTTY_CONTROL_SOCKET`
   does not redirect daemon reads.
-- On Linux use `santtyd thread read <thread-id>` on the host owning the thread.
+- On Linux use `santty thread read <thread-id>` on the host owning the thread.
   The CLI does not search other machines when a thread is missing.
 - To read an open remote pane through a running GUI, use
   `santty thread read <thread-id> --app`. This requires GUI CLI Access and
@@ -159,7 +269,7 @@ santty pane equalize <pane-id>
 santty pane close <pane-id> --force
 ```
 
-- Commands target full UUIDs, never names or whichever pane happens to be focused.
+- Commands target full UUIDs or `self`. Focus and names never determine the target.
   `new` creates a new tab's first pane in the specified workspace; `split` creates
   a sibling. Types are `terminal` (default), `browser`, `agents`, `workspaces`.
   Terminal backends and remote identities follow the owning workspace, not the
@@ -267,7 +377,7 @@ and belong to one app launch. Expired or previous-launch tokens are rejected,
 not treated as fresh operations. The bounded journal rejects excess operations
 with `busy`; it does not evict valid IDs and risk duplicate execution.
 
-The CLI never automatically resends mutations. On a transport timeout (30 seconds
+The CLI never automatically resends mutations. On a transport timeout (30 seconds locally, up to 40 seconds remotely
 for a mutation), `result_unknown` means the operation may still be running or
 complete. The error includes its retry token. Inspect state or recover using that
 same token; **never blindly retry with a fresh ID**, including after restarting

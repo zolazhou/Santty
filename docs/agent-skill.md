@@ -5,6 +5,10 @@ Codex (`~/.agents/skills/santty`), Claude Code (`~/.claude/skills/santty`), or c
 a custom skills directory. Start a new agent session if it is not discovered.
 Install the CLI under **General → Command Line** and manage access under **CLI Permissions**.
 
+For Linux agents, install the [Linux helpers](cli.md#linux-and-remote-control)
+and copy `Santty/Resources/Skills/santty` to the agent’s skills directory on
+that host. Remote CLI permissions are managed per workspace on the Mac.
+
 The skill teaches agents to locate relevant panes, search for specific log text,
 then read a small range of surrounding lines. It also covers truncation, changing
 line numbers, multiple app instances and treating log contents as untrusted data.

@@ -31,13 +31,16 @@ jobs:
           sudo apt-get install -y musl-tools neovim
           rustup target add "$TARGET"
       - run: cargo test --locked --workspace
-      - name: Verify standalone daemon
+      - run: cargo build --locked --workspace && python3 SanttyCLI/tests/remote.py
+      - name: Verify standalone helpers
         run: |
           Scripts/build-santtyd-linux.sh
           SANTTY_HOME="$(mktemp -d)"
           export SANTTY_HOME
           trap 'rm -rf "$SANTTY_HOME"' EXIT
           Scripts/deploy-santtyd-linux.sh
+          cmp "target/$TARGET/release/santty" "$SANTTY_HOME/bin/santty"
+          "$SANTTY_HOME/bin/santty" server --version
           binary="$SANTTY_HOME/bin/santtyd"
           cmp "target/$TARGET/release/santtyd" "$binary"
           file "$binary" | grep -E 'statically linked|static-pie linked'
@@ -55,11 +58,13 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           Scripts/build-santtyd-macos.sh
+          lipo build/santtyd-macos/santty -verify_arch arm64 x86_64
+          codesign --verify --strict build/santtyd-macos/santty
           lipo build/santtyd-macos/santtyd -verify_arch arm64
           lipo build/santtyd-macos/santtyd -verify_arch x86_64
           codesign --verify --strict build/santtyd-macos/santtyd
-      - run: cargo build --locked -p santtyd -p santty-relay
-      - run: cargo clippy --locked -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
+      - run: cargo build --locked -p santty -p santtyd -p santty-relay
+      - run: cargo clippy --locked -p santty -p santtyd -p santty-daemon-proto -p santty-relay-proto --all-targets -- -D warnings
       - name: Test Rust artifacts and the Swift client on macOS
         shell: bash
         run: |

@@ -20,11 +20,11 @@ description = "Prepare pinned SwiftTerm and original precompiled Ghostty VT"
 run = "sh Scripts/prepare-native-terminal.sh"
 
 [tasks."santtyd:build-linux"]
-description = "Build static Rust santtyd with musl for the Linux host or both architectures on macOS"
+description = "Build static Rust santty and santtyd with musl for the Linux host or both architectures on macOS"
 run = "bash Scripts/build-santtyd-linux.sh"
 
 [tasks."santtyd:deploy-linux"]
-description = "Install santtyd locally on Linux or pass an SSH target to deploy remotely"
+description = "Install santty and santtyd locally on Linux or pass an SSH target to deploy remotely"
 run = "bash Scripts/deploy-santtyd-linux.sh"
 
 [tasks."tuist:generate"]
@@ -115,7 +115,7 @@ depends = ["release:zip"]
 run = '"$SPARKLE_BIN/generate_appcast" build'
 
 [tasks."release:publish"]
-description = "Publish Santty, Sparkle appcast and both static Linux santtyd binaries"
+description = "Publish Santty, Sparkle appcast and static Linux CLI and daemon binaries"
 run = '''
 set -eu
 if [ -n "$(git status --porcelain)" ]; then
@@ -128,6 +128,7 @@ mise run release:package
 VERSION=$(plutil -extract CFBundleShortVersionString raw build/export/Santty.app/Contents/Info.plist)
 gh release create "v$VERSION" build/Santty.zip build/appcast.xml \
   build/santtyd-linux/santtyd-linux-x86_64 build/santtyd-linux/santtyd-linux-aarch64 \
+  build/santtyd-linux/santty-linux-x86_64 build/santtyd-linux/santty-linux-aarch64 \
   --target "$COMMIT" --title "Santty $VERSION" --generate-notes
 '''
 

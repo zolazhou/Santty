@@ -1,3 +1,4 @@
+mod app;
 mod herdr;
 mod mobile;
 mod probe;
@@ -22,6 +23,7 @@ pub fn framed(socket: UnixStream, limit: usize) -> Framed<UnixStream, LinesCodec
     Framed::new(socket, LinesCodec::new_with_max_length(limit))
 }
 struct Server {
+    apps: app::Routes,
     probes: probe::Probes,
     herdr: herdr::Bridge,
     mobile: Mutex<mobile::Gateway>,
@@ -99,6 +101,7 @@ pub async fn run(p: Paths) -> Result<()> {
     };
     let store = Arc::new(Mutex::new(store));
     let server = Arc::new(Server {
+        apps: Default::default(),
         probes: Default::default(),
         info,
         stop,
@@ -161,6 +164,7 @@ pub async fn run(p: Paths) -> Result<()> {
 }
 #[derive(Default)]
 struct Subscriptions {
+    app: app::Peer,
     git: git::Peer,
     runtime: runtime::Peer,
     herdr: herdr::Peer,
@@ -181,6 +185,7 @@ impl Server {
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.tick().await;
         let mut subs = Subscriptions {
+            app: Default::default(),
             models: None,
             workspace: None,
             git: Default::default(),
@@ -190,6 +195,7 @@ impl Server {
         loop {
             let mut drain = false;
             let response = tokio::select! {
+                Some(v)=subs.app.next()=>v,
                 Some(v)=subs.git.next()=>v,
                 result=subs.runtime.next()=>result?,
                 push=subs.herdr.next()=>match push?{herdr::Push::Event(v)=>v,herdr::Push::Binary(_)=>continue},
@@ -234,6 +240,7 @@ impl Server {
             Some("session" | "sessions" | "turn" | "approval" | "question")
         );
         if !local
+            && !(subs.app.relay && matches!(req.method.as_str(), "app.list" | "app.invoke"))
             && !is_runtime
             && !req.method.starts_with("git.")
             && !req.method.starts_with("herdr.")
@@ -262,6 +269,11 @@ impl Server {
             ));
         }
         let result = match req.method.as_str() {
+            "app.list" | "app.register" | "app.respond" | "app.invoke" => {
+                subs.app
+                    .request(&self.apps, &req.method, req.params.unwrap_or_default())
+                    .await
+            }
             "git.cancelAction" => self.git.cancel(req.params.unwrap_or_default()).await,
             "git.status" | "git.generateCommitMessage" | "git.runStackedAction" => {
                 match self

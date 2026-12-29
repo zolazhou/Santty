@@ -1,40 +1,8 @@
 import Foundation
+@testable import Santty
 
+// Reference behavior for the original Swift CLI protocol tests.
 struct CLIInvocation {
-    static let usage = """
-    Usage:
-      santty list [--json]
-      santty read <pane-id> [--tail N | --start-line N --end-line M] [--json]
-      santty search <pane-id> <text> [--ignore-case] [--limit N] [--json]
-      santty capabilities [--json]
-      santty pane new --workspace <workspace-id> [--type terminal|agent|browser|agents|workspaces] [--url URL] [--focus]
-      santty pane split <pane-id> --direction left|right|up|down [--type TYPE] [--url URL] [--focus]
-      santty pane close <pane-id> [--force]
-      santty pane focus <pane-id> [--activate]
-      santty pane rename <pane-id> <name>
-      santty pane move <pane-id> --direction left|right|up|down
-      santty pane resize <pane-id> --direction left|right|up|down [--amount POINTS]
-      santty pane equalize <pane-id>
-      santty pane send-text <pane-id> (--text TEXT | --stdin)
-      santty pane send-key <pane-id> <key>
-
-    Native Agent daemon (independent of the GUI):
-      santty server [COMMAND] [OPTIONS]   See santty server --help
-      santty thread read <thread-id> [--start-turn N] [--end-turn M] [--include-tools] [--json]
-      Thread reads use the daemon socket by default. Use --app for an open remote pane.
-
-    App commands accept --socket PATH and --json. Pane commands require opt-in
-    control/input permissions in Settings → General. No implicit focus or Enter.
-    list --json includes tiled pane rects [x, y, width, height] normalized to
-    each tab, with (0, 0) at the top left.
-    --url requires --type browser and a full HTTP or HTTPS URL.
-    Pane commands accept --request-id TOKEN to recover a result within 10 minutes
-    of the same app launch. Never blindly repeat a timed-out mutation with a new ID.
-    Read: defaults to 200 lines, at most 10000 lines / 256 KiB. Search is literal.
-    Input: at most 64 KiB UTF-8. Keys: Enter, Tab, Escape, Backspace, Delete,
-    Home, End, PageUp, PageDown, Left/Right/Up/Down, Ctrl+A…Z; Ctrl/Shift modifiers.
-    """
-
     var request: CLIRequest
     var json = false
     var socket: String?
@@ -113,5 +81,28 @@ struct CLIInvocation {
         if result.readsStdin { validation.text = "stdin" }
         try validation.validate()
         return result
+    }
+}
+
+enum CLIInstanceDiscovery {
+    static func resolve(explicit: String?, inherited: String?,
+                        candidates: [String], probe: (String) throws -> CLIResponse) throws -> String {
+        if let explicit { return explicit }
+        var paths = Array(Set(candidates + (inherited.map { [$0] } ?? []))).sorted()
+        guard paths.count <= 64 else { throw CLIError("Too many Santty sockets; choose --socket explicitly.") }
+        if let inherited { paths.removeAll { $0 == inherited }; paths.insert(inherited, at: 0) }
+        let deadline = Date().addingTimeInterval(3)
+        var live: [String] = []
+        for path in paths {
+            guard Date() < deadline else { throw CLIError("Santty instance discovery timed out; choose --socket explicitly.") }
+            guard let response = try? probe(path), response.version == 2, response.error == nil else { continue }
+            if path == inherited { return path }
+            live.append(path)
+        }
+        guard live.count == 1 else {
+            throw CLIError(live.isEmpty ? "No Santty instance is available for this terminal. Enable CLI access and connect its view."
+                : "Multiple Santty instances match. Choose --socket explicitly:\n" + live.joined(separator: "\n"))
+        }
+        return live[0]
     }
 }

@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-const VERSION: &str = "1.5.13";
+const VERSION: &str = "1.5.14";
 #[derive(Parser)]
 #[command(name="santtyd",version=VERSION,disable_version_flag=true)]
 struct Cli {

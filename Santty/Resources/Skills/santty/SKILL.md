@@ -5,16 +5,20 @@ description: Read and search Santty terminal panes, inspect service logs, open b
 
 # Santty terminal information and control
 
-Use the local `santty` CLI to discover panes and read retained terminal text.
+Use the `santty` CLI to discover panes and read retained terminal text.
 `list/read/search` are read-only. Pane control and input are separate, opt-in
 capabilities: use them only when the user's task authorizes the specific action.
 
 ## Connect and locate
 
-- Use `santty` from PATH. If unavailable, try `~/.local/bin/santty`. If neither
-  works, direct the user to Santty → Settings → General → Command Line to install
-  the CLI. Do not search arbitrary app/build directories.
-- Preserve `SANTTY_CONTROL_SOCKET`, which selects the current Santty instance.
+- Use `santty` from PATH. On Linux also check `~/.santty/bin/santty`.
+  On macOS check `~/.local/bin/santty` or Settings → General → Command Line. Do not search arbitrary app/build directories.
+- Preserve `SANTTY_TARGET` and `SANTTY_DAEMON_SOCKET`. A remote session uses
+  its authorized app over the daemon connection. Use `self` for the calling
+  pane, including when only a unique `SANTTY_THREAD_ID` is present. If a target
+  is unavailable or ambiguous, inspect `santty target list --json`. Never switch
+  machines or expand permissions automatically. Remote lists are scoped.
+- For local GUI access preserve `SANTTY_CONTROL_SOCKET`, which selects the current Santty instance.
   Outside Santty, one running instance is discovered automatically. If several
   are reported, establish which instance the task concerns before using its
   `--socket PATH`; do not silently switch away from a stale environment value.
@@ -153,7 +157,7 @@ server, or serve static HTML from its output directory with
 is ready, open its full HTTP or HTTPS URL next to the Agent terminal.
 
 ```sh
-santty pane split "$SANTTY_PANE_ID" --direction right --type browser --url http://127.0.0.1:8000/ --json
+santty pane split self --direction right --type browser --url http://127.0.0.1:8000/ --json
 ```
 
 If the Agent has no Santty pane ID, use a pane or workspace UUID from

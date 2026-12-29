@@ -1,5 +1,5 @@
 [workspace]
-members = ["SanttyDaemon", "SanttyRelay", "crates/santty-daemon-proto", "crates/santty-relay-proto"]
+members = ["SanttyCLI", "SanttyDaemon", "SanttyRelay", "crates/santty-daemon-proto", "crates/santty-relay-proto"]
 resolver = "3"
 
 [profile.release]

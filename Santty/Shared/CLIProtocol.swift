@@ -129,29 +129,6 @@ struct CLIRequest: Codable, Sendable, Equatable {
     }
 }
 
-enum CLIInstanceDiscovery {
-    static func resolve(explicit: String?, inherited: String?,
-                        candidates: [String], probe: (String) throws -> CLIResponse) throws -> String {
-        if let explicit { return explicit }
-        var paths = Array(Set(candidates + (inherited.map { [$0] } ?? []))).sorted()
-        guard paths.count <= 64 else { throw CLIError("Too many Santty sockets; choose --socket explicitly.") }
-        if let inherited { paths.removeAll { $0 == inherited }; paths.insert(inherited, at: 0) }
-        let deadline = Date().addingTimeInterval(3)
-        var live: [String] = []
-        for path in paths {
-            guard Date() < deadline else { throw CLIError("Santty instance discovery timed out; choose --socket explicitly.") }
-            guard let response = try? probe(path), response.version == 2, response.error == nil else { continue }
-            if path == inherited { return path }
-            live.append(path)
-        }
-        guard live.count == 1 else {
-            throw CLIError(live.isEmpty ? "No Santty instance is available for this terminal. Enable CLI access and connect its view."
-                : "Multiple Santty instances match. Choose --socket explicitly:\n" + live.joined(separator: "\n"))
-        }
-        return live[0]
-    }
-}
-
 struct CLIPane: Codable, Sendable {
     let id: UUID
     let title: String
@@ -210,6 +187,7 @@ struct CLICapabilities: Codable, Sendable {
     var inputEnabled: Bool
     var instanceID: UUID
     var supportsBrowserURL: Bool? = nil
+    var serverTime: Int? = nil
 
     func requireSupport(for request: CLIRequest) throws {
         guard commands.contains(request.command) else {

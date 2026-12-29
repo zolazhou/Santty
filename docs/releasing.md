@@ -71,8 +71,9 @@ https://github.com/zolazhou/Santty/releases/latest/download/appcast.xml
 ```
 
 Each GitHub release includes `Santty.zip` and `appcast.xml` for Sparkle.
-macOS gets `santtyd` inside `Santty.app`. Linux hosts use the standalone
-`santtyd-linux-x86_64` and `santtyd-linux-aarch64` assets. Keep these names
+macOS gets both Rust helpers inside `Santty.app`. Linux hosts use
+`santty-linux-x86_64` or `santty-linux-aarch64` alongside the matching
+`santtyd-linux-x86_64` or `santtyd-linux-aarch64` asset. Keep these names
 unchanged so `santtyd update` can download the matching executable.
 Use `santtyd update --tag v1.5.0` to select a specific Santty release.
 The daemon reports its own binary and protocol versions.
@@ -129,8 +130,8 @@ xcconfig files so releasing one never modifies the other:
    mise run release:publish
    ```
 
-   This builds both Linux binaries in `build/santtyd-linux/`, runs
-   `release:package`, and publishes all four assets with generated notes.
+   This builds both Linux helpers for both architectures in `build/santtyd-linux/`, runs
+   `release:package`, and publishes all six assets with generated notes.
    The tag `v<MARKETING_VERSION>` targets the commit being built.
 
 Older builds pick up the update on their next scheduled check, or immediately

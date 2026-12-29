@@ -310,12 +310,14 @@ impl Stream {
         )
         .await?;
         let mut subs = Subscriptions {
+            app: Default::default(),
             models: None,
             workspace: None,
             git: Default::default(),
             runtime: Default::default(),
             herdr: Default::default(),
         };
+        subs.app.relay = true;
         while sessions.borrow_and_update().contains(&id) {
             let reply = tokio::select! {
                 biased;

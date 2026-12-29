@@ -430,6 +430,70 @@ final class CLITests: XCTestCase {
     }
 
     @MainActor
+    func testReverseCLIThroughStdioRestrictsWorkspaceAndRechecksPermissions() async throws {
+        let home = URL(fileURLWithPath: "/tmp/santty-app-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let daemon = try await TestDaemon(home: home)
+        defer { daemon.stop() }
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/santty")
+        let client = SanttyDaemonClient(transport: .customStdio(executablePath: helper.path,
+            arguments: ["server", "--connect", "--socket", daemon.socketPath],
+            environment: ["SANTTY_HOME": home.path, "HOME": home.path]))
+        defer { Task { await client.disconnect() } }
+        let server = CLIControlServer()
+        let workspace = WorkspaceViewController()
+        workspace.debugLoadForTesting()
+        server.workspace = workspace
+        let grant = try XCTUnwrap(workspace.cliWorkspaces.first)
+        let pane = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let defaults = UserDefaults.standard
+        let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+        var settings = previous
+        settings["cliAccessEnabled"] = true
+        settings["cliControlEnabled"] = true
+        settings["cliInputEnabled"] = true
+        settings[grant.key + ".read"] = true
+        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        await server.registerAppControl(client: client, remoteID: nil, relay: false)
+        func call(_ arguments: [String]) async throws -> CLIResponse {
+            let (_, data, _) = try await Self.runCLI(helper, arguments + ["--json"], environment: [
+                "SANTTY_TARGET": "app:" + CLIControlServer.appID.uuidString,
+                "SANTTY_PANE_ID": pane.uuidString, "SANTTY_DAEMON_SOCKET": daemon.socketPath
+            ])
+            return try JSONDecoder().decode(CLIResponse.self, from: data)
+        }
+        let list = try await call(["list"])
+        XCTAssertEqual(list.tabs?.map(\.workspaceID), [grant.id], list.error ?? "")
+        let args = ["pane", "split", "self", "--direction", "right", "--type", "agents"]
+        let denied = try await call(args)
+        XCTAssertEqual(denied.errorCode, "permission_denied")
+        settings[grant.key + ".control"] = true
+        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        let created = try await call(args)
+        XCTAssertEqual(created.status, "created", created.error ?? "")
+        let replay = try await call(args + ["--request-id", try XCTUnwrap(created.requestID)])
+        XCTAssertEqual(replay.paneID, created.paneID)
+        XCTAssertEqual(workspace.debugPaneIDsInTraversalOrder.count, 2)
+        XCTAssertEqual(workspace.debugFocusedPaneID, pane)
+        let input = try await call(["pane", "send-key", "self", "Enter"])
+        XCTAssertEqual(input.errorCode, "permission_denied")
+        let close = ["pane", "close", try XCTUnwrap(created.paneID).uuidString]
+        let closed = try await call(close)
+        XCTAssertEqual(closed.status, "closed")
+        let closedAgain = try await call(close + ["--request-id", try XCTUnwrap(closed.requestID)])
+        XCTAssertEqual(closedAgain.status, "closed")
+        workspace.addSidebarWorkspaces(nil)
+        let sidebar = try XCTUnwrap(workspace.cliTabSnapshots().first { $0.region == "sidebar" }?.panes.first)
+        let outside = try await call(["read", sidebar.id.uuidString])
+        XCTAssertEqual(outside.errorCode, "permission_denied")
+        settings[grant.key + ".read"] = false
+        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        let revoked = try await call(["list"])
+        XCTAssertEqual(revoked.errorCode, "permission_denied")
+    }
+
+    @MainActor
     func testBundledCLIConnectsToWorkspace() async throws {
         let server = CLIControlServer.shared
         let previousWorkspace = server.workspace

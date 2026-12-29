@@ -1,4 +1,5 @@
 import Darwin
+import SanttyAgentClient
 import Foundation
 
 @MainActor
@@ -9,11 +10,15 @@ final class CLIControlServer {
         set {
             UserDefaults.standard.set(newValue, forKey: "cliAccessEnabled")
             if newValue { shared.start() } else { shared.stop() }
+            shared.refreshAppControl()
         }
     }
 
-    weak var workspace: WorkspaceViewController?
-    private let router = CLICommandRouter()
+    weak var workspace: WorkspaceViewController? {
+        didSet { refreshAppControl() }
+    }
+    var registrations: [String?: (client: SanttyDaemonClient, relay: Bool)] = [:]
+    let router = CLICommandRouter()
     private var source: DispatchSourceRead?
     private let queue = DispatchQueue(label: "santty.cli")
 

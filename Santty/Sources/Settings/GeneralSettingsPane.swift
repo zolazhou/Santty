@@ -62,6 +62,11 @@ struct GeneralSettingsPane: View {
                         .disabled(!cliEnabled)
                         .onChange(of: cliInputEnabled) { CLICommandRouter.inputEnabled = cliInputEnabled }
                 }
+                if cliEnabled {
+                    ForEach(CLIControlServer.shared.workspace?.cliWorkspaces ?? []) { grant in
+                        RemoteCLISettings(grant: grant, control: cliControlEnabled, input: cliInputEnabled)
+                    }
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -124,5 +129,41 @@ struct GeneralSettingsPane: View {
         } label: {
             Text(command).font(.body.monospaced()).textSelection(.enabled)
         }
+    }
+}
+
+private struct RemoteCLISettings: View {
+    let grant: CLIWorkspaceGrant
+    let control: Bool
+    let input: Bool
+    @AppStorage private var read: Bool
+    @AppStorage private var manage: Bool
+    @AppStorage private var send: Bool
+    @AppStorage private var relay: Bool
+
+    init(grant: CLIWorkspaceGrant, control: Bool, input: Bool) {
+        self.grant = grant
+        self.control = control
+        self.input = input
+        _read = AppStorage(wrappedValue: false, grant.key + ".read")
+        _manage = AppStorage(wrappedValue: false, grant.key + ".control")
+        _send = AppStorage(wrappedValue: false, grant.key + ".input")
+        _relay = AppStorage(wrappedValue: false, grant.key + ".relay")
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Allow daemon to read this workspace", isOn: $read)
+            if read {
+                Toggle("Manage panes and layout", isOn: $manage).disabled(!control)
+                Toggle("Send input and run commands", isOn: $send).disabled(!input)
+                Toggle("Include paired Relay devices", isOn: $relay)
+            }
+        } header: {
+            Text("Remote CLI · \(grant.name) · \(grant.remote?.name ?? "This Mac")")
+        } footer: {
+            Text("Applies to all processes under your account on this host. Enabling Relay shares these permissions with all paired devices.")
+        }
+        .onChange(of: [read, relay]) { CLIControlServer.shared.refreshAppControl() }
     }
 }

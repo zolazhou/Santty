@@ -559,6 +559,7 @@ async fn serve(
     mut sessions: watch::Receiver<Vec<String>>,
 ) {
     let mut subs = Subscriptions {
+        app: Default::default(),
         models: None,
         workspace: None,
         git: Default::default(),

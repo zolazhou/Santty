@@ -67,6 +67,11 @@ case "$ARCH" in
 esac
 
 LOCAL_BIN="${BINARY_OVERRIDE:-$ROOT_DIR/build/santtyd-linux/santtyd-linux-${NORMALIZED_ARCH}}"
+CLI_BIN="$ROOT_DIR/build/santtyd-linux/santty-linux-${NORMALIZED_ARCH}"
+if [[ -z "$BINARY_OVERRIDE" && ! -f "$CLI_BIN" ]]; then
+  echo "Missing Linux CLI: $CLI_BIN" >&2
+  exit 1
+fi
 if [[ ! -f "$LOCAL_BIN" ]]; then
   echo "Static Linux binary not found: $LOCAL_BIN" >&2
   echo "Build it first with: Scripts/build-santtyd-linux.sh --arch $NORMALIZED_ARCH" >&2
@@ -81,6 +86,13 @@ if [[ -z "$SSH_TARGET" ]]; then
   DEST="$BIN_DIR/santtyd"
   echo "==> Installing $LOCAL_BIN -> $DEST ($NORMALIZED_ARCH)..."
   (umask 077 && mkdir -p "$BIN_DIR")
+  if [[ -z "$BINARY_OVERRIDE" ]]; then
+    STAGED="$(mktemp "$BIN_DIR/.santty.XXXXXXXX")"
+    trap 'rm -f -- "$STAGED"' EXIT
+    install -m 0755 "$CLI_BIN" "$STAGED"
+    "$STAGED" --help >/dev/null
+    mv -fT -- "$STAGED" "$BIN_DIR/santty"
+  fi
   STAGED="$(mktemp "$BIN_DIR/.santtyd.XXXXXXXX")"
   trap 'rm -f -- "$STAGED"' EXIT
   cp -- "$LOCAL_BIN" "$STAGED"
@@ -102,6 +114,11 @@ fi
 echo "==> Deploying $LOCAL_BIN -> ${SSH_TARGET}:~/.santty/bin/santtyd ($NORMALIZED_ARCH)..."
 ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$SSH_TARGET" 'mkdir -p "$HOME/.santty/bin" && chmod 0700 "$HOME/.santty" "$HOME/.santty/bin"'
 
+if [[ -z "$BINARY_OVERRIDE" ]]; then
+  TMP_CLI=".santty/bin/.santty.upload.$$"
+  scp -o BatchMode=yes -o ConnectTimeout=10 -- "$CLI_BIN" "${SSH_TARGET}:${TMP_CLI}"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$SSH_TARGET" "chmod 0755 '${TMP_CLI}' && mv -fT '${TMP_CLI}' .santty/bin/santty"
+fi
 TMP_REMOTE=".santty/bin/.santtyd.upload.$$"
 scp -o BatchMode=yes -o ConnectTimeout=10 -- "$LOCAL_BIN" "${SSH_TARGET}:${TMP_REMOTE}"
 

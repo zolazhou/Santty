@@ -16,6 +16,7 @@ final class CLICommandRouter {
     let instanceID = UUID()
     private struct Entry {
         let request: CLIRequest
+        let workspaceID: UUID?
         let expires: TimeInterval
         let task: Task<CLIResponse, Never>
     }
@@ -24,12 +25,33 @@ final class CLICommandRouter {
     var capabilities: CLICapabilities {
         CLICapabilities(commands: ["list", "read", "search", "thread.read", "capabilities"] + CLIRequest.paneCommands,
                         controlEnabled: Self.controlEnabled, inputEnabled: Self.inputEnabled,
-                        instanceID: instanceID, supportsBrowserURL: true)
+                        instanceID: instanceID, supportsBrowserURL: true, serverTime: Int(Date().timeIntervalSince1970))
     }
 
-    func handle(_ request: CLIRequest, workspace: WorkspaceViewController) async -> CLIResponse {
+    func handle(_ request: CLIRequest, workspace: WorkspaceViewController, origin: CLIOrigin? = nil) async -> CLIResponse {
         do {
             try request.validate()
+            var owner: UUID?
+            if let origin {
+                let grants = origin.grants(in: workspace.cliWorkspaces)
+                owner = workspace.cliWorkspaceID(for: request)
+                // A successfully closed pane is absent when the caller recovers its result.
+                if request.command == "pane.close", let id = request.requestID,
+                   let entry = journal[id], entry.request == request {
+                    owner = entry.workspaceID
+                }
+                try origin.authorize(request, owner: owner, grants: grants)
+                if request.command == "list" {
+                    let allowed = Set(grants.map(\.id))
+                    return CLIResponse(tabs: workspace.cliTabSnapshots(allowed: allowed))
+                }
+                if request.command == "capabilities" {
+                    var caps = capabilities
+                    caps.controlEnabled = caps.controlEnabled && grants.contains { $0.control }
+                    caps.inputEnabled = caps.inputEnabled && grants.contains { $0.input }
+                    return CLIResponse(capabilities: caps)
+                }
+            }
             if request.command == "capabilities" { return CLIResponse(capabilities: capabilities) }
             if !request.isMutation {
                 if request.command == "list" { return try workspace.handleCLIRequest(request) }
@@ -58,12 +80,16 @@ final class CLICommandRouter {
                     guard operation.isInput ? Self.inputEnabled : Self.controlEnabled else {
                         throw CLIError("CLI permission was revoked before the operation started.", code: "permission_denied")
                     }
+                    if let origin {
+                        try origin.authorize(operation, owner: workspace.cliWorkspaceID(for: operation),
+                                             grants: origin.grants(in: workspace.cliWorkspaces))
+                    }
                     response = try await workspace.performCLIPaneRequest(operation)
                 } catch { response = CLIResponse.failure(error) }
                 response.requestID = id
                 return response
             }
-            journal[id] = Entry(request: operation, expires: token.issued + CLIRequestToken.lifetime, task: task)
+            journal[id] = Entry(request: operation, workspaceID: owner, expires: token.issued + CLIRequestToken.lifetime, task: task)
             return await task.value
         } catch {
             var response = CLIResponse.failure(error)

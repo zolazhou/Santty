@@ -5200,6 +5200,7 @@ extension WorkspaceViewController {
 extension WorkspaceViewController {
 
     private func refreshWorkspacePicker() {
+        if CLIControlServer.shared.workspace === self { CLIControlServer.shared.refreshAppControl() }
         workspaceEntries = localWorkspaceStates.map { .init(reference: $0.id, name: $0.name, kind: $0.kind, remote: $0.remote) }
         rootView.toolbarView.updateWorkspaceEntries(workspaceEntries, selectedID: workspaceKind.rawValue + "." + localWorkspaceID.uuidString)
         updateWorkspaceLists()
@@ -6139,7 +6140,28 @@ extension WorkspaceViewController {
 // Explicit-target operations shared by GUI actions and the authorized CLI router.
 // Kept in this file so the controller's presentation and ownership stay private.
 extension WorkspaceViewController {
-    private func cliTabSnapshots() -> [CLITab] {
+    var cliWorkspaces: [CLIWorkspaceGrant] {
+        localWorkspaceStates.map { CLIWorkspaceGrant(id: $0.id, name: $0.name, remote: $0.remote) }
+    }
+
+    func cliWorkspaceID(for request: CLIRequest) -> UUID? {
+        if let thread = request.threadID {
+            // A remote caller must never fall through to the Mac's saved thread store.
+            guard request.openThreadOnly == true else { return nil }
+            let matches = paneOwnerTabs.filter { tab in
+                tab.paneControllers.values.contains { ($0 as? AgentSessionPaneController)?.state.threadID == thread }
+            }
+            guard matches.count == 1 else { return nil }
+            return cliOwner(of: matches[0])?.id
+        }
+        if let pane = request.paneID {
+            guard let tab = paneOwnerTabs.first(where: { $0.containsPane(withID: pane) }) else { return nil }
+            return cliOwner(of: tab)?.id
+        }
+        return request.workspaceID
+    }
+
+    func cliTabSnapshots(allowed: Set<UUID>? = nil) -> [CLITab] {
         func snapshot(_ tab: WorkspaceTabState, owner: LocalWorkspaceState?) -> CLITab {
             let isSelected = owner?.id == localWorkspaceID && tab.id == selectedTabID
             // Only the selected tab's tiling view reflects transient zoom and folds.
@@ -6164,8 +6186,9 @@ extension WorkspaceViewController {
         // Current workspace stays first for old consumers of list.
         let current = LocalWorkspaceState(id: localWorkspaceID, name: localWorkspaceName, kind: workspaceKind,
                                          remote: workspaceRemote, tabs: tabs, selectedTabID: selectedTabID)
-        return ([current] + otherLocalWorkspaces).flatMap { owner in owner.tabs.map { snapshot($0, owner: owner) } }
-            + [snapshot(sidebar.tab, owner: nil)]
+        let result = ([current] + otherLocalWorkspaces).filter { allowed?.contains($0.id) ?? true }
+            .flatMap { owner in owner.tabs.map { snapshot($0, owner: owner) } }
+        return allowed == nil ? result + [snapshot(sidebar.tab, owner: nil)] : result
     }
 
     private func cliOwner(of tab: WorkspaceTabState) -> LocalWorkspaceState? {

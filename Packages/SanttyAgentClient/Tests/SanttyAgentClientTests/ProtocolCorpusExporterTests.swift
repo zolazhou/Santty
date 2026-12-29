@@ -215,6 +215,10 @@ final class ProtocolCorpusExporterTests: XCTestCase {
     // MARK: - Canonical Method & Notification Lists
 
     private static let allRPCMethodNames: [String] = [
+        SanttyDaemonMethod.appRegister,
+        SanttyDaemonMethod.appList,
+        SanttyDaemonMethod.appInvoke,
+        SanttyDaemonMethod.appRespond,
         SanttyDaemonMethod.daemonHello,
         SanttyDaemonMethod.daemonDrain,
         SanttyDaemonMethod.threadList,
@@ -272,6 +276,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
     ]
 
     private static let allNotificationNames: [String] = [
+        SanttyDaemonMethod.notifyAppRequest,
         SanttyDaemonMethod.notifySessionEvent,
         SanttyDaemonMethod.notifyMobileSessionStopped,
         SanttyDaemonMethod.notifySessionsUpdated,
@@ -648,7 +653,22 @@ final class ProtocolCorpusExporterTests: XCTestCase {
         )
 
         let emptyOK = try enc(DaemonEmptyResult(ok: true))
+        let appID = AgentJSONValue.string(Self.fixedThreadID1.uuidString)
+        let appRequest = AgentJSONValue.object(["command": .string("list")])
+        let appResponse = AgentJSONValue.object(["version": .int(2), "tabs": .array([])])
         let methods: [String: CorpusMethodEntry] = [
+            SanttyDaemonMethod.appRegister: .init(
+                params: .object(["appID": appID, "instanceID": appID, "relay": .bool(false)]), result: emptyOK
+            ),
+            SanttyDaemonMethod.appList: .init(
+                params: nil, result: .array([.object(["appID": appID, "instanceID": appID])])
+            ),
+            SanttyDaemonMethod.appInvoke: .init(
+                params: .object(["target": appID, "request": appRequest]), result: appResponse
+            ),
+            SanttyDaemonMethod.appRespond: .init(
+                params: .object(["id": appID, "response": appResponse]), result: emptyOK
+            ),
             SanttyDaemonMethod.daemonHello: .init(
                 params: nil,
                 result: try enc(AgentDaemonInfo(
@@ -1013,6 +1033,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
         ]
 
         let notifications: [String: AgentJSONValue] = [
+            SanttyDaemonMethod.notifyAppRequest: .object(["id": appID, "request": appRequest, "relay": .bool(false)]),
             SanttyDaemonMethod.notifySessionEvent: try enc(eventEnvelope),
             SanttyDaemonMethod.notifyMobileSessionStopped: try enc(DaemonThreadIDParams(threadID: Self.fixedThreadID1)),
             SanttyDaemonMethod.notifySessionsUpdated: try enc([sessionSummary]),

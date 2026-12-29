@@ -129,6 +129,7 @@ final class HerdrTerminalSession {
                         }
                         var environment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Santty",
                                            "SANTTY_PANE_ID": paneID.uuidString]
+                        if remote != nil { environment["SANTTY_TARGET"] = "app:" + CLIControlServer.appID.uuidString }
                         if remote == nil, let controlSocketPath { environment["SANTTY_CONTROL_SOCKET"] = controlSocketPath }
                         if remote == nil, let navigatorSocketPath {
                             environment["SANTTY_NAV_SOCK"] = navigatorSocketPath

@@ -1,5 +1,5 @@
 {
-  "binaryVersion" : "1.5.13",
+  "binaryVersion" : "1.5.14",
   "corpusVersion" : 1,
   "files" : [
     "manifest.json",
@@ -26,6 +26,7 @@
     "replay/adapter_transcripts.json"
   ],
   "notifications" : [
+    "app.request",
     "session.event",
     "session.mobileStopped",
     "sessions.updated",
@@ -37,6 +38,10 @@
   ],
   "protocolVersion" : 2,
   "rpcMethods" : [
+    "app.register",
+    "app.list",
+    "app.invoke",
+    "app.respond",
     "daemon.hello",
     "daemon.drain",
     "thread.list",

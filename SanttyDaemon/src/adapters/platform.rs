@@ -47,6 +47,7 @@ pub fn search_path() -> &'static std::ffi::OsStr {
             }
         }
         for dir in [
+            ".santty/bin",
             ".local/bin",
             ".cargo/bin",
             ".bun/bin",

@@ -122,25 +122,15 @@ let project = Project(
             scripts: [
                 .post(
                     script: """
-                        set -eu
-                        mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-                        /usr/bin/ditto "$BUILT_PRODUCTS_DIR/santty" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santty"
-                        """,
-                    name: "Embed Santty CLI",
-                    inputPaths: ["$(BUILT_PRODUCTS_DIR)/santty"],
-                    outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santty"]
-                ),
-                .post(
-                    script: """
                         /bin/bash "$SRCROOT/Scripts/build-santtyd-macos.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/santtyd"
                         """,
-                    name: "Build and sign Rust santtyd",
-                    outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd"],
+                    name: "Build and sign Rust CLI and daemon",
+                    outputPaths: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santtyd",
+                                  "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/santty"],
                     basedOnDependencyAnalysis: false
                 ),
             ],
             dependencies: [
-                .target(name: "SanttyCLI"),
                 .package(product: "SanttyAgentClient"),
                 .package(product: "SwiftTerm"),
                 .xcframework(path: "Vendor/native-terminal/ghostty-vt.xcframework"),
@@ -184,22 +174,6 @@ let project = Project(
                     ),
                 ]
             )
-        ),
-        .target(
-            name: "SanttyCLI",
-            destinations: .macOS,
-            product: .commandLineTool,
-            productName: "santty",
-            bundleId: "\(bundleIdentifier).cli",
-            deploymentTargets: .macOS("14.0"),
-            infoPlist: nil,
-            sources: ["SanttyCLI/**", "Santty/Shared/**"],
-            settings: .settings(
-                base: signingSettings.merging([
-                    "PRODUCT_MODULE_NAME": "SanttyCLI",
-                    "SKIP_INSTALL": "YES",
-                    "ENABLE_HARDENED_RUNTIME": "YES",
-                ]) { _, new in new })
         ),
         .target(
             name: "SanttyTests",
@@ -314,7 +288,7 @@ let project = Project(
         .scheme(
             name: "Santty",
             shared: true,
-            buildAction: .buildAction(targets: ["Santty", "SanttyCLI"]),
+            buildAction: .buildAction(targets: ["Santty"]),
             testAction: .targets(["SanttyTests", "SanttyTerminalTests"]),
             runAction: .runAction(executable: "Santty")
         ),

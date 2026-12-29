@@ -261,6 +261,9 @@ final class SanttyAgentServiceRegistry {
             remoteDisplayName: machine.name
         ))
         remoteClients[remote.id] = (target: sshTarget, client: client)
+        if CLIControlServer.shared.registrations.removeValue(forKey: remote.id) != nil {
+            CLIControlServer.shared.refreshAppControl()
+        }
         return client
     }
 

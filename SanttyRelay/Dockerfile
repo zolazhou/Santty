@@ -4,6 +4,8 @@ RUN apk add --no-cache musl-dev
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY SanttyCLI/Cargo.toml ./SanttyCLI/
+COPY SanttyCLI/src ./SanttyCLI/src
 COPY SanttyDaemon/Cargo.toml ./SanttyDaemon/
 COPY SanttyDaemon/src ./SanttyDaemon/src
 COPY SanttyRelay/Cargo.toml ./SanttyRelay/

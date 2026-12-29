@@ -46,14 +46,14 @@ To build from source, see the [Development Guide](docs/development.md).
 - **[Scroll Mode (Experimental)](docs/scroll-mode.md)** — Navigate, select, and copy live terminal output and agent conversations with Vim-style keys.
 - **[Rendering Engine](docs/terminal-rendering.md)** — Switch between Core Graphics (default) and Metal in Settings without restarting your terminals.
 - **[Automatic Input Sources](docs/input-sources.md)** — Switch keyboard input sources automatically by foreground program, and stay in English inside the command palette.
-- **[CLI](docs/cli.md) & [Agent Skill](docs/agent-skill.md)** — Read and search pane output without stealing focus, or grant separate permissions for pane control and terminal input.
+- **[CLI](docs/cli.md) & [Agent Skill](docs/agent-skill.md)** — Control authorized workspaces from macOS or Linux. Read and search pane output without stealing focus, or grant separate permissions for pane control and terminal input.
 
 ## Documentation
 
 For contributors, maintainers, and implementation details:
 
 - [Development Guide](docs/development.md) — Architecture overview, Xcode/Tuist setup, building, testing, and code signing
-- [Releases & Updates](docs/releasing.md) — Local packaging, notarization, Sparkle updates, and Linux `santtyd` release assets
+- [Releases & Updates](docs/releasing.md) — Local packaging, notarization, Sparkle updates, and Linux `santty` and `santtyd` release assets
 - [Terminal Internals & Validation](docs/terminal/README.md) — Terminal contracts, regression suites, and probes
 
 ## License

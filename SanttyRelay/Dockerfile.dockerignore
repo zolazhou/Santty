@@ -1,6 +1,8 @@
 **
 !Cargo.toml
 !Cargo.lock
+!SanttyCLI/Cargo.toml
+!SanttyCLI/src/**
 !crates/*/Cargo.toml
 !crates/*/src/**
 !SanttyDaemon/Cargo.toml

@@ -7,9 +7,17 @@ fn rpc() {
     let doc: Value =
         serde_json::from_str(include_str!("../../../contracts/corpus/rpc/methods.json")).unwrap();
     let methods = doc["methods"].as_object().unwrap();
-    assert_eq!(methods.len(), 54);
+    assert_eq!(methods.len(), 58);
     let notifications = doc["notifications"].as_object().unwrap();
-    assert_eq!(notifications.len(), 8);
+    assert_eq!(notifications.len(), 9);
+    check::<Value, DaemonEmptyResult>(&methods["app.register"]);
+    check::<(), Vec<Value>>(&methods["app.list"]);
+    check::<Value, Value>(&methods["app.invoke"]);
+    check::<Value, DaemonEmptyResult>(&methods["app.respond"]);
+    assert_eq!(
+        notifications["app.request"]["request"],
+        methods["app.invoke"]["params"]["request"]
+    );
     check::<(), AgentDaemonInfo>(&methods["daemon.hello"]);
     check::<(), DaemonDrainResult>(&methods["daemon.drain"]);
     check::<DaemonThreadListParams, Vec<AgentThreadSummary>>(&methods["thread.list"]);

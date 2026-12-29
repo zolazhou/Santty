@@ -583,6 +583,7 @@ final class CLIPaneTests: XCTestCase {
             let remoteLaunchSpec = try XCTUnwrap(remotePane.resolvedLaunchSpec(for: .codex))
             XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_PANE_ID"], remotePane.id.uuidString)
             XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_THREAD_ID"], remotePane.state.threadID.uuidString)
+            XCTAssertEqual(remoteLaunchSpec.extraEnvironment["SANTTY_TARGET"], "app:" + CLIControlServer.appID.uuidString)
             XCTAssertNil(remoteLaunchSpec.extraEnvironment["SANTTY_CONTROL_SOCKET"])
             XCTAssertNil(remoteLaunchSpec.extraEnvironment["TERM_PROGRAM"])
             XCTAssertNil(remoteLaunchSpec.extraEnvironment["TERM_PROGRAM_VERSION"])
