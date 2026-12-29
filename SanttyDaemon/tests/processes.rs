@@ -38,3 +38,7 @@ fn turn_net_changes() {
 fn managed_skills_plans_and_token_usage() {
     run("usage.py")
 }
+#[test]
+fn hermes_acp() {
+    run("hermes.py")
+}

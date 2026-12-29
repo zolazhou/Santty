@@ -1,19 +1,8 @@
 use super::*;
 use AgentConnectionState as Connection;
 use manager::{Call, Lease};
+use santtyd::adapters::supported_mode;
 use tokio::process::{Child, Command};
-
-fn supported_mode(
-    capabilities: &NativeAgentCapabilities,
-    requested: NativeAgentPermissionMode,
-) -> NativeAgentPermissionMode {
-    let choices = &capabilities.supportedPermissionModes;
-    if choices.is_empty() || choices.contains(&requested) {
-        requested
-    } else {
-        NativeAgentPermissionMode::Ask
-    }
-}
 
 struct Provider {
     executable: PathBuf,
@@ -115,7 +104,7 @@ impl Session {
                     let n=self.leases.len();
                     self.leases.retain(|l|l.strong_count()>0);
                     if self.leases.len()!=n{self.publish()}
-                    if self.leases.is_empty()&&!state::busy(&self.core)&&!self.manager.idle.is_zero()&&self.last_activity.elapsed()>=self.manager.idle&&rx.is_empty(){break None}
+                    if self.leases.is_empty()&&!state::busy(&self.core)&&!self.model_pending()&&!self.manager.idle.is_zero()&&self.last_activity.elapsed()>=self.manager.idle&&rx.is_empty(){break None}
                     if self.cancel_deadline.is_some_and(|v|v<=Instant::now()){
                         self.close().await;
                         let _=self.record(Event::TurnCompleted{turnID:self.core.turns.last().map(|t|t.id.clone()),stopReason:AgentStopReason::Cancelled,usage:None}).await;
@@ -152,7 +141,7 @@ impl Session {
             },
             workingDirectory: c.workingDirectory.clone(),
             connectionState: c.connectionState.clone(),
-            isBusy: state::busy(c),
+            isBusy: state::busy(c) || self.model_pending(),
             hasPendingApproval: !c.pendingApprovals.is_empty(),
             hasPendingQuestion: !c.pendingQuestions.is_empty(),
             statusMessage: state::status(c),
@@ -382,7 +371,19 @@ impl Session {
             replayedEvents: replayed
         }))
     }
+    fn model_pending(&self) -> bool {
+        self.provider
+            .as_ref()
+            .is_some_and(|p| p.adapter.model_pending())
+    }
+
     async fn handle(&mut self, cmd: &Call) -> Result<Value> {
+        if matches!(
+            cmd.method.as_str(),
+            "turn.send" | "turn.cancel" | "session.setModel" | "session.setPermissionMode"
+        ) {
+            ensure!(!self.model_pending(), "Hermes model change pending");
+        }
         let v = cmd.value.clone();
         match cmd.method.as_str() {
             "session.ensure" => {
@@ -467,11 +468,13 @@ impl Session {
                     self.adapter()?.set_model(&p.modelID, p.reasoningEffort),
                 )
                 .await??;
-                self.record(changed).await?;
+                if let Some(changed) = changed {
+                    self.record(changed).await?;
+                }
             }
             "session.setPermissionMode" => {
                 let p: DaemonSetPermissionModeParams = parse(v)?;
-                let mode = supported_mode(&self.core.capabilities, p.mode);
+                let mode = supported_mode(&self.core.capabilities.supportedPermissionModes, p.mode);
                 timeout(
                     Duration::from_secs(10),
                     self.adapter()?.set_mode(mode.clone()),
@@ -609,6 +612,7 @@ impl Session {
             task.abort()
         }
         if let Some(mut p) = self.provider.take() {
+            p.adapter.close_session().await;
             if let Some(pid) = p.child.id() {
                 // The child owns its process group. Stop descendants retaining
                 // stdio too, without ever signalling the daemon's group.
@@ -628,7 +632,7 @@ impl Session {
         mode: NativeAgentPermissionMode,
     ) -> Result<()> {
         ensure!(
-            !state::busy(&self.core),
+            !state::busy(&self.core) && !self.model_pending(),
             "Cannot switch provider while a turn is active"
         );
         self.close().await;
@@ -675,9 +679,14 @@ impl Session {
             .get(&self.spec.providerID)
             .map(|b| b.nativeSessionID.clone())
             .or(resume);
+        let startup = if self.spec.providerID == "hermes" {
+            40
+        } else {
+            30
+        };
         let result = timeout(
-            Duration::from_secs(30),
-            self.launch(resume.clone(), model, effort),
+            Duration::from_secs(startup),
+            self.launch(resume, model, effort),
         )
         .await
         .context("Provider startup timeout")
@@ -784,11 +793,7 @@ impl Session {
             skills,
         );
         let ready = adapter.start(&self.core.workingDirectory, VERSION).await?;
-        if let Event::SessionReady { capabilities, .. } = &ready {
-            let mode = supported_mode(capabilities, self.core.permissionMode.clone());
-            adapter.set_mode(mode.clone()).await?;
-            self.core.permissionMode = mode;
-        }
+        self.core.permissionMode = adapter.permission_mode();
         Ok((
             Provider {
                 child,

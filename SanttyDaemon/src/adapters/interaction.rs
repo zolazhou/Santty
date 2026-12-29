@@ -78,9 +78,17 @@ impl Adapter {
                         id: id.clone(),
                         toolCallID: call,
                         title: title.unwrap_or_else(|| "Permission requested".into()),
-                        subtitle: string(&p["reason"]),
+                        subtitle: string(&p["reason"])
+                            .or_else(|| string(&p["toolCall"]["rawInput"]["description"])),
                         detail: string(&p["command"])
                             .or_else(|| string(&p["toolCall"]["rawInput"]["CommandLine"]))
+                            .or_else(|| string(&p["toolCall"]["rawInput"]["command"]))
+                            .or_else(|| {
+                                p["toolCall"]["content"]
+                                    .as_array()?
+                                    .iter()
+                                    .find_map(|v| string(&v["content"]["text"]))
+                            })
                             .or_else(|| string(&p["message"])),
                         kind: serde_json::from_value(p["toolCall"]["kind"].clone())
                             .unwrap_or(AgentToolCallKind::Other),
@@ -115,10 +123,15 @@ impl Adapter {
                         let placeholder = other
                             .as_ref()
                             .and_then(|k| string(&properties[k]["description"]));
-                        let options = v.get("oneOf").unwrap_or(&v["enum"]);
+                        let multiple = v["type"] == "array" && v["items"]["enum"].is_array();
+                        let options = if multiple {
+                            &v["items"]["enum"]
+                        } else {
+                            v.get("oneOf").unwrap_or(&v["enum"])
+                        };
                         fields.push(
                             json!({"id":key,"question":v["title"].as_str().unwrap_or(key),
-                            "options":options,"default":v["default"],"isOther":other.is_some(),
+                            "options":options,"multiSelect":multiple,"default":v["default"],"isOther":other.is_some(),
                             "placeholder":placeholder}),
                         )
                     }
@@ -258,7 +271,11 @@ impl Adapter {
                 } else if form {
                     let properties = &msg["params"]["requestedSchema"]["properties"];
                     let key = &a.questionID;
-                    if let Some(other) = companion(properties, key) {
+                    if properties[key]["type"] == "array"
+                        && properties[key]["items"]["enum"].is_array()
+                    {
+                        content[key] = json!(a.selectedOptionIDs);
+                    } else if let Some(other) = companion(properties, key) {
                         if let Some(text) = &a.customText {
                             content[other] = json!(text);
                         }

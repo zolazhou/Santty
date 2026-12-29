@@ -22,6 +22,7 @@ impl Probes {
             .clone();
         let value = cell
             .get_or_init(|| async {
+                // Hermes may need to bring up its local gateway before session/new.
                 let seconds = if provider == "hermes" { 40 } else { 15 };
                 match timeout(Duration::from_secs(seconds), discover(server, &provider)).await {
                     Ok(v) => v.map_err(|e| e.to_string()),
@@ -81,5 +82,7 @@ async fn probe(
     cwd: &str,
 ) -> Result<Vec<NativeAgentModelInfo>> {
     let mut adapter = santtyd::adapters::Adapter::new(child, kind.clone(), provider)?;
-    adapter.discover(cwd, VERSION).await
+    let models = adapter.discover(cwd, VERSION).await;
+    adapter.close_session().await;
+    models
 }

@@ -91,7 +91,11 @@ impl Adapter {
     }
         Ok(())
     }
-    pub async fn set_model(&mut self, model: &str, effort: Option<String>) -> Result<Event> {
+    pub async fn set_model(
+        &mut self,
+        model: &str,
+        effort: Option<String>,
+    ) -> Result<Option<Event>> {
         ensure!(
             self.turn.is_none() && !model.is_empty(),
             "Cannot change model"
@@ -181,13 +185,16 @@ impl Adapter {
             }
             Kind::CodexAppServer => {}
         }
+        if self.model_pending() {
+            return Ok(None);
+        }
         self.selected = Some(model_id.clone());
         self.effort = level.clone();
-        Ok(Event::ModelChanged {
+        Ok(Some(Event::ModelChanged {
             modelID: model_id,
             reasoningEffort: level,
             model: updated,
-        })
+        }))
     }
     pub async fn set_mode(&mut self, mode: NativeAgentPermissionMode) -> Result<()> {
         if matches!(self.kind, Kind::Acp)
@@ -208,7 +215,16 @@ impl Adapter {
     pub async fn next_event(&mut self) -> Result<Option<Event>> {
         let msg: Value = match self.deferred.pop_front() {
             Some(msg) => msg,
-            None => serde_json::from_str(&self.output.next().await.context("Provider closed")??)?,
+            None => {
+                let line = if let Some(pick) = &self.pending_model {
+                    tokio::time::timeout_at(pick.deadline, self.output.next())
+                        .await
+                        .context("Hermes model confirmation timed out")?
+                } else {
+                    self.output.next().await
+                };
+                serde_json::from_str(&line.context("Provider closed")??)?
+            }
         };
         let p = &msg["params"];
         let method = msg["method"].as_str().unwrap_or_default();
@@ -219,6 +235,26 @@ impl Adapter {
         }
         if !method.is_empty() && msg.get("id").is_some() || msg["type"] == "extension_ui_request" {
             return self.interaction(msg).await;
+        }
+        if method.is_empty()
+            && self
+                .pending_model
+                .as_ref()
+                .is_some_and(|pick| msg["id"] == pick.id)
+        {
+            let pick = self.pending_model.take().unwrap();
+            if msg.get("error").is_some() || msg.get("result").is_none() {
+                return Ok(Some(Event::Notice {
+                    _0: "Hermes model change declined or failed".into(),
+                }));
+            }
+            self.selected = Some(pick.model.clone());
+            self.effort = None;
+            return Ok(Some(Event::ModelChanged {
+                modelID: pick.model,
+                reasoningEffort: None,
+                model: None,
+            }));
         }
         if matches!(method, "account/updated" | "auth/status_update") {
             self.refresh_usage().await?;
@@ -244,6 +280,25 @@ impl Adapter {
             return Ok(subscription_monitor::usage(p));
         }
         let update = &p["update"];
+        if self.hermes
+            && method == "session/update"
+            && update["sessionUpdate"] == "config_option_update"
+            && !self.model_pending()
+            && let Some(model) = update["configOptions"]
+                .as_array()
+                .and_then(|options| options.iter().find(|opt| opt["id"] == "model"))
+                .and_then(|opt| string(&opt["currentValue"]))
+            && !model.is_empty()
+            && self.selected.as_ref() != Some(&model)
+        {
+            self.selected = Some(model.clone());
+            self.effort = None;
+            return Ok(Some(Event::ModelChanged {
+                modelID: model,
+                reasoningEffort: None,
+                model: None,
+            }));
+        }
         if update["sessionUpdate"] == "usage_update" {
             return Ok(events::acp_context(update));
         }
