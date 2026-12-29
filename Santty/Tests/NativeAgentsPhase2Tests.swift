@@ -488,6 +488,16 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         try await controller.closeHandle.finish(.terminate)
     }
 
+    func testModelChangeUpdatesThinkingLevelsForTheSelectedModel() throws {
+        var state = AgentThreadCoreState(providerID: .opencode, workingDirectory: "/tmp")
+        state.availableModels = [.init(id: "one"), .init(id: "two")]
+        let model = NativeAgentModelInfo(id: "two", reasoningOptions: [.init(id: "high")], defaultReasoningID: "high")
+        let event = AgentSessionEvent.modelChanged(modelID: "two", reasoningEffort: "high", model: model)
+        state.apply(try JSONDecoder().decode(AgentSessionEvent.self, from: JSONEncoder().encode(event)))
+        XCTAssertEqual(state.availableModels, [.init(id: "one"), model])
+        XCTAssertEqual(state.selectedReasoningEffort, "high")
+    }
+
     @MainActor
     func testModelGroupingAndSearchableModelReasoningPickerKeyboardFlow() {
         let grouped = NativeAgentModelInfo.groupedFromVariantEntries([
@@ -1448,9 +1458,16 @@ final class NativeAgentsPhase2Tests: XCTestCase {
         let store1 = NativeAgentSettingsStore(defaults: defaults)
         store1.cacheModels(models, for: .codex)
         XCTAssertEqual(store1.cachedModels(for: .codex), models)
+        store1.cacheModels([
+            .init(id: "neon-high", displayName: "Neon (High)"),
+            .init(id: "neon-medium", displayName: "Neon (Medium)"),
+        ], for: .antigravity)
+        store1.recordLastUsedModel("neon-high", reasoningEffort: nil, for: .antigravity)
 
         let store2 = NativeAgentSettingsStore(defaults: defaults)
         XCTAssertEqual(store2.cachedModels(for: .codex), models)
+        XCTAssertEqual(store2.cachedModels(for: .antigravity).map(\.id), ["neon"])
+        XCTAssertEqual(store2.lastUsedModelSelection(for: .antigravity), .init(modelID: "neon", reasoningEffort: "high"))
     }
 
     @MainActor

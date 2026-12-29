@@ -591,7 +591,10 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             revision &+= 1
             return (true, nil)
 
-        case let .modelChanged(modelID, reasoningEffort):
+        case let .modelChanged(modelID, reasoningEffort, model):
+            if let model, let index = availableModels.firstIndex(where: { $0.id == model.id }) {
+                availableModels[index] = model
+            }
             self.selectedModelID = modelID
             self.selectedReasoningEffort = reasoningEffort
             revision &+= 1

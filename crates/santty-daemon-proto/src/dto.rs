@@ -781,6 +781,8 @@ pub enum AgentSessionEvent {
         modelID: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoningEffort: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<NativeAgentModelInfo>,
     },
     #[serde(rename = "permissionModeChanged")]
     PermissionModeChanged { _0: NativeAgentPermissionMode },

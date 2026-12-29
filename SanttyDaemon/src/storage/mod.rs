@@ -62,6 +62,32 @@ struct Catalog {
     models_by_provider: std::collections::BTreeMap<String, Vec<NativeAgentModelInfo>>,
     favorites: Vec<AgentModelFavorite>,
 }
+
+fn favorite_id(models: &[NativeAgentModelInfo], id: &mut String) {
+    if let Some(family) = models.iter().find(|m| {
+        m.reasoningOptions
+            .iter()
+            .any(|o| o.variantModelID.as_ref() == Some(id))
+    }) {
+        id.clone_from(&family.id);
+    }
+}
+
+fn group_antigravity(catalog: &mut AgentModelCatalogSnapshot) {
+    let Some(models) = catalog.modelsByProvider.get_mut("antigravity") else {
+        return;
+    };
+    *models = santtyd::adapters::group_variants(std::mem::take(models));
+    let mut seen = std::collections::HashSet::new();
+    catalog.favorites.retain_mut(|f| {
+        if f.providerID != "antigravity" {
+            return true;
+        }
+        favorite_id(models, &mut f.modelID);
+        seen.insert(f.modelID.clone())
+    });
+}
+
 pub struct Store {
     pub(crate) threads: Threads,
     data: PathBuf,
@@ -81,11 +107,13 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         ensure!(catalog.version == 1, "Unsupported catalog");
-        let (catalog_tx, _) = watch::channel(AgentModelCatalogSnapshot {
+        let mut snapshot = AgentModelCatalogSnapshot {
             revision: 1,
             modelsByProvider: catalog.models_by_provider,
             favorites: catalog.favorites,
-        });
+        };
+        group_antigravity(&mut snapshot);
+        let (catalog_tx, _) = watch::channel(snapshot);
         Ok(Self {
             workspace: workspace::Reader::new(home),
             threads: Threads::open(data)?,
@@ -155,16 +183,25 @@ impl Store {
                 {
                     return Ok(json!(next));
                 }
+                let antigravity = p.providerID == "antigravity";
                 next.modelsByProvider.insert(p.providerID, p.models);
+                if antigravity {
+                    group_antigravity(&mut next);
+                }
                 self.save_catalog(next)
             }
             "models.setFavorite" => {
                 let p: DaemonSetModelFavoriteParams = parse(v)?;
-                let p = DaemonSetModelFavoriteParams {
+                let mut p = DaemonSetModelFavoriteParams {
                     modelID: p.modelID.trim().to_string(),
                     ..p
                 };
                 let mut next = self.catalog_tx.borrow().clone();
+                if p.providerID == "antigravity"
+                    && let Some(models) = next.modelsByProvider.get(&p.providerID)
+                {
+                    favorite_id(models, &mut p.modelID);
+                }
                 if p.providerID.is_empty()
                     || p.modelID.is_empty()
                     || next

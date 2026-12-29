@@ -12,10 +12,19 @@ use NativeAgentProtocolKind as Kind;
 use anyhow::{Context, Result, ensure};
 pub use events::pi_diffs;
 use futures_util::{SinkExt, StreamExt};
+pub use models::group_variants;
 use santty_daemon_proto::dto::*;
 use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio_util::codec::{FramedRead, FramedWrite, LinesCodec};
+
+#[derive(Debug)]
+struct ProviderRejected;
+impl std::fmt::Display for ProviderRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Provider rejected request")
+    }
+}
 
 pub struct Adapter {
     kind: Kind,
@@ -24,6 +33,10 @@ pub struct Adapter {
     seq: u64,
     init: Value,
     session: Value,
+    antigravity: bool,
+    models: Vec<NativeAgentModelInfo>,
+    effort_config: Option<String>,
+    model_config: Option<String>,
     selected: Option<String>,
     effort: Option<String>,
     mode: NativeAgentPermissionMode,
@@ -58,8 +71,12 @@ fn acp_mode_id<'a>(modes: &'a [Value], mode: &NativeAgentPermissionMode) -> Opti
 }
 
 impl Adapter {
-    pub fn new(child: &mut Child, kind: Kind) -> Result<Self> {
+    pub fn new(child: &mut Child, kind: Kind, provider: &str) -> Result<Self> {
         Ok(Self {
+            antigravity: matches!(kind, Kind::Acp) && provider == "antigravity",
+            models: Vec::new(),
+            effort_config: None,
+            model_config: None,
             kind,
             input: FramedWrite::new(
                 child.stdin.take().context("missing provider stdin")?,
@@ -142,7 +159,7 @@ impl Adapter {
             {
                 ensure!(
                     msg.get("error").is_none() && msg["success"] != false,
-                    "Provider rejected request"
+                    ProviderRejected
                 );
                 return Ok(msg[if matches!(self.kind, Kind::PiRPC) {
                     "data"
@@ -202,8 +219,14 @@ impl Adapter {
                         .request("session/new", json!({"cwd":cwd,"mcpServers":[]}))
                         .await?;
                 }
-                self.selected = string(&self.session["models"]["currentModelId"]);
-                self.session["models"]["availableModels"].take()
+                if self.session["sessionId"].is_null() {
+                    self.session["sessionId"] = self.session["session_id"].clone();
+                }
+                models::acp(
+                    &mut self.session,
+                    &mut self.selected,
+                    &mut self.model_config,
+                )
             }
             Kind::CodexAppServer => {
                 self.init = self
@@ -215,32 +238,66 @@ impl Adapter {
                 self.input
                     .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}).to_string())
                     .await?;
-                let raw = self.request("model/list", json!({})).await?["data"].take();
+                let mut response = self.request("model/list", json!({})).await?;
+                let raw = if response["data"].is_array() {
+                    response["data"].take()
+                } else {
+                    response["models"].take()
+                };
                 self.selected = raw
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .find(|v| v["isDefault"] == true)
-                    .and_then(|v| string(&v["id"]));
+                    .find(|v| v["isDefault"] == true && v["hidden"] != true)
+                    .and_then(|v| string(&v["id"]).or_else(|| string(&v["model"])));
                 raw
             }
-            Kind::PiRPC => self.request("get_available_models", json!({})).await?["models"].take(),
+            Kind::PiRPC => {
+                let mut data = self.request("get_available_models", json!({})).await?;
+                if data.is_array() {
+                    data
+                } else {
+                    data["models"].take()
+                }
+            }
         };
-        Ok(raw
+        let mut models: Vec<_> = raw
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|v| models::model(&self.kind, v))
-            .collect())
+            .collect();
+        if self.antigravity {
+            models = models::group_variants(models);
+        } else if matches!(self.kind, Kind::Acp)
+            && let Some(model) = models
+                .iter_mut()
+                .find(|m| Some(&m.id) == self.selected.as_ref())
+        {
+            self.effort_config = models::thought_level(&self.session["configOptions"], model);
+        }
+        Ok(models)
     }
 
     /// Start a fresh session. Discovery alone must not create a Codex thread.
     pub async fn start(&mut self, cwd: &str, version: &str) -> Result<AgentSessionEvent> {
         use NativeAgentPermissionMode::*;
         let requested = self.selected.clone();
-        let models = self.discover(cwd, version).await?;
-        if requested.is_some() && matches!(self.kind, Kind::CodexAppServer) {
-            self.selected = requested.clone();
+        let requested_effort = self.effort.take();
+        self.models = self.discover(cwd, version).await?;
+        if matches!(self.kind, Kind::CodexAppServer) {
+            let choice = requested
+                .as_deref()
+                .and_then(|id| models::resolve(&self.models, id, requested_effort.as_deref()))
+                .or_else(|| models::resolve(&self.models, self.selected.as_deref()?, None))
+                .or_else(|| models::resolve(&self.models, &self.models.first()?.id, None));
+            if let Some(choice) = choice {
+                self.selected = Some(choice.id.into());
+                self.effort = choice.effort.map(str::to_owned);
+            } else {
+                self.selected = requested.clone();
+                self.effort = requested_effort.clone();
+            }
         }
         let acp = matches!(self.kind, Kind::Acp);
         let codex = matches!(self.kind, Kind::CodexAppServer);
@@ -293,6 +350,9 @@ impl Adapter {
                 }
                 self.session = self.request("get_state", json!({})).await?;
                 let model = &self.session["model"];
+                if model["reasoning"] != false {
+                    self.effort = string(&self.session["thinkingLevel"]);
+                }
                 self.selected = string(&model["provider"])
                     .zip(string(&model["id"]))
                     .map(|(p, id)| format!("{p}/{id}"));
@@ -305,10 +365,33 @@ impl Adapter {
                 )
             }
         };
-        if let Some(model) = requested
-            && self.selected.as_ref() != Some(&model)
+        if acp {
+            let current = self
+                .selected
+                .as_deref()
+                .and_then(|id| models::resolve(&self.models, id, None))
+                .or_else(|| {
+                    if self.antigravity {
+                        models::resolve(&self.models, &self.models.first()?.id, None)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(current) = current {
+                self.selected = Some(current.id.into());
+                self.effort = current.effort.map(str::to_owned);
+            }
+        }
+        // A stale preference must not prevent opening a working session.
+        if !codex
+            && let Some(id) = requested
+            && (self.models.is_empty() || models::resolve(&self.models, &id, None).is_some())
+            && (self.selected.as_ref() != Some(&id)
+                || requested_effort.is_some() && self.effort != requested_effort)
+            && let Err(error) = self.set_model(&id, requested_effort).await
+            && !error.is::<ProviderRejected>()
         {
-            self.set_model(&model, self.effort.clone()).await?;
+            return Err(error);
         }
         let caps = &self.init["agentCapabilities"];
         Ok(AgentSessionEvent::SessionReady {
@@ -319,13 +402,13 @@ impl Adapter {
                 supportsResume: !acp || caps["loadSession"] == true,
                 supportsSessionList: codex,
                 supportsImageInput: codex || caps["promptCapabilities"]["image"] == true,
-                supportsModelSelection: !models.is_empty(),
+                supportsModelSelection: !self.models.is_empty(),
                 supportsPermissionModes: !modes.is_empty(),
                 supportedPermissionModes: modes,
                 supportsSteering: !acp,
                 supportsSlashCommands: acp,
             },
-            models,
+            models: self.models.clone(),
             selectedModelID: self.selected.clone(),
             selectedReasoningEffort: self.effort.clone(),
         })

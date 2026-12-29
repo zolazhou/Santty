@@ -29,7 +29,7 @@ async fn replay_offline_provider_transcripts() -> Result<()> {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let mut adapter = Adapter::new(&mut child, kind)?;
+        let mut adapter = Adapter::new(&mut child, kind, fixture["providerID"].as_str().unwrap())?;
         let mut events = vec![];
         tokio::time::timeout(Duration::from_secs(5), async {
             events.push(

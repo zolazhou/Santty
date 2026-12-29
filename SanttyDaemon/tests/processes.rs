@@ -11,6 +11,10 @@ fn run(test: &str) {
 }
 
 #[test]
+fn provider_models() {
+    run("models.py")
+}
+#[test]
 fn runtime_lifecycle() {
     run("runtime.py")
 }

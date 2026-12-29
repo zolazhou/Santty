@@ -308,7 +308,13 @@ pub(super) fn apply(c: &mut AgentThreadCoreState, e: &Event) {
         ModelChanged {
             modelID,
             reasoningEffort,
+            model,
         } => {
+            if let Some(model) = model
+                && let Some(entry) = c.availableModels.iter_mut().find(|m| m.id == model.id)
+            {
+                entry.clone_from(model);
+            }
             c.selectedModelID = Some(modelID.clone());
             c.selectedReasoningEffort = reasoningEffort.clone()
         }

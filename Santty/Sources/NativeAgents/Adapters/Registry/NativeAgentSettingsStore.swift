@@ -73,6 +73,13 @@ final class NativeAgentSettingsStore: ObservableObject {
         if let data = defaults.data(forKey: cachedModelsKey),
            let decoded = try? JSONDecoder().decode([String: [NativeAgentModelInfo]].self, from: data) {
             cachedModelsByProvider = decoded
+            if let models = decoded[NativeAgentProviderID.antigravity.rawValue],
+               models.allSatisfy({ $0.reasoningOptions.isEmpty }) {
+                let grouped = NativeAgentModelInfo.groupedFromVariantEntries(
+                    models.map { ($0.id, $0.displayName, $0.detail) }, selectedRawID: nil
+                )
+                cachedModelsByProvider[NativeAgentProviderID.antigravity.rawValue] = grouped.models
+            }
         }
     }
 
@@ -83,7 +90,13 @@ final class NativeAgentSettingsStore: ObservableObject {
     }
 
     func lastUsedModelSelection(for providerID: NativeAgentProviderID) -> NativeAgentModelSelection? {
-        lastUsedModelsByProvider[providerID.rawValue]
+        let saved = lastUsedModelsByProvider[providerID.rawValue]
+        guard providerID == .antigravity, let saved,
+              let resolved = NativeAgentModelInfo.resolveSelection(
+                  requestedModelID: saved.modelID, requestedReasoningEffort: saved.reasoningEffort,
+                  in: cachedModels(for: providerID)
+              ) else { return saved }
+        return NativeAgentModelSelection(modelID: resolved.modelID, reasoningEffort: resolved.reasoningEffort)
     }
 
     func recordLastUsedModel(

@@ -183,6 +183,13 @@ pub fn providers(home: &Path) -> Result<Value> {
             NativeAgentProtocolKind::Acp,
             vec!["acp".into()],
         ),
+        (
+            "hermes",
+            "Hermes Agent",
+            "hermes-acp",
+            NativeAgentProtocolKind::Acp,
+            vec![],
+        ),
     ] {
         let path = santtyd::adapters::platform::executable(exe);
         out.push(AgentProviderAvailability {

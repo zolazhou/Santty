@@ -486,7 +486,7 @@ public enum AgentSessionEvent: Codable, Sendable, Equatable {
         selectedReasoningEffort: String? = nil
     )
     case commandsUpdated([AgentSlashCommand])
-    case modelChanged(modelID: String, reasoningEffort: String?)
+    case modelChanged(modelID: String, reasoningEffort: String?, model: NativeAgentModelInfo? = nil)
     case permissionModeChanged(NativeAgentPermissionMode)
     case subscriptionUsageUpdated(AgentSubscriptionUsage?)
     case contextUsageUpdated(AgentContextUsage)

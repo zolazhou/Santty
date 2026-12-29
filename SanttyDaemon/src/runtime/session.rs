@@ -462,17 +462,12 @@ impl Session {
             }
             "session.setModel" => {
                 let p: DaemonSetModelParams = parse(v)?;
-                timeout(
+                let changed = timeout(
                     Duration::from_secs(10),
-                    self.adapter()?
-                        .set_model(&p.modelID, p.reasoningEffort.clone()),
+                    self.adapter()?.set_model(&p.modelID, p.reasoningEffort),
                 )
                 .await??;
-                self.record(Event::ModelChanged {
-                    modelID: p.modelID,
-                    reasoningEffort: p.reasoningEffort,
-                })
-                .await?;
+                self.record(changed).await?;
             }
             "session.setPermissionMode" => {
                 let p: DaemonSetPermissionModeParams = parse(v)?;
@@ -775,11 +770,16 @@ impl Session {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        let mut adapter = Adapter::new(&mut child, s.protocolKind)?;
+        let mut adapter = Adapter::new(&mut child, s.protocolKind, &s.providerID)?;
+        let effort = if model.is_some() {
+            effort
+        } else {
+            effort.or_else(|| self.core.selectedReasoningEffort.clone())
+        };
         adapter.configure(
             resume,
             model.or_else(|| self.core.selectedModelID.clone()),
-            effort.or_else(|| self.core.selectedReasoningEffort.clone()),
+            effort,
             self.core.permissionMode.clone(),
             skills,
         );

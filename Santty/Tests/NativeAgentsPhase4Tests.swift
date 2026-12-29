@@ -1349,6 +1349,7 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             func cancelTurn() async throws {}
             func respondToApproval(requestID: String, decision: AgentApprovalDecision) async throws {}
             func setModel(_ modelID: String, reasoningEffort: String?) async throws {
+                if reasoningEffort == "denied" { throw CocoaError(.userCancelled) }
                 continuation.yield(.modelChanged(modelID: modelID, reasoningEffort: reasoningEffort))
             }
             func setPermissionMode(_ mode: NativeAgentPermissionMode) async throws {}
@@ -1439,10 +1440,22 @@ final class NativeAgentsPhase4Tests: XCTestCase {
 
         // User chooses a non-default model + reasoning.
         pane.selectModel("gemini-4-neon", reasoningEffort: "high")
+        for _ in 0..<100 where pane.state.selectedModelID != "gemini-4-neon" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertEqual(
             settingsStore.lastUsedModelSelection(for: .antigravity),
             NativeAgentModelSelection(modelID: "gemini-4-neon", reasoningEffort: "high")
         )
+        let view = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        pane.selectModel("gemini-4-neon", reasoningEffort: "denied")
+        let message = CocoaError(.userCancelled).localizedDescription
+        for _ in 0..<100 where view.headerView.displayedLeadingText != message {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(view.headerView.displayedLeadingText, message)
+        XCTAssertEqual(pane.state.selectedReasoningEffort, "high")
+        XCTAssertEqual(settingsStore.lastUsedModelSelection(for: .antigravity)?.reasoningEffort, "high")
 
         // Starting a new conversation (/new) must keep the selected model instead of reverting to default.
         await pane.startNewSessionAsync(saveCurrent: false)
@@ -1462,6 +1475,9 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         XCTAssertNil(firstCodexReq?.modelID)
         XCTAssertEqual(pane.state.selectedModelID, "gpt-5.2-codex")
         pane.selectModel("gpt-5.3-codex", reasoningEffort: "xhigh")
+        for _ in 0..<100 where pane.state.selectedModelID != "gpt-5.3-codex" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
 
         // Switching back to Antigravity restores Antigravity's remembered model.
         await pane.switchProviderAsync(to: .antigravity)

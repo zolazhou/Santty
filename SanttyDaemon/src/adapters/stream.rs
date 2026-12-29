@@ -91,33 +91,103 @@ impl Adapter {
     }
         Ok(())
     }
-    pub async fn set_model(&mut self, model: &str, effort: Option<String>) -> Result<()> {
+    pub async fn set_model(&mut self, model: &str, effort: Option<String>) -> Result<Event> {
         ensure!(
             self.turn.is_none() && !model.is_empty(),
             "Cannot change model"
         );
+        let choice = models::resolve(&self.models, model, effort.as_deref());
+        ensure!(
+            !self.antigravity || self.models.is_empty() || choice.is_some(),
+            "Model is no longer available"
+        );
+        let model_id = choice.as_ref().map_or(model, |m| m.id).to_owned();
+        let wire = choice.as_ref().map_or(model, |m| m.wire).to_owned();
+        let switching = self.selected.as_ref() != Some(&model_id);
+        let mut level = match choice {
+            Some(choice) => choice.effort.map(str::to_owned),
+            None => effort.clone(),
+        };
+        let mut updated = None;
         match self.kind {
             Kind::Acp => {
-                self.request(
-                    "session/set_model",
-                    json!({"sessionId":self.session["sessionId"],"modelId":model}),
-                )
-                .await?;
+                if switching || self.antigravity && self.effort != level {
+                    let reply = if let Some(config) = &self.model_config {
+                        self.request(
+                            "session/set_config_option",
+                            json!({"sessionId":self.session["sessionId"],"configId":config,"value":wire}),
+                        ).await?
+                    } else {
+                        self.request(
+                            "session/set_model",
+                            json!({"sessionId":self.session["sessionId"],"modelId":wire}),
+                        )
+                        .await?
+                    };
+                    if !self.antigravity
+                        && reply["configOptions"].is_array()
+                        && let Some(info) = self.models.iter_mut().find(|m| m.id == model_id)
+                    {
+                        info.reasoningOptions.clear();
+                        info.defaultReasoningID = None;
+                        self.effort_config = models::thought_level(&reply["configOptions"], info);
+                        level = info.defaultReasoningID.clone();
+                        updated = Some(info.clone());
+                    }
+                }
+                if !switching && !self.antigravity {
+                    level = self.effort.clone();
+                }
+                if let Some(config) = self.effort_config.clone()
+                    && let Some(requested) = effort.as_deref()
+                    && level != effort
+                    && let Some(info) = self.models.iter().find(|m| m.id == model_id)
+                    && info.reasoningOptions.iter().any(|o| o.id == requested)
+                {
+                    let result = self.request("session/set_config_option",
+                        json!({"sessionId":self.session["sessionId"],"configId":config,"value":requested})).await;
+                    match result {
+                        Ok(reply) => {
+                            level = reply["configOptions"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|o| o["id"] == config)
+                                .and_then(|o| string(&o["currentValue"]))
+                                .or(effort);
+                        }
+                        Err(e) if switching && e.is::<ProviderRejected>() => {}
+                        Err(e) => return Err(e),
+                    }
+                }
             }
             Kind::PiRPC => {
-                let (provider, id) = model.split_once('/').context("Invalid pi model")?;
-                self.request("set_model", json!({"provider":provider,"modelId":id}))
-                    .await?;
-                if let Some(level) = &effort {
-                    self.request("set_thinking_level", json!({"level":level}))
+                if switching {
+                    let (provider, id) = model.split_once('/').context("Invalid pi model")?;
+                    self.request("set_model", json!({"provider":provider,"modelId":id}))
                         .await?;
+                }
+                if let Some(requested) = &level
+                    && let Err(error) = self
+                        .request("set_thinking_level", json!({"level":requested}))
+                        .await
+                {
+                    if !switching || !error.is::<ProviderRejected>() {
+                        return Err(error);
+                    }
+                    // The model switch already succeeded. Report Pi's actual level.
+                    level = string(&self.request("get_state", json!({})).await?["thinkingLevel"]);
                 }
             }
             Kind::CodexAppServer => {}
         }
-        self.selected = Some(model.into());
-        self.effort = effort;
-        Ok(())
+        self.selected = Some(model_id.clone());
+        self.effort = level.clone();
+        Ok(Event::ModelChanged {
+            modelID: model_id,
+            reasoningEffort: level,
+            model: updated,
+        })
     }
     pub async fn set_mode(&mut self, mode: NativeAgentPermissionMode) -> Result<()> {
         if matches!(self.kind, Kind::Acp)

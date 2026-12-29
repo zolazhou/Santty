@@ -454,7 +454,7 @@ public actor SanttyDaemonClient: AgentSessionService {
             sessionID = id
             model = selected
             effort = reasoning
-        case let .modelChanged(selected, reasoning):
+        case let .modelChanged(selected, reasoning, _):
             sessionID = cached.resumeSessionID
             model = selected
             effort = reasoning

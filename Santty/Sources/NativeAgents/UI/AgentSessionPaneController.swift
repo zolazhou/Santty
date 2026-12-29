@@ -1195,22 +1195,31 @@ final class AgentSessionPaneController: ScrollModePane {
 
     func selectModel(_ modelID: String, reasoningEffort: String?) {
         guard !blocksActions else { return }
-        if state.providerID == .hermes {
-            guard !state.isBusy else { return }
+        let providerID = state.providerID
+        if providerID == .hermes || subscription != nil {
+            guard !state.isBusy else {
+                NSSound.beep()
+                return
+            }
             guard subscription != nil else {
                 pendingModelID = modelID
                 connect()
                 return
             }
-            guard modelID != state.selectedModelID else { return }
-            watchModelChange()
-            syncViews(immediate: true)
+            let effort = providerID == .hermes ? nil : reasoningEffort
+            guard modelID != state.selectedModelID || effort != state.selectedReasoningEffort else { return }
+            if providerID == .hermes {
+                watchModelChange()
+                syncViews(immediate: true)
+            }
             let threadID = state.threadID
+            let epoch = currentEpoch
             Task { [weak self, sessionService] in
                 do {
-                    try await sessionService.setModel(threadID: threadID, modelID: modelID, reasoningEffort: nil)
+                    try await sessionService.setModel(threadID: threadID, modelID: modelID, reasoningEffort: effort)
                 } catch {
-                    guard let self, self.state.threadID == threadID, self.modelChange.isPending else { return }
+                    guard let self, !self.isClosed, self.state.threadID == threadID, self.currentEpoch == epoch,
+                          self.state.providerID == providerID, providerID != .hermes || self.modelChange.isPending else { return }
                     self.modelChange.finish(notice: error.localizedDescription)
                     self.syncViews(immediate: true)
                 }
@@ -1222,13 +1231,6 @@ final class AgentSessionPaneController: ScrollModePane {
         state.updateModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
         if !isRemote { settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: state.providerID) }
         onStatePersistChange?(id)
-        if subscription != nil {
-            let threadID = state.threadID
-            let service = sessionService
-            Task {
-                try? await service.setModel(threadID: threadID, modelID: modelID, reasoningEffort: reasoningEffort)
-            }
-        }
     }
 
     func selectProviderAndModel(
@@ -1373,6 +1375,7 @@ final class AgentSessionPaneController: ScrollModePane {
             guard !self.isClosed else { return }
             self.modelPickerPopover?.pickerView.updateFavorites(catalog.favorites)
             for (pid, models) in catalog.typedModelsByProvider where !models.isEmpty {
+                if pid == self.state.providerID, !self.state.availableModels.isEmpty { continue }
                 if self.remote == nil {
                     self.settingsStore.cacheModels(models, for: pid)
                 }
@@ -1782,7 +1785,7 @@ final class AgentSessionPaneController: ScrollModePane {
         let targetSelection: NativeAgentModelSelection?
         if let modelID, !modelID.isEmpty {
             targetSelection = NativeAgentModelSelection(modelID: modelID, reasoningEffort: reasoningEffort)
-            if nextProvider != .hermes, !isRemote {
+            if nextProvider != .hermes, subscription == nil, !isRemote {
                 settingsStore.recordLastUsedModel(modelID, reasoningEffort: reasoningEffort, for: nextProvider)
             }
         } else {
@@ -1810,6 +1813,9 @@ final class AgentSessionPaneController: ScrollModePane {
                     permissionMode: rememberedMode
                 ))
                 applyEnsureSnapshot(response)
+                if nextProvider != .hermes, !isRemote, modelID != nil, let confirmed = state.selectedModelID {
+                    settingsStore.recordLastUsedModel(confirmed, reasoningEffort: state.selectedReasoningEffort, for: nextProvider)
+                }
                 if container.isFocused { focusComposerInput() }
                 onTitleChange?(id)
                 onStatePersistChange?(id)
@@ -2557,6 +2563,7 @@ final class AgentSessionPaneController: ScrollModePane {
     private func rememberConfirmedModel() {
         pendingModelID = state.selectedModelID
         pendingReasoningEffort = state.selectedReasoningEffort
+        if state.providerID != .hermes { modelChange.finish() }
         if state.providerID == .hermes, !isRemote, let model = state.selectedModelID {
             settingsStore.recordLastUsedModel(model, reasoningEffort: nil, for: .hermes)
         }
@@ -2588,6 +2595,15 @@ final class AgentSessionPaneController: ScrollModePane {
         switch env.event {
         case .modelChanged, .sessionReady, .providerSwitched:
             rememberConfirmedModel()
+            if case let .modelChanged(model, effort, updated) = env.event {
+                if state.providerID != .hermes, !isRemote {
+                    settingsStore.recordLastUsedModel(model, reasoningEffort: effort, for: state.providerID)
+                }
+                if updated != nil {
+                    if !isRemote { settingsStore.cacheModels(state.availableModels, for: state.providerID) }
+                    modelPickerPopover?.updateModels(state.availableModels, for: state.providerID)
+                }
+            }
             onStatePersistChange?(id)
         case .notice where state.providerID == .hermes:
             syncViews(immediate: true)
