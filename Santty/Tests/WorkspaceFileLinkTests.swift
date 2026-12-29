@@ -57,6 +57,55 @@ final class WorkspaceFileLinkTests: XCTestCase {
         XCTAssertNil(resolved3.column)
     }
 
+    @MainActor
+    func testRemoteSandboxLinkPreviewsThroughAgentService() async throws {
+        let path = "/mnt/data/Hermes-Mac-handoff.md"
+        let rendered = MarkdownAttributedRenderer.shared.renderProse(
+            "[handoff](sandbox:\(path))", baseFontSize: 13, cacheable: false
+        )
+        let index = (rendered.string as NSString).range(of: "handoff").location
+        let link = try XCTUnwrap(rendered.attribute(.santtyFileLink, at: index, effectiveRange: nil) as? MarkdownFileLink)
+        XCTAssertNil(rendered.attribute(.link, at: index, effectiveRange: nil))
+        XCTAssertNil(link.resolvedFileURL(relativeTo: "/tmp"))
+        let content = "Linux handoff \(UUID())"
+        let service = MockAgentService(workspaceFileReader: { root, requested, limit in
+            XCTAssertEqual(root, "/mnt/data")
+            XCTAssertEqual(requested, path)
+            XCTAssertEqual(limit, 256 * 1024)
+            return .init(resolvedPath: path, content: content, truncated: false, byteCount: content.utf8.count)
+        })
+        let pane = AgentSessionPaneController(
+            providerID: .codex, workingDirectory: "/home/linux/project",
+            remote: HerdrRemote(id: "test-core", name: "Linux"), sessionService: service
+        )
+        pane.onOpenFileLink = { _, _ in XCTFail("Unexpected local open") }
+        pane.onResolveRemoteNeovimHints = { _, _ in XCTFail("Sandbox previews are read-only"); return [] }
+        let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        host.timelineView.onOpenFileLink?(link)
+        let deadline = Date().addingTimeInterval(3)
+        while !NSApp.windows.contains(where: { ($0.firstResponder as? NSTextView)?.string.contains(content) == true }) {
+            if Date() >= deadline { XCTFail("Missing sandbox preview"); break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await pane.closeHandle.finish(.detach)
+    }
+
+    @MainActor
+    func testSandboxLinkDecodingAndInvalidDestinations() throws {
+        let link = try XCTUnwrap(MarkdownFileLink.parseInlineCode("sandbox:/mnt/data/sub/a%20b.md#L12"))
+        XCTAssertEqual(link.filePath, "/mnt/data/sub/a b.md")
+        XCTAssertEqual(link.fragment, "L12")
+        XCTAssertEqual(link.iconKind, .markdown)
+        for destination in ["sandbox://host/mnt/data/file", "sandbox:/etc/passwd", "sandbox:/mnt/data2/file",
+                            "sandbox:/mnt/data/%2e%2e/file", "sandbox:/mnt/data/a%00b", "sandbox:/mnt/data/"] {
+            XCTAssertNil(MarkdownFileLink.parse(destination: destination), destination)
+            let rendered = MarkdownAttributedRenderer.shared.renderProse(
+                "[invalid](\(destination))", baseFontSize: 13, cacheable: false
+            )
+            XCTAssertNil(rendered.attribute(.link, at: 0, effectiveRange: nil), destination)
+        }
+    }
+
     func testResolveLocalPathsFileURLsGitDiffAndSecurityChecks() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("santty-filelink-\(UUID().uuidString)", isDirectory: true)

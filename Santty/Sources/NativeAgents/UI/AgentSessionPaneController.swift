@@ -1987,7 +1987,8 @@ final class AgentSessionPaneController: ScrollModePane {
         workingDirectory: String,
         path: String,
         line: Int?,
-        column: Int?
+        column: Int?,
+        sandboxRoot: String? = nil
     ) {
         guard !isClosed, let remote else { return }
         remoteFileOpenTask?.cancel()
@@ -2000,7 +2001,7 @@ final class AgentSessionPaneController: ScrollModePane {
             let result: Result<AgentWorkspaceFileContent?, Error>
             do {
                 result = .success(try await service.readWorkspaceFile(
-                    workingDirectory: workingDirectory, path: path,
+                    workingDirectory: sandboxRoot ?? workingDirectory, path: path,
                     maxBytes: kind == .html ? 512 * 1024 : 256 * 1024
                 ))
             } catch {
@@ -2011,7 +2012,7 @@ final class AgentSessionPaneController: ScrollModePane {
             if kind == .html, let file, !file.isBinary, !file.truncated,
                self.onOpenRemoteHTML?(self.id, file) == true { return }
 
-            let useEditor = file?.isBinary == false && (kind == .text || kind == .unknown)
+            let useEditor = sandboxRoot == nil && file?.isBinary == false && (kind == .text || kind == .unknown)
             let hints = useEditor ? self.onResolveRemoteNeovimHints?(self.id, remote.id) ?? [] : []
             if useEditor, let nvimResult = try? await service.openFileInHostNeovim(
                 workingDirectory: workingDirectory,
@@ -2049,6 +2050,8 @@ final class AgentSessionPaneController: ScrollModePane {
             switch result {
             case .success(let content?):
                 preview.display(file: content)
+            case .success(nil) where sandboxRoot != nil:
+                preview.displayError("Sandbox file unavailable on \(remoteName). Ask the agent to save it in the workspace.")
             case .success(nil):
                 preview.displayError("File not found on \(remoteName): \(path)")
             case .failure(let error):
@@ -2682,7 +2685,8 @@ final class AgentSessionPaneController: ScrollModePane {
                     workingDirectory: self.state.workingDirectory,
                     path: link.filePath,
                     line: location.line,
-                    column: location.column
+                    column: location.column,
+                    sandboxRoot: link.sandboxRoot
                 )
                 return
             }

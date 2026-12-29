@@ -6,6 +6,7 @@ import SanttyAgentClient
 actor MockAgentService: AgentSessionService {
     let threadStore: AgentThreadStore
     private let socketPath: String?
+    private let workspaceFileReader: (@Sendable (String, String, Int) -> AgentWorkspaceFileContent?)?
     private let adapterFactory: MockAgentSession.AdapterFactory
     private let providerAvailabilityProbe: (@Sendable () async -> [AgentProviderAvailability])?
     private var sessions: [UUID: MockAgentSession] = [:]
@@ -13,12 +14,14 @@ actor MockAgentService: AgentSessionService {
     private var summarySubscribers: [UUID: AsyncStream<[AgentRuntimeSessionSummary]>.Continuation] = [:]
 
     init(threadStore: AgentThreadStore = .shared, socketPath: String? = nil,
+         workspaceFileReader: (@Sendable (String, String, Int) -> AgentWorkspaceFileContent?)? = nil,
          adapterFactory: @escaping MockAgentSession.AdapterFactory = { spec in
              MainActorAdapterProxy(providerID: spec.providerID, factory: { _ in nil })
          },
          providerAvailabilityProbe: (@Sendable () async -> [AgentProviderAvailability])? = nil) {
         self.threadStore = threadStore
         self.socketPath = socketPath
+        self.workspaceFileReader = workspaceFileReader
         self.adapterFactory = adapterFactory
         self.providerAvailabilityProbe = providerAvailabilityProbe
     }
@@ -103,7 +106,9 @@ actor MockAgentService: AgentSessionService {
     }
 
     func listWorkspaceFiles(workingDirectory: String, query: String, limit: Int) async throws -> [String] { [] }
-    func readWorkspaceFile(workingDirectory: String, path: String, maxBytes: Int) async throws -> AgentWorkspaceFileContent? { nil }
+    func readWorkspaceFile(workingDirectory: String, path: String, maxBytes: Int) async throws -> AgentWorkspaceFileContent? {
+        workspaceFileReader?(workingDirectory, path, maxBytes)
+    }
     func openFileInHostNeovim(
         workingDirectory: String,
         path: String,

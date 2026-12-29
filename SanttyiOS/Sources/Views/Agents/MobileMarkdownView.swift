@@ -1404,7 +1404,7 @@ struct MobileRemoteFilePreviewSheet: View {
         }
         do {
             fileContent = try await client.readWorkspaceFile(
-                workingDirectory: workingDirectory,
+                workingDirectory: link.sandboxRoot ?? workingDirectory,
                 path: link.filePath,
                 maxBytes: 256 * 1024
             )

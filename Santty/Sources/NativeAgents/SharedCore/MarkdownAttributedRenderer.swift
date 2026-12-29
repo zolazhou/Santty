@@ -52,6 +52,7 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
     let isAbsolutePath: Bool
     let fragment: String?
     let iconKind: AgentFileIconKind
+    let sandboxRoot: String?
 
     private static let nonFileSchemes: Set<String> = [
         "http", "https", "mailto", "tel", "sms", "facetime", "ftp", "ftps",
@@ -70,6 +71,21 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
             return nil
         }
 
+        if rawDestination.lowercased().hasPrefix("sandbox:") {
+            let root = "/mnt/data"
+            guard let url = URLComponents(string: rawDestination),
+                  url.host == nil || url.host == "", url.user == nil, url.password == nil,
+                  url.port == nil, url.query == nil else { return nil }
+            let path = stripLineColumnSuffix(url.path)
+            guard path.hasPrefix(root + "/"), !path.hasSuffix("/"),
+                  !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+                  path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            return MarkdownFileLink(
+                destination: rawDestination, filePath: path, isAbsolutePath: true,
+                fragment: url.fragment, iconKind: AgentFileIconKind.resolve(for: path), sandboxRoot: root
+            )
+        }
+
         // Handle explicit scheme:// URLs first.
         if let schemeRange = rawDestination.range(of: "://") {
             let scheme = rawDestination[..<schemeRange.lowerBound].lowercased()
@@ -85,7 +101,8 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
                 filePath: strippedPath,
                 isAbsolutePath: true,
                 fragment: url.fragment,
-                iconKind: AgentFileIconKind.resolve(for: iconInput)
+                iconKind: AgentFileIconKind.resolve(for: iconInput),
+                sandboxRoot: nil
             )
         }
 
@@ -143,7 +160,8 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
             filePath: strippedPath,
             isAbsolutePath: isAbsolute,
             fragment: fragment,
-            iconKind: iconKind
+            iconKind: iconKind,
+            sandboxRoot: nil
         )
     }
 
@@ -196,6 +214,7 @@ struct MarkdownFileLink: Sendable, Equatable, Hashable {
     }
 
     func resolvedFileURL(relativeTo workingDirectory: String?) -> URL? {
+        guard sandboxRoot == nil else { return nil }
         if isAbsolutePath {
             let expanded = (filePath as NSString).expandingTildeInPath
             return URL(fileURLWithPath: expanded).standardizedFileURL
@@ -1005,6 +1024,8 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         linkDepth += 1
         let output = defaultVisit(link)
         linkDepth -= 1
+        // Never hand an unsupported sandbox URL to the system URL handler.
+        if link.destination?.lowercased().hasPrefix("sandbox:") == true { return output }
         let full = NSRange(location: 0, length: output.length)
         output.addAttribute(.foregroundColor, value: linkColor, range: full)
         output.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: full)
