@@ -173,6 +173,16 @@ enum AgentColumnMetrics {
 /// and tool outputs inside reusable `NSTableCellView`s without stealing scroll events.
 @MainActor
 final class SelectableDisplayTextView: NSTextView {
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        var ancestor = superview
+        while let view = ancestor {
+            if let host = view as? AgentSessionHostView, let url = link as? URL,
+               host.onOpenWebLink?(url) == true { return }
+            ancestor = view.superview
+        }
+        super.clicked(onLink: link, at: charIndex)
+    }
+
     var onFocusClick: (() -> Void)?
     var onReturnFocusToComposer: (() -> Void)?
     var onOpenFileLink: ((MarkdownFileLink) -> Void)?

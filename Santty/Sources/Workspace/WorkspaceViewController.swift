@@ -187,6 +187,8 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     var neovimProcessHintOverrideForTesting: (@MainActor (TerminalPaneController, Bool, Int?, Int) -> NeovimPaneProcessHint?)?
     private var agentObserver: NSObjectProtocol?
     private var agentPopover: AgentManagerPopoverController?
+    let ports = WorkspacePorts()
+    private var portsPopover: NSPopover?
     var onShowCommandPalettePage: ((CommandPalettePage, CommandPalettePresentation, String) -> Void)?
 
     private var agentNavigationTask: Task<Void, Never>?
@@ -396,6 +398,12 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             self?.moveTab(withID: tabID, to: destinationIndex)
         }
         configureAgents()
+        rootView.toolbarView.portsButton.target = self
+        rootView.toolbarView.portsButton.action = #selector(showPorts(_:))
+        ports.onFailure = { [weak self] owners in
+            guard let self, owners.contains(self.localWorkspaceID) else { return }
+            self.presentPorts()
+        }
         rootView.toolbarView.onSelectWorkspace = { [weak self] in self?.selectWorkspace($0) }
         if let initialSavedWorkspace {
             do { try restoreWorkspace(initialSavedWorkspace) }
@@ -1323,12 +1331,18 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         let paneController: TerminalPaneController
         if (kind ?? workspaceKind) == .herdr {
             do {
+                let machine = kind == nil ? workspaceRemote : remote
                 let owner = try NativeTerminalPaneSession.herdr(paneID:id,driver:GhosttyVTDriver(),client:herdrCoreClient,
-                    workingDirectory:workingDirectory,binding:binding,remote:kind == nil ? workspaceRemote : remote,
+                    workingDirectory:workingDirectory,binding:binding,remote:machine,
                     runPending:runPending,viewerOnly:viewerOnly,controlSocketPath:CLITransport.socketPath,
                     navigatorSocketPath:NvimNavigatorServer.shared.socketPath,
                     beforeRun:{ [weak self] in try await self?.flushWorkspaceState() })
-                paneController = TerminalPaneController(id:id,workingDirectory:workingDirectory,session:owner,zoomScale:zoomScale)
+                paneController = TerminalPaneController(id:id,workingDirectory:workingDirectory,session:owner,zoomScale:zoomScale,
+                    openURL: { [weak self] url in
+                        guard let machine, let link = WorkspacePortLink(url) else { return NSWorkspace.shared.open(url) }
+                        self?.openRemoteLink(link, remote: machine, paneID: id)
+                        return true
+                    })
             } catch { paneController = TerminalPaneController(id:id,workingDirectory:workingDirectory,initializationError:error,zoomScale:zoomScale) }
         } else { paneController = TerminalPaneController(id:id,workingDirectory:workingDirectory,zoomScale:zoomScale) }
         paneController.isCurrent = { [weak self, weak paneController] in
@@ -1564,6 +1578,15 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             }
         }
         if let remote {
+            (pane.hostView as? AgentSessionHostView)?.onOpenWebLink = { [weak self] url in
+                guard let link = WorkspacePortLink(url) else { return false }
+                if NSEvent.modifierFlags.contains(.command) {
+                    self?.openRemoteLink(link, remote: remote, paneID: id)
+                } else {
+                    self?.presentPorts()
+                }
+                return true
+            }
             configureRemoteAgentService(for: pane, remote: remote)
         }
         pane.updateAppearance()
@@ -4117,6 +4140,27 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 }
 
 extension WorkspaceViewController {
+    private func openRemoteLink(_ link: WorkspacePortLink, remote: HerdrRemote, paneID: PaneID) {
+        guard !isClosingWindow, workspaceRemote?.id == remote.id,
+              tabs.contains(where: { $0.paneControllers[paneID] != nil }) else { return }
+        guard let port = link.port else { NSSound.beep(); return }
+        ports.forward(port, remote: remote, owner: localWorkspaceID, opening: link)
+    }
+
+    @objc private func showPorts(_ sender: Any?) {
+        if portsPopover?.isShown == true { portsPopover?.close() }
+        else { presentPorts() }
+    }
+
+    private func presentPorts() {
+        let anchor = rootView.toolbarView.portsButton
+        guard !isClosingWindow, portsPopover?.isShown != true, anchor.window != nil,
+              let remote = workspaceRemote else { return }
+        let popover = WorkspacePortsView(ports: ports, remote: remote, owner: localWorkspaceID).popover()
+        portsPopover = popover
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    }
+
     private func configureAgents() {
         let store = herdrCoreClient.agents
         store.context = { [weak self] target in self?.agentContext(target) }
@@ -5360,6 +5404,7 @@ extension WorkspaceViewController {
     }
 
     private func commitCurrentWorkspaceRemoval() {
+        ports.stop(owner: localWorkspaceID)
         suspendLocalWorkspacePresentation()
         if let next = otherLocalWorkspaces.first {
             otherLocalWorkspaces.removeFirst()
@@ -5397,6 +5442,9 @@ extension WorkspaceViewController {
     }
 
     private func suspendLocalWorkspacePresentation() {
+        portsPopover?.close()
+        portsPopover = nil
+        ports.cancelOpen(owner: localWorkspaceID)
         if let tab = selectedTabState {
             (tab.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
             suspendActiveFloatingPresentation(in: tab)
@@ -5548,6 +5596,7 @@ extension WorkspaceViewController {
         windowCloseTask = operation
         let prepared = await operation.value
         if prepared, !matches() { windowCloseTask = nil; isClosingWindow = false; return false }
+        if prepared { ports.stopAll() }
         return prepared
     }
 
@@ -6428,20 +6477,17 @@ extension WorkspaceViewController {
     private func removeEmptyTab(_ tab: WorkspaceTabState) {
         if let index = otherLocalWorkspaces.firstIndex(where: { $0.tabs.contains { $0 === tab } }) {
             otherLocalWorkspaces[index].tabs.removeAll { $0 === tab }
-            if otherLocalWorkspaces[index].tabs.isEmpty { otherLocalWorkspaces.remove(at: index) }
-            else if otherLocalWorkspaces[index].selectedTabID == tab.id {
+            if otherLocalWorkspaces[index].tabs.isEmpty {
+                ports.stop(owner: otherLocalWorkspaces.remove(at: index).id)
+            } else if otherLocalWorkspaces[index].selectedTabID == tab.id {
                 otherLocalWorkspaces[index].selectedTabID = otherLocalWorkspaces[index].tabs.first?.id
             }
             pruneNavigationHistory()
             refreshWorkspacePicker()
         } else {
             tabs.removeAll { $0 === tab }
-            if tabs.isEmpty, let next = otherLocalWorkspaces.first {
-                otherLocalWorkspaces.removeFirst()
-                localWorkspaceID = next.id; localWorkspaceName = next.name; workspaceKind = next.kind; workspaceRemote = next.remote
-                tabs = next.tabs; selectedTabID = next.selectedTabID
-                pruneNavigationHistory()
-                finishLocalWorkspaceSwitch()
+            if tabs.isEmpty, !otherLocalWorkspaces.isEmpty {
+                commitCurrentWorkspaceRemoval()
             } else if tabs.isEmpty {
                 selectedTabID = nil
                 pruneNavigationHistory()

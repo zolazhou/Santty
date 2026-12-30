@@ -214,7 +214,48 @@ async fn serve(listeners: &[Listener], mut socket: Socket, mut cipher: Cipher) -
     }
 }
 
-pub async fn forward(config: &Value, specs: &[String], json: bool) -> Result<()> {
+pub async fn forward(
+    config: &Value,
+    specs: &[String],
+    json: bool,
+    core: Option<&str>,
+) -> Result<()> {
+    let run = run_forward(config, specs, json, core);
+    if core.is_none() {
+        return run.await;
+    }
+    // A closed app pipe (including a crash) must release the listener even during reconnect.
+    let (closed, mut eof) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read(&mut [0]);
+        let _ = closed.send(());
+    });
+    tokio::select! {
+        _ = &mut eof => Ok(()),
+        result = run => result,
+    }
+}
+
+// Never queue requests for a later session while authenticating or checking its identity.
+async fn rejecting_connections<T>(
+    listeners: &[Listener],
+    future: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            result = &mut future => return Ok(result),
+            local = accept(listeners) => drop(local?),
+        }
+    }
+}
+
+async fn run_forward(
+    config: &Value,
+    specs: &[String],
+    json: bool,
+    core: Option<&str>,
+) -> Result<()> {
     ensure!((1..=64).contains(&specs.len()), "Choose 1 to 64 ports");
     let mut listeners = Vec::new();
     let mut ports = Vec::new();
@@ -228,22 +269,13 @@ pub async fn forward(config: &Value, specs: &[String], json: bool) -> Result<()>
     let mut first = true;
     let mut delay = 1;
     loop {
-        let result = {
-            let attempt = async {
-                if !first {
-                    tokio::time::sleep(Duration::from_secs(delay)).await;
-                }
-                timeout(Duration::from_secs(15), connect(config, false, &auth)).await?
-            };
-            tokio::pin!(attempt);
-            loop {
-                tokio::select! {
-                    result = &mut attempt => break result,
-                    // Never hold requests for a later, newly authenticated session.
-                    local = accept(&listeners) => drop(local?),
-                }
+        let result = rejecting_connections(&listeners, async {
+            if !first {
+                tokio::time::sleep(Duration::from_secs(delay)).await;
             }
-        };
+            timeout(Duration::from_secs(15), connect(config, false, &auth)).await?
+        })
+        .await?;
         let (socket, cipher, kind, response) = match result {
             Ok(v) => v,
             Err(e) if first => return Err(e),
@@ -260,6 +292,18 @@ pub async fn forward(config: &Value, specs: &[String], json: bool) -> Result<()>
             response["forwardPorts"] == auth["forwardPorts"],
             "Host does not support port forwarding"
         );
+        if let Some(core) = core {
+            // The control RPC and the data stream use the same in-memory pinned host key.
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"herdr.status"});
+            let status = rejecting_connections(&listeners, async {
+                timeout(Duration::from_secs(20), exchange(config, false, request)).await?
+            })
+            .await??;
+            ensure!(
+                status["result"]["available"] == true && status["result"]["coreID"] == core,
+                "Relay target does not match the workspace core"
+            );
+        }
         for l in &listeners {
             let port = l.socket.local_addr()?.port();
             if json {
@@ -272,7 +316,11 @@ pub async fn forward(config: &Value, specs: &[String], json: bool) -> Result<()>
             }
         }
         let _ = serve(&listeners, socket, cipher).await;
-        eprintln!("Relay disconnected. Reconnecting…");
+        if json && core.is_some() {
+            println!("{}", json!({"status":"reconnecting"}));
+        } else {
+            eprintln!("Relay disconnected. Reconnecting…");
+        }
         first = false;
         delay = 1;
     }

@@ -4,7 +4,7 @@
 
 ## 第一阶段 · 可独立验证的 Relay 通道
 
-已实现 [CLI 转发和设备授权](../cli.md#forward-a-development-server-through-relay)。本机隔离环境已验证真实 Chrome、Vite 和 Relay 全链路，跨机器验证待完成。
+已实现 [CLI 转发和设备授权](../cli.md#forward-a-development-server-through-relay)。已在 Mac Chrome 和 Linux ZPC 之间通过 Relay 验证 Vite 页面、WebSocket 热更新、端口冲突和设备授权。
 
 - 复用现有 CLI 的已配对 Relay target 和主机公钥校验。以 `santty --target zpc forward 5173 3000` 启动前台转发，单独运行时无需启动 Mac GUI 或安装 SSH。支持显式 `本地:远端`，省略本地端口时优先同号，冲突改用系统分配的端口。只监听 127.0.0.1。
 - 在目标机器通过本地管理接口按设备明确授权端口，默认空集。只能拨号 127.0.0.1 和 ::1，禁止网关自身端口。撤销、权限收窄或连接丢失时释放相关 TCP 连接。配对本身仍具备现有移动端 API 权限。
@@ -18,13 +18,15 @@
 - Relay 内层认证请求携带 `forwardPorts` 数组。双方必须确认同一列表，后续只处理加密的 appBinary。每个消息封装一条 v1 TunnelFrame，Open 使用递增非零 ID 和两字节小端端口。Data 最多 32 KiB，空 Data 表示单向 EOF，Close 中止双向连接。每个方向初始 8 帧，写完一帧返回 1 个 Credit。ID 0 用于 Ping/Pong。
 - 运行 `cargo build --workspace --locked` 后执行 `python3 -B SanttyCLI/tests/remote.py`。运行 `cargo test --workspace --locked` 验证协议样本及服务端回归。
 
-## 第二阶段 · macOS 工作区
+## 第二阶段 · macOS 工作区入口
 
-- 用已配对公钥和远端 herdr.status 返回的永久 coreID 校验关联，不能靠机器别名选中另一台主机。单独接入无 SSH 的 Workspace 终端及 Agent 路由，保留现有 hc machine 配置和 v10 布局语义。
-- 按主机共享转发会话，以主机和远端端口去重，记录 Workspace 引用。切换标签不停止，最后一个引用关闭时释放，停止转发不结束远端服务。
-- Ports 面板支持手动添加、复制、打开、停止和连接状态。终端及 Agent 的显式 ⌘ 点击只处理 loopback HTTP(S)，保留路径、查询及 fragment。失败时显式报错，禁止静默打开本地同名服务。
-- 直连 WebSocket 可复用同一转发协议。SSH stdio 当前只支持文本，需独立二进制通路或 SSH 本地转发适配器。路由变更必须重新校验主机身份。
+- 已接入远端 Workspace 工具栏的 Ports 面板。填写 Mac 上已配对的 Relay target 和远端端口，连接后可复制地址、打开、停止，也可查看重连状态和重试失败的连接。默认尝试机器同名 target，校验成功才按 coreID 记住名称。
+- App 使用内置 CLI。每次连接及重连都使用同一份配对公钥校验转发通道与 `herdr.status` 返回的永久 coreID。GUI 不读取令牌，不自动配对或修改端口授权。
+- 同一窗口按 coreID 和远端端口去重并记录 Workspace 引用。端口集合在认证时固定，因此不同端口各用一个 CLI 进程和 Relay 会话，增加或停止端口不会打断其他端口的 HMR。切换工作区取消待打开的链接，保留转发。最后一个引用关闭或 App 退出会释放本地监听，远端服务继续运行。
+- 终端及 Agent 的 ⌘ 点击仅转发 HTTP(S) 开发地址，保留路径、查询及 fragment。失败时显示错误，禁止静默打开本地同名服务。
 
 ## 后续
+
+现有 Workspace 仍通过 hc machine 连接终端和 Agent。后续单独接入纯 Relay 工作区路由，保留 v10 布局语义。评估同主机动态增减端口时共享会话。直连 WebSocket 可复用同一转发协议。SSH stdio 当前只支持文本，需独立二进制通路或 SSH 本地转发适配器。路由变更必须重新校验主机身份。
 
 在远端按需发现属于工作区的服务，发现不自动授权。Browser Pane 的独立 loopback 代理另行验证，尤其是跨端口 API、IPv6、来源隔离和隧道不可用时的行为。共享主机上还需评估本机监听的同用户访问限制。

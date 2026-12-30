@@ -48,6 +48,9 @@ pub struct Args {
 pub enum Action {
     /// Forward paired Relay host ports to 127.0.0.1 until interrupted.
     Forward {
+        /// App-managed forwarding verifies the workspace core and follows stdin lifetime.
+        #[arg(long, hide = true)]
+        workspace_core: Option<String>,
         #[arg(required = true, value_name = "[LOCAL:]REMOTE")]
         ports: Vec<String>,
     },

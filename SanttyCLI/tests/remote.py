@@ -111,6 +111,26 @@ def forwarding(app):
         assert cli(*grant, str(remote))["ports"] == [remote]
         assert cli(*grant)["ports"] == [remote]
         assert cli("--target", "paired", "forward", f"{remote}:{remote}", status=1)["errorCode"] == "forward_failed"
+        managed = [BIN / "santty", "--target=paired", "forward", str(remote), "--json"]
+        wrong = subprocess.Popen([*managed, "--workspace-core=different"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert wrong.wait(timeout=10) == 1
+        assert "does not match" in json.loads(wrong.stdout.readline())["error"]
+        managed_proc = subprocess.Popen([*managed, "--workspace-core=local"], env=env, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, bufsize=0)
+        try:
+            assert select.select([managed_proc.stdout], [], [], 10)[0]
+            mapping = json.loads(managed_proc.stdout.readline())
+            assert mapping["status"] == "forwarding"
+            rpc(app, "mobile.configure", enabled=True)
+            for expected in [{"status": "reconnecting"}, mapping]:
+                assert select.select([managed_proc.stdout], [], [], 10)[0]
+                assert json.loads(managed_proc.stdout.readline()) == expected
+            managed_proc.stdin.close()
+            assert managed_proc.wait(timeout=5) == 0
+        finally:
+            if managed_proc.poll() is None:
+                managed_proc.kill()
+                managed_proc.wait()
         proc = subprocess.Popen([BIN / "santty", *args, "--json"], env=env, stdout=subprocess.PIPE)
 
         def ready():
@@ -195,6 +215,10 @@ with tempfile.TemporaryDirectory(dir="/tmp") as home:
         addr = "127.0.0.1:" + str(port.getsockname()[1])
     relay = subprocess.Popen([BIN / "santty-relay", "--listen", addr, "--host-tokens", "test-host",
                               "--require-client-token", "--client-tokens", "test-client"], env=env)
+    hc = Path(home) / "hc"
+    hc.write_bytes((Path(__file__).resolve().parents[2] / "SanttyDaemon/tests/hc.py").read_bytes())
+    hc.chmod(0o700)
+    env["PATH"] = home + ":" + env["PATH"]
     daemon = subprocess.Popen([BIN / "santtyd", "run"], env=env)
     try:
         for _ in range(100):

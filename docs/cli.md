@@ -249,6 +249,24 @@ reconnection. On interruption, active connections close and new ones are
 rejected until authentication succeeds again. Revoking a requested port ends
 the whole session. Ctrl-C stops forwarding and leaves the remote services running.
 
+### Forward from a remote Mac workspace
+
+In a remote Herdr workspace, click **Ports**, enter the paired Relay target
+name and remote port, then click **Forward**. The Mac app remembers the target
+name after verifying the remote Herdr core ID. It checks that ID on reconnect
+too. The same device grants apply as in the CLI.
+
+⌘-click a localhost HTTP or HTTPS link in a terminal or Agent message to open
+the forwarded URL in your default browser. The path, query and fragment are
+preserved. Check **Ports** for errors or to copy the local address. The panel's
+open and copy actions use HTTP at the root path.
+
+Workspaces in a window share a listener for the same core and port. Each
+distinct port gets a separate Relay session. Switching workspaces leaves
+listeners running. Stop forwarding in the last workspace using a port, close
+those workspaces or quit Santty to release it. This forwards ports over Relay
+independently of the workspace's existing Herdr connection.
+
 ## Native Agent server and threads
 
 The installed `santty` link also runs the adjacent `santtyd` in the app bundle.
