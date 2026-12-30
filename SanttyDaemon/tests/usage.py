@@ -1,4 +1,5 @@
 from daemon import Daemon
+from pathlib import Path
 import json
 
 for kind in ["acp", "codexAppServer", "piRPC"]:
@@ -35,3 +36,57 @@ for kind in ["acp", "codexAppServer", "piRPC"]:
         assert usage == {"inputTokens": 11, "outputTokens": 6}
         assert a.call("thread.get", d.id)["turns"][0]["usage"] == usage
         a.call("session.stop", d.id)
+
+# The composer can request a refresh only after it has received a first snapshot.
+with Daemon() as d:
+    agy = d.home / "agy"
+    agy.write_text("""#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:] == ["usage", "--json"]:
+    assert os.environ["AGY_PROFILE"] == "offline"
+    with open("reads", "a") as reads:
+        reads.write("1")
+    bucket = dict(id="gemini-weekly", window="weekly", remaining_fraction=0.75)
+    print(json.dumps(dict(command=dict(data=dict(groups=[dict(buckets=[bucket])])))))
+else:
+    assert sys.argv[1:] == ["acp", "--stdio"]
+    os.execv(sys.executable, [sys.executable, "provider.py"])
+""")
+    (d.home / "provider.py").write_bytes(Path("provider.py").read_bytes())
+    agy.chmod(0o700)
+    init = {"agentInfo": {"version": "1.6.5"}}
+    replies = {
+        "initialize": [{"result": init}],
+        "session/new": [{"result": {"sessionId": "sid"}}],
+        "session/load": [{"result": {"sessionId": "sid"}}],
+        "session/prompt": [{"result": {"stopReason": "end_turn"}}],
+    }
+    (d.home / "responses.json").write_text(json.dumps(replies))
+    params = d.ensure()
+    params["launchSpec"].update(providerID="antigravity", executableName=str(agy),
+                                defaultArguments=["acp", "--stdio"],
+                                extraEnvironment=dict(AGY_PROFILE="offline"))
+    a = d.start()
+
+    def first_usage():
+        a.call("session.ensure", params)
+        snap = a.call("session.subscribe", d.id)["snapshot"]
+        usage = snap.get("subscriptionUsage") or a.event("subscriptionUsageUpdated")["event"]["subscriptionUsageUpdated"]["_0"]
+        return usage["windows"][0]["usedPercent"]
+
+    assert first_usage() == 25
+    a.call("turn.send", d.turn("short"))
+    a.event("turnCompleted")
+    a.call("session.refreshSubscriptionUsage", d.id)
+    a.event("subscriptionUsageUpdated")
+    assert (d.home / "reads").read_text() == "11"
+    a.call("session.stop", d.id)
+
+    # A native ACP quota capability takes precedence over spawning the CLI.
+    init["agentCapabilities"] = {"quota": {}}
+    meter = dict(meterId="weekly", usedPercent=42)
+    replies["quota/status"] = [{"result": {"pools": [dict(poolId="p", meters=[meter])]}}]
+    (d.home / "responses.json").write_text(json.dumps(replies))
+    assert first_usage() == 42
+    assert (d.home / "reads").read_text() == "11"
+    a.call("session.stop", d.id)

@@ -3,9 +3,28 @@ use super::*;
 use santty_daemon_proto::{SwiftRefDate, UnixSecsF64};
 use std::time::{SystemTime, UNIX_EPOCH};
 impl Adapter {
+    fn needs_agy_cli(&self) -> bool {
+        self.antigravity && !self.init["agentCapabilities"]["quota"].is_object()
+    }
+
+    pub fn supports_agy_usage(&self) -> bool {
+        // Only invoke the dedicated usage subcommand introduced in agy 1.5.22.
+        self.needs_agy_cli()
+            && self.init["agentInfo"]["version"]
+                .as_str()
+                .is_some_and(|version| {
+                    version
+                        .split('.')
+                        .take(3)
+                        .map_while(|v| v.parse::<u32>().ok())
+                        .cmp([1, 5, 22])
+                        .is_ge()
+                })
+    }
+
     pub async fn refresh_usage(&mut self) -> Result<()> {
         // Hermes pushes usage_update and does not implement quota/status.
-        if self.hermes {
+        if self.hermes || self.needs_agy_cli() {
             return Ok(());
         }
         let method = match self.kind {

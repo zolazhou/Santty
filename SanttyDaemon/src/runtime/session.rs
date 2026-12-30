@@ -4,7 +4,8 @@ use manager::{Call, Lease};
 use tokio::process::{Child, Command};
 
 struct Provider {
-    executable: PathBuf,
+    agy_usage: Option<Command>,
+    last_usage_attempt: Option<Instant>,
     child: Child,
     adapter: Adapter,
 }
@@ -162,12 +163,55 @@ impl Session {
             })
         })
     }
+    async fn refresh_usage(&mut self) -> Result<()> {
+        let provider = self.provider.as_mut().context("Disconnected")?;
+        let Some(command) = &mut provider.agy_usage else {
+            return provider.adapter.refresh_usage().await;
+        };
+        if self.usage.is_some() {
+            return Ok(());
+        }
+        provider.last_usage_attempt = Some(Instant::now());
+        let child = command.spawn()?;
+        self.usage = Some(tokio::spawn(async move {
+            let result = timeout(Duration::from_secs(15), child.wait_with_output())
+                .await
+                .ok()?
+                .ok()?;
+            if !result.status.success() || result.stdout.len() > 262144 {
+                return None;
+            }
+            santtyd::adapters::subscription_monitor::usage(
+                &serde_json::from_slice(&result.stdout).ok()?,
+            )
+        }));
+        Ok(())
+    }
     async fn provider_event(&mut self, event: Event) -> Result<()> {
         let finished = matches!(
             event,
             Event::TurnCompleted { .. } | Event::Error { .. } | Event::Disconnected { .. }
         );
+        let refresh_agy = self.provider.as_ref().is_some_and(|p| {
+            p.agy_usage.is_some()
+                && match event {
+                    Event::TurnCompleted { .. } => p
+                        .last_usage_attempt
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(60)),
+                    Event::SubscriptionUsageUpdated { _0: None } => {
+                        // An auth change invalidates any pending read for the old account.
+                        if let Some(task) = self.usage.take() {
+                            task.abort();
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+        });
         self.record(event).await?;
+        if refresh_agy {
+            let _ = self.refresh_usage().await;
+        }
         if finished
             && matches!(self.spec.protocolKind, NativeAgentProtocolKind::PiRPC)
             && let Some(provider) = &mut self.provider
@@ -424,42 +468,7 @@ impl Session {
                     self.adapter()?.cancel().await?;
                 }
             }
-            "session.refreshSubscriptionUsage" => {
-                if self.spec.providerID == "antigravity" {
-                    if self.usage.is_none() {
-                        let executable = self
-                            .provider
-                            .as_ref()
-                            .context("Disconnected")?
-                            .executable
-                            .clone();
-                        let cwd = self.core.workingDirectory.clone();
-                        self.usage = Some(tokio::spawn(async move {
-                            let result = timeout(
-                                Duration::from_secs(15),
-                                Command::new(executable)
-                                    .current_dir(cwd)
-                                    .args(["usage", "--json"])
-                                    .stdin(Stdio::null())
-                                    .stderr(Stdio::null())
-                                    .kill_on_drop(true)
-                                    .output(),
-                            )
-                            .await
-                            .ok()?
-                            .ok()?;
-                            if !result.status.success() || result.stdout.len() > 262144 {
-                                return None;
-                            }
-                            santtyd::adapters::subscription_monitor::usage(
-                                &serde_json::from_slice(&result.stdout).ok()?,
-                            )
-                        }));
-                    }
-                } else {
-                    self.adapter()?.refresh_usage().await?
-                }
-            }
+            "session.refreshSubscriptionUsage" => self.refresh_usage().await?,
             "session.setModel" => {
                 let p: DaemonSetModelParams = parse(v)?;
                 let changed = timeout(
@@ -607,6 +616,9 @@ impl Session {
                 let _ = self
                     .record(Event::SubscriptionUsageUpdated { _0: value })
                     .await;
+                if self.spec.providerID == "antigravity" {
+                    let _ = self.refresh_usage().await;
+                }
             }
         }
     }
@@ -702,7 +714,11 @@ impl Session {
                     });
                 }
                 self.provider = Some(provider);
-                self.record(ready).await
+                self.record(ready).await?;
+                if self.spec.providerID == "antigravity" {
+                    let _ = self.refresh_usage().await;
+                }
+                Ok(())
             }
             Err(e) => {
                 self.record(Event::Error {
@@ -766,22 +782,26 @@ impl Session {
             "Invalid working directory"
         );
         let skills = tokio::task::spawn_blocking(move || platform::skills(&cwd)).await?;
-        let mut child = Command::new(&exe)
+        let command = || {
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&self.core.workingDirectory)
+                .env("PATH", platform::search_path())
+                .env_remove("SANTTY_TARGET")
+                .envs(&s.extraEnvironment)
+                .env_remove("SANTTY_CONTROL_SOCKET")
+                .env_remove("SANTTY_PANE_ID")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            cmd
+        };
+        let mut child = command()
             .process_group(0)
-            .current_dir(&self.core.workingDirectory)
-            .args(s.defaultArguments)
-            .args(s.extraArguments)
-            .env("PATH", platform::search_path())
-            .env_remove("SANTTY_TARGET")
-            .envs(s.extraEnvironment)
-            .env_remove("SANTTY_CONTROL_SOCKET")
-            .env_remove("SANTTY_PANE_ID")
+            .args(&s.defaultArguments)
+            .args(&s.extraArguments)
             .env("SANTTY_THREAD_ID", self.core.threadID.to_string())
             .env("SANTTY_DAEMON_SOCKET", &self.manager.socket)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
             .spawn()?;
         let mut adapter = Adapter::new(&mut child, s.protocolKind, &s.providerID)?;
         let effort = if model.is_some() {
@@ -797,11 +817,20 @@ impl Session {
             skills,
         );
         let ready = adapter.start(&self.core.workingDirectory, VERSION).await?;
+        let agy_usage = (adapter.supports_agy_usage()
+            && s.defaultArguments == ["acp", "--stdio"]
+            && s.extraArguments.is_empty())
+        .then(|| {
+            let mut cmd = command();
+            cmd.args(["usage", "--json"]).stdin(Stdio::null());
+            cmd
+        });
         Ok((
             Provider {
                 child,
                 adapter,
-                executable: exe,
+                agy_usage,
+                last_usage_attempt: None,
             },
             ready,
         ))
