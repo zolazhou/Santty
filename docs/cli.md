@@ -204,6 +204,51 @@ Plain `thread read` and `server` continue to use the local daemon independently
 of app selection. A disconnected app cannot serve pane commands. Never replay
 an uncertain mutation with a new request ID.
 
+### Forward a development server through Relay
+
+Use the updated CLI on the Mac and `santtyd` 1.5.15 or later on the development
+machine. Both need outbound access to the same [Relay](relay-self-hosting.md).
+Enable the host's mobile gateway and Relay. For Relay-only use, bind the
+gateway to `127.0.0.1`. Forwarding works without SSH or a running Mac GUI.
+
+If the CLI is already paired, use that target. Otherwise run
+`santty server mobile pair --json` on the host and transfer the output privately
+to the Mac. Feed it to `santty target add zpc --relay` on stdin. Pairing grants
+the normal mobile APIs, so only pair trusted devices. A Herdr machine alias
+alone does not provide a paired target.
+
+On the host, find the paired CLI's device ID and grant it the needed ports.
+
+```sh
+santty server mobile devices
+santty server mobile ports <device-id> 5173 3000
+```
+
+The list replaces the previous grant. Omit the ports to inspect it, or use
+`--clear` to revoke it. Each device starts with an empty list. A grant applies
+to **any process** listening on that port, including a replacement after the
+dev server exits. The gateway's own port is excluded.
+
+On the Mac, run one of the following in the foreground.
+
+```sh
+santty --target zpc forward 5173 3000
+santty --target zpc forward 15173:5173
+```
+
+Open the reported address, for example `http://127.0.0.1:15173/`. Each bare
+port prefers the same local number and falls back to an available port. An
+explicit local port must be available. Only IPv4 loopback is bound locally.
+Other users and programs on the Mac can also connect. The host tries its own
+IPv4 loopback first, then IPv6 loopback. A successful mapping confirms the
+grant and listener. Each browser connection dials its destination separately.
+
+One encrypted session carries all listed ports and up to 64 concurrent TCP
+connections. `--json` prints one mapping per line when ready and after
+reconnection. On interruption, active connections close and new ones are
+rejected until authentication succeeds again. Revoking a requested port ends
+the whole session. Ctrl-C stops forwarding and leaves the remote services running.
+
 ## Native Agent server and threads
 
 The installed `santty` link also runs the adjacent `santtyd` in the app bundle.

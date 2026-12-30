@@ -271,6 +271,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
         SanttyDaemonMethod.mobileStatus,
         SanttyDaemonMethod.mobileConfigure,
         SanttyDaemonMethod.mobilePairCreate,
+        SanttyDaemonMethod.mobilePorts,
         SanttyDaemonMethod.mobileDeviceRevoke,
         SanttyDaemonMethod.mobileEndpoints,
     ]
@@ -1014,6 +1015,10 @@ final class ProtocolCorpusExporterTests: XCTestCase {
                     ),
                     expiresAtMs: 1_760_000_300_000
                 ))
+            ),
+            SanttyDaemonMethod.mobilePorts: .init(
+                params: try enc(MobileDevicePorts(deviceID: "DEV-0001", ports: [5173])),
+                result: try enc(MobileDevicePorts(deviceID: "DEV-0001", ports: [5173]))
             ),
             SanttyDaemonMethod.mobileDeviceRevoke: .init(
                 params: try enc(MobileRevokeDeviceParams(deviceID: "DEV-0001")),

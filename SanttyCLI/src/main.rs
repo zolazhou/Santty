@@ -207,6 +207,20 @@ async fn run(args: Args) -> Value {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Target operation timed out")))
             .unwrap_or_else(|e| error("operation_failed", e));
     }
+    if let Action::Forward { ports } = args.cmd {
+        let result = async {
+            let transport::Endpoint::Relay(config) =
+                transport::resolve(args.target, args.socket).await?
+            else {
+                bail!("Forwarding requires a paired Relay target")
+            };
+            relay::forward(&config, &ports, args.json).await
+        }
+        .await;
+        return result
+            .map(|_| Value::Null)
+            .unwrap_or_else(|e| error("forward_failed", e));
+    }
     let req = match args::request(args.cmd) {
         Ok(v) => v,
         Err(e) => return error("invalid_request", e),

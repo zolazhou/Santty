@@ -49,6 +49,12 @@ struct Device {
     summary: MobileDeviceSummary,
     #[serde(rename = "tokenHashHex")]
     hash: String,
+    #[serde(
+        default,
+        rename = "forwardPorts",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    ports: Vec<u16>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -427,6 +433,27 @@ impl Gateway {
                     expiresAtMs: expires
                 }));
             }
+            "mobile.ports" => {
+                let p: MobileDevicePorts = serde_json::from_value(v)?;
+                let id = p.deviceID.as_str();
+                let mut next = self.config.clone();
+                let device = next
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.summary.id == id)
+                    .context("Unknown paired device")?;
+                if let Some(mut ports) = p.ports {
+                    ports.sort_unstable();
+                    ports.dedup();
+                    ensure!(
+                        ports.len() <= 64 && !ports.contains(&0) && !ports.contains(&next.port),
+                        "Choose up to 64 nonzero ports excluding the gateway port"
+                    );
+                    device.ports = ports;
+                    self.persist(next)?;
+                }
+                return Ok(json!({"deviceID":id, "ports":self.allowed_ports(id)}));
+            }
             "mobile.device.revoke" => {
                 let p: MobileRevokeDeviceParams = serde_json::from_value(v)?;
                 let mut next = self.config.clone();
@@ -496,12 +523,27 @@ impl Gateway {
                 lastSeenAtMs: at,
             },
             hash: digest(&token),
+            ports: vec![],
         });
         self.persist(next)?;
         let ep = self.endpoints();
         Ok(
             json!({"token":token,"deviceID":id,"daemonID":daemon_id,"hostID":ep.hostID,"hostPubKey":ep.hostPubKey,"relayHostID":ep.relayHostID,"hostName":ep.hostName,"protocolVersion":2,"endpoints":ep.endpoints}),
         )
+    }
+    fn allowed_ports(&self, id: &str) -> &[u16] {
+        self.config
+            .devices
+            .iter()
+            .find(|d| d.summary.id == id)
+            .map_or(&[], |d| d.ports.as_slice())
+    }
+    fn permits(&self, id: &str, ports: &[u16]) -> bool {
+        let allowed = self.allowed_ports(id);
+        (1..=64).contains(&ports.len())
+            && ports
+                .iter()
+                .all(|&port| port != 0 && port != self.config.port && allowed.contains(&port))
     }
     fn authenticate(&mut self, token: &str) -> Option<String> {
         let hash = digest(token.trim());

@@ -6,7 +6,7 @@ use santty_relay_proto::{
     FrameKind, HostAuth, HostChallenge, HostReady, TunnelFrame, e2e, host_auth_signing_message,
 };
 use std::collections::HashMap;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Message as Wire, client::IntoClientRequest},
@@ -185,8 +185,10 @@ async fn connect(
                         if streams.len() >= 32 {
                             TunnelFrame::close(id, 4030, "too many streams")
                         } else {
-                            let (sender, inbound) = mpsc::channel(16);
-                            let credit = Arc::new(tokio::sync::Semaphore::new(window as usize));
+                            // Parallel TCP channels can fill 16 slots well below the advertised byte window.
+                            let (sender, inbound) = mpsc::channel(1024);
+                            let budget = Arc::new(Semaphore::new(window as usize));
+                            let credit = Arc::new(Semaphore::new(window as usize));
                             let stream = Stream { id, inbound, tx: tx.clone(), max, credit: credit.clone(), window };
                             let server = s.clone();
                             let key = key.clone();
@@ -194,14 +196,15 @@ async fn connect(
                                 let _ = stream.run(server, key).await;
                                 id
                             });
-                            streams.insert(id, ActiveStream { sender, task, credit });
+                            streams.insert(id, ActiveStream { sender, task, credit, budget });
                             state.send_replace(streams.len() + 1);
                             TunnelFrame::open_ack(id, window)
                         }
                     }
                     FrameKind::Data => {
                         let Some(stream) = streams.get(&id) else { continue };
-                        if stream.sender.try_send(frame.payload).is_ok() { continue }
+                        if let Ok(permit) = stream.budget.clone().try_acquire_many_owned(frame.payload.len() as u32)
+                            && stream.sender.try_send((frame.payload, permit)).is_ok() { continue }
                         if let Some(stream) = streams.remove(&id) { stream.task.abort() }
                         state.send_replace(streams.len() + 1);
                         TunnelFrame::close(id, 4030, "backpressure")
@@ -232,15 +235,16 @@ async fn connect(
     }
 }
 struct ActiveStream {
-    sender: mpsc::Sender<Vec<u8>>,
+    sender: mpsc::Sender<(Vec<u8>, OwnedSemaphorePermit)>,
+    budget: Arc<Semaphore>,
     task: tokio::task::AbortHandle,
-    credit: Arc<tokio::sync::Semaphore>,
+    credit: Arc<Semaphore>,
 }
 struct Stream {
-    credit: Arc<tokio::sync::Semaphore>,
+    credit: Arc<Semaphore>,
     window: u32,
     id: u32,
-    inbound: mpsc::Receiver<Vec<u8>>,
+    inbound: mpsc::Receiver<(Vec<u8>, OwnedSemaphorePermit)>,
     tx: mpsc::Sender<TunnelFrame>,
     max: u32,
 }
@@ -257,7 +261,7 @@ impl Stream {
         Ok(())
     }
     async fn receive(&mut self) -> Result<Vec<u8>> {
-        let data = self.inbound.recv().await.context("closed")?;
+        let data = self.inbound.recv().await.context("closed")?.0;
         self.tx
             .send(TunnelFrame::credit(self.id, data.len() as u32))
             .await?;
@@ -302,13 +306,59 @@ impl Stream {
             let _ = timeout(Duration::from_secs(2), self.receive()).await;
             return Ok(());
         };
-        let ok = json!({"deviceID":id,"hostID":s.info.hostID,"protocolVersion":2});
+        // Negotiate before routing binary frames. Older hosts omit the acknowledgement.
+        let ports = auth
+            .get("forwardPorts")
+            .map(|v| serde_json::from_value::<Vec<u16>>(v.clone()))
+            .transpose()?;
+        let mut ok = json!({"deviceID":id,"hostID":s.info.hostID,"protocolVersion":2});
+        if let Some(ports) = &ports {
+            if !s.mobile.lock().await.permits(&id, ports) {
+                self.send(
+                    cipher
+                        .seal(3, br#"{"status":403,"message":"Port forwarding denied"}"#)
+                        .map_err(anyhow::Error::msg)?,
+                )
+                .await?;
+                let _ = timeout(Duration::from_secs(2), self.receive()).await;
+                return Ok(());
+            }
+            ok["forwardPorts"] = json!(ports);
+        }
         self.send(
             cipher
                 .seal(2, &serde_json::to_vec(&ok)?)
                 .map_err(anyhow::Error::msg)?,
         )
         .await?;
+        if let Some(ports) = ports {
+            let mut mux = santty_relay_proto::ports::Ports::default();
+            loop {
+                let outgoing = tokio::select! {
+                    changed = sessions.changed() => {
+                        if changed.is_err() || !s.mobile.lock().await.permits(&id, &ports) {
+                            return Ok(());
+                        }
+                        continue
+                    }
+                    frame = self.inbound.recv() => {
+                        let raw = frame.context("closed")?.0;
+                        self.tx.send(TunnelFrame::credit(self.id, raw.len() as u32)).await?;
+                        let (kind, data) = cipher.open(&raw).map_err(anyhow::Error::msg)?;
+                        ensure!(kind == 17, "Invalid forwarding payload");
+                        let Some(reply) = mux.receive(&data, &ports)? else { continue };
+                        reply
+                    }
+                    frame = mux.next_frame() => frame?,
+                };
+                self.send(
+                    cipher
+                        .seal(17, &outgoing.encode())
+                        .map_err(anyhow::Error::msg)?,
+                )
+                .await?;
+            }
+        }
         let mut subs = Subscriptions {
             app: Default::default(),
             models: None,

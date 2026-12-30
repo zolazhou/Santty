@@ -543,6 +543,12 @@ pub struct MobilePairCreateResult {
     pub expiresAtMs: UnixMsI64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileDevicePorts {
+    pub deviceID: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ports: Option<Vec<u16>>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileRevokeDeviceParams {
     pub deviceID: String,
 }

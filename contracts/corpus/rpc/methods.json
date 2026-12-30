@@ -94,7 +94,7 @@
     "daemon.hello" : {
       "result" : {
         "activeSessionCount" : 1,
-        "binaryVersion" : "1.5.14",
+        "binaryVersion" : "1.5.15",
         "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
         "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
         "isDraining" : false,
@@ -748,6 +748,20 @@
           "relayHostID" : "0123456789abcdef0123456789abcdef",
           "version" : 1
         }
+      }
+    },
+    "mobile.ports" : {
+      "params" : {
+        "deviceID" : "DEV-0001",
+        "ports" : [
+          5173
+        ]
+      },
+      "result" : {
+        "deviceID" : "DEV-0001",
+        "ports" : [
+          5173
+        ]
       }
     },
     "mobile.status" : {

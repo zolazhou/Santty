@@ -2,7 +2,7 @@ import Foundation
 
 public enum SanttyDaemonVersion {
     public static let protocolVersion = 2
-    public static let binaryVersion = "1.5.14"
+    public static let binaryVersion = "1.5.15"
 }
 
 public enum SanttyDaemonPaths {
@@ -117,6 +117,7 @@ public enum SanttyDaemonMethod {
     public static let mobileStatus = "mobile.status"
     public static let mobileConfigure = "mobile.configure"
     public static let mobilePairCreate = "mobile.pair.create"
+    public static let mobilePorts = "mobile.ports"
     public static let mobileDeviceRevoke = "mobile.device.revoke"
 
     // Authenticated Mobile Endpoint Discovery (readable by paired mobile clients & local peers)

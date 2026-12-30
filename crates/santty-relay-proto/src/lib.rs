@@ -320,3 +320,5 @@ pub fn decode_base64url(input: &str) -> Result<Vec<u8>, base64::DecodeError> {
     URL_SAFE_NO_PAD.decode(input.trim())
 }
 pub mod e2e;
+#[cfg(feature = "ports")]
+pub mod ports;
