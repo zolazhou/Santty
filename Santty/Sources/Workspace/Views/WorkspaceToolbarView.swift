@@ -72,6 +72,7 @@ final class WorkspaceToolbarView: NSView {
     private var selectedWorkspaceID: String?
 
     func updateWorkspaceEntries(_ entries: [WorkspaceEntry], selectedID: String?) {
+        portsButton.isHidden = entries.first { $0.id == selectedID }?.remote == nil
         let changed = workspaceSwitcher.itemArray.count != entries.count || !zip(entries, workspaceSwitcher.itemArray).allSatisfy {
             $0.id == $1.representedObject as? String && $0.name == $1.title && $0.detail == $1.toolTip
         }
@@ -102,6 +103,7 @@ final class WorkspaceToolbarView: NSView {
     }
 
     let agentStatusButton = WorkspaceStatusButtonView()
+    let portsButton = WorkspaceStatusButtonView()
     private var agentCounts: (Int, Int)?
 
     func updateAgents(count: Int, unread: Int) {
@@ -161,12 +163,6 @@ final class WorkspaceToolbarView: NSView {
         let statusWidth = hasVisibleStatusItem ? statusSize.width : 0
         let centeredY = max(0, (bounds.height - toolbarHeight) / 2)
         let statusX = max(bounds.minX, bounds.maxX - statusWidth)
-        statusStackView.frame = NSRect(
-            x: statusX,
-            y: centeredY,
-            width: statusWidth,
-            height: toolbarHeight
-        )
 
         let switcherWidth = workspaceSwitcher.isHidden ? 0 : min(200, workspaceSwitcher.fittingSize.width)
         workspaceSwitcher.frame = NSRect(
@@ -238,6 +234,7 @@ final class WorkspaceToolbarView: NSView {
             button.updateAppearance()
         }
         agentStatusButton.updateAppearance()
+        portsButton.updateAppearance()
     }
 
     func detachedPaneCellFrame(for paneID: PaneID) -> NSRect? {
@@ -257,10 +254,23 @@ final class WorkspaceToolbarView: NSView {
         addSubview(tabStripView)
         addSubview(statusStackView)
 
+        // A fixed frame conflicts with button minimum widths as remote workspaces change.
+        statusStackView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            statusStackView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusStackView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            statusStackView.heightAnchor.constraint(equalToConstant: toolbarHeight)
+        ])
         statusStackView.orientation = .horizontal
         statusStackView.alignment = .centerY
         statusStackView.distribution = .fill
         statusStackView.spacing = spacing
+        portsButton.title = "Ports"
+        portsButton.symbolName = "network"
+        portsButton.toolTip = "Forward Remote Ports"
+        portsButton.setAccessibilityLabel("Forward Remote Ports")
+        portsButton.isHidden = true
+        statusStackView.addArrangedSubview(portsButton)
         agentStatusButton.title = "Agents"
         agentStatusButton.symbolName = "sparkles"
         agentStatusButton.isHidden = true

@@ -204,6 +204,86 @@ Plain `thread read` and `server` continue to use the local daemon independently
 of app selection. A disconnected app cannot serve pane commands. Never replay
 an uncertain mutation with a new request ID.
 
+### Forward a development server through Relay
+
+Use the updated CLI on the Mac and `santtyd` 1.5.15 or later on the development
+machine. Both need outbound access to the same [Relay](relay-self-hosting.md).
+Enable the host's mobile gateway and Relay. For Relay-only use, bind the
+gateway to `127.0.0.1`. Forwarding works without SSH or a running Mac GUI.
+
+If the CLI is already paired, use that target. Otherwise run
+`santty server mobile pair --json` on the host and transfer the output privately
+to the Mac. Feed it to `santty target add zpc --relay` on stdin. Pairing grants
+the normal mobile APIs, so only pair trusted devices. A Herdr machine alias
+alone does not provide a paired target.
+
+On the host, find the paired CLI's device ID and grant it the needed ports.
+
+```sh
+santty server mobile devices
+santty server mobile ports <device-id> 5173 3000
+```
+
+The list replaces the previous grant. Omit the ports to inspect it, or use
+`--clear` to revoke it. Each device starts with an empty list. A grant applies
+to **any process** listening on that port, including a replacement after the
+dev server exits. The gateway's own port is excluded.
+
+On the Mac, run one of the following in the foreground.
+
+```sh
+santty --target zpc forward 5173 3000
+santty --target zpc forward 15173:5173
+```
+
+Open the reported address, for example `http://127.0.0.1:15173/`. Each bare
+port prefers the same local number and falls back to an available port. An
+explicit local port must be available. Only IPv4 loopback is bound locally.
+Other users and programs on the Mac can also connect. The host tries its own
+IPv4 loopback first, then IPv6 loopback. A successful mapping confirms the
+grant and listener. Each browser connection dials its destination separately.
+
+One encrypted session carries all listed ports and up to 64 concurrent TCP
+connections. `--json` prints one mapping per line when ready and after
+reconnection. On interruption, active connections close and new ones are
+rejected until authentication succeeds again. Revoking a requested port ends
+the whole session. Ctrl-C stops forwarding and leaves the remote services running.
+
+### Forward from a remote Mac workspace
+
+In a remote Herdr workspace, click **Ports**, enter the remote port and click
+**Forward**. Santty tries the workspace machine name as the Relay target.
+If you already paired under a different name, choose **Connection settings**
+and enter it there.
+
+With Relay running on the host, the first connection can be set up entirely
+in the panel. The host needs `santty` on the Herdr core’s PATH, and the
+workspace connection must support `machine.exec`.
+
+1. **Pair This Mac** creates a trusted device with the normal mobile API
+   permissions. Pairing uses the current workspace connection and replaces
+   any outstanding pairing code on the host. The code stays out of the
+   clipboard and terminal.
+2. **Allow & Forward** adds the requested port to that device’s grants and
+   retries the connection. The grant persists after you stop forwarding and
+   applies to any service listening on that port. Avoid editing the same
+   device’s grants concurrently since the host replaces the list on write.
+
+Santty checks the host key and remote Herdr core ID before offering a grant
+and checks the core again on reconnect. It remembers the target name after
+a successful forward. An already paired and authorized target needs no setup.
+
+⌘-click a localhost HTTP or HTTPS link in a terminal or Agent message to open
+the forwarded URL in your default browser. The path, query and fragment are
+preserved. Check **Ports** for errors or to copy the local address. The panel's
+open and copy actions use HTTP at the root path.
+
+Workspaces in a window share a listener for the same core and port. Each
+distinct port gets a separate Relay session. Switching workspaces leaves
+listeners running. Stop forwarding in the last workspace using a port, close
+those workspaces or quit Santty to release it. This forwards ports over Relay
+independently of the workspace's existing Herdr connection.
+
 ## Native Agent server and threads
 
 The installed `santty` link also runs the adjacent `santtyd` in the app bundle.

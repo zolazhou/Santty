@@ -4,6 +4,7 @@ import AppKit
 /// vibrancy, corner radius, focus border, `PaneNameBadgeView`, and global dark appearance inheritance.
 @MainActor
 final class AgentSessionHostView: NSView, NSMenuItemValidation {
+    var onOpenWebLink: ((URL) -> Bool)?
     private let vibrancyView = PaneStyle.makeVibrancyView()
     let nameBadge = PaneNameBadgeView()
     let headerView = AgentSessionHeaderView()

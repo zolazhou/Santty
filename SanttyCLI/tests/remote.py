@@ -1,4 +1,6 @@
 """Run after cargo build --workspace. All sockets, pairing and profiles are ephemeral."""
+from concurrent.futures import ThreadPoolExecutor
+import select
 import json
 import os
 from pathlib import Path
@@ -96,6 +98,94 @@ exec "$HOME/.local/bin/santty" _bridge
         cli("target", "remove", "studio")
 
 
+def forwarding(app):
+    status = rpc(app, "mobile.status")
+    device = status["devices"][0]["id"]
+    grant = ("server", "mobile", "ports", device)
+    assert cli(*grant)["ports"] == []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(8)
+        remote = server.getsockname()[1]
+        args = ("--target", "paired", "forward", str(remote))
+        assert cli(*args, status=1)["errorCode"] == "forward_failed"
+        def denied(core):
+            with subprocess.Popen([BIN / "santty", *args, "--workspace-core", core, "--json"],
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                child.wait(timeout=10)
+                return json.loads(child.stdout.read())
+        assert "does not match" in denied("wrong")["error"]
+        assert denied("local") == dict(status="needsGrant", deviceID=device, hostPubKey=status["hostPubKey"])
+        assert cli(*grant)["ports"] == []
+        assert cli(*grant, str(remote))["ports"] == [remote]
+        assert cli(*grant)["ports"] == [remote]
+        assert cli("--target", "paired", "forward", f"{remote}:{remote}", status=1)["errorCode"] == "forward_failed"
+        managed = [BIN / "santty", "--target=paired", "forward", str(remote), "--json"]
+        wrong = subprocess.Popen([*managed, "--workspace-core=different"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert wrong.wait(timeout=10) == 1
+        assert "does not match" in json.loads(wrong.stdout.readline())["error"]
+        managed_proc = subprocess.Popen([*managed, "--workspace-core=local"], env=env, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, bufsize=0)
+        try:
+            assert select.select([managed_proc.stdout], [], [], 10)[0]
+            mapping = json.loads(managed_proc.stdout.readline())
+            assert mapping["status"] == "forwarding"
+            rpc(app, "mobile.configure", enabled=True)
+            for expected in [{"status": "reconnecting"}, mapping]:
+                assert select.select([managed_proc.stdout], [], [], 10)[0]
+                assert json.loads(managed_proc.stdout.readline()) == expected
+            managed_proc.stdin.close()
+            assert managed_proc.wait(timeout=5) == 0
+        finally:
+            if managed_proc.poll() is None:
+                managed_proc.kill()
+                managed_proc.wait()
+        proc = subprocess.Popen([BIN / "santty", *args, "--json"], env=env, stdout=subprocess.PIPE)
+
+        def ready():
+            assert select.select([proc.stdout], [], [], 10)[0], "forward timed out"
+            mapping = json.loads(proc.stdout.readline())
+            assert mapping["remotePort"] == remote and mapping["localPort"] != remote
+            return ("127.0.0.1", mapping["localPort"])
+
+        def transfer(data):
+            with socket.create_connection(local, timeout=15) as client:
+                client.sendall(data)
+                client.shutdown(socket.SHUT_WR)
+                assert client.makefile("rb").read() == data[::-1]
+
+        def respond():
+            with server.accept()[0] as peer:
+                peer.settimeout(15)
+                data = peer.makefile("rb").read()
+                peer.sendall(data[::-1])
+
+        try:
+            local = ready()
+            with socket.create_connection(local, timeout=8) as ws, server.accept()[0] as peer:
+                peer.settimeout(8)
+                ws.sendall(b"before")
+                assert peer.recv(6, socket.MSG_WAITALL) == b"before"
+                with ThreadPoolExecutor(24) as pool:
+                    calls = [pool.submit(transfer, os.urandom(n)) for n in [1024, 513, 37] + [360000] * 9]
+                    replies = [pool.submit(respond) for _ in calls]
+                    for future in calls + replies:
+                        future.result(timeout=20)
+                peer.sendall(b"after")
+                assert ws.recv(5, socket.MSG_WAITALL) == b"after"
+                # Replace the host tunnel while a connection is live.
+                rpc(app, "mobile.configure", enabled=True)
+                assert not ws.recv(1)
+            assert ready() == local
+            with socket.create_connection(local, timeout=8) as ws, server.accept()[0]:
+                assert cli(*grant, "--clear")["ports"] == []
+                assert not ws.recv(1)
+            assert proc.wait(timeout=8) == 1
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+
 def test():
     with connect() as app:
         rpc(app, "app.register", appID=APP, instanceID=INSTANCE, relay=False)
@@ -113,9 +203,16 @@ def test():
             time.sleep(.05)
         pairing = cli("server", "mobile", "pair")
         cli("target", "add", "paired", "--relay", "--app", APP, stdin=json.dumps(pairing))
+        # The workspace pairs via stdin, without exposing the payload to a terminal or argv.
+        workspace = cli("server", "mobile", "pair")
+        paired = subprocess.run([BIN / "santty", "target", "add", "--relay", "--", "workspace"],
+                                input=json.dumps(workspace), text=True, env=env, capture_output=True, timeout=12)
+        assert paired.returncode == 0 and workspace["payload"]["pairingCode"] not in paired.stdout + paired.stderr
+        cli("target", "remove", "workspace")
         assert cli("--target", "paired", "list", status=1)["errorCode"] == "target_unavailable"
         rpc(app, "app.register", appID=APP, instanceID=INSTANCE, relay=True)
         invoke(app, "paired", True)
+        forwarding(app)
         cli("target", "remove", "paired")
         proc = subprocess.Popen([BIN / "santty", "--target", "app:" + APP, "list", "--json"],
                                 env=env, stdout=subprocess.PIPE)
@@ -132,6 +229,10 @@ with tempfile.TemporaryDirectory(dir="/tmp") as home:
         addr = "127.0.0.1:" + str(port.getsockname()[1])
     relay = subprocess.Popen([BIN / "santty-relay", "--listen", addr, "--host-tokens", "test-host",
                               "--require-client-token", "--client-tokens", "test-client"], env=env)
+    hc = Path(home) / "hc"
+    hc.write_bytes((Path(__file__).resolve().parents[2] / "SanttyDaemon/tests/hc.py").read_bytes())
+    hc.chmod(0o700)
+    env["PATH"] = home + ":" + env["PATH"]
     daemon = subprocess.Popen([BIN / "santtyd", "run"], env=env)
     try:
         for _ in range(100):
@@ -140,7 +241,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as home:
             time.sleep(.05)
         ssh_bridge()
         test()
-        print("CLI SSH bridge, reverse control and Relay passed")
+        print("CLI SSH bridge, reverse control, Relay and TCP forwarding passed")
     finally:
         for process in [daemon, relay]:
             process.terminate()

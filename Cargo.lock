@@ -1659,6 +1659,7 @@ dependencies = [
 name = "santty-relay-proto"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "chacha20poly1305",
  "ed25519-dalek",
@@ -1669,6 +1670,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
  "x25519-dalek",
 ]
 

@@ -300,6 +300,29 @@ final class HerdrCoreClient: ObservableObject {
         let _: Result = try await Self.request(connection, "terminal.kill", ["terminal": binding.routedAddress])
     }
 
+    func workspaceMobile(core: String, arguments: [String]) async throws -> Data {
+        let connection = try await connection()
+        guard !core.isEmpty, machines.contains(where: { $0.id == core }),
+              !machines.contains(where: { $0.name == core && $0.id != core }) else {
+            throw HerdrCoreError("The workspace machine is unavailable.", kind: "identity_changed")
+        }
+        struct Output: Decodable {
+            let stdout: Data
+            let code: Int?
+            let timed_out: Bool
+            let truncated: Bool
+        }
+        // Use the existing core connection. Pairing material must never enter a terminal or log.
+        let result: Output = try await Self.request(connection, "machine.exec", [
+            "on": core, "timeout": 12, "argv": ["santty", "server", "mobile"] + arguments + ["--json"]
+        ])
+        guard self.transport === connection, result.code == 0, !result.timed_out, !result.truncated,
+              result.stdout.count <= 65536 else {
+            throw HerdrCoreError("Remote port setup failed.", kind: "unavailable")
+        }
+        return result.stdout
+    }
+
     func configuredMachines() async throws -> [HerdrMachine] {
         do {
             let connection = try await connection()

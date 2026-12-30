@@ -7,7 +7,7 @@ fn rpc() {
     let doc: Value =
         serde_json::from_str(include_str!("../../../contracts/corpus/rpc/methods.json")).unwrap();
     let methods = doc["methods"].as_object().unwrap();
-    assert_eq!(methods.len(), 58);
+    assert_eq!(methods.len(), 59);
     let notifications = doc["notifications"].as_object().unwrap();
     assert_eq!(notifications.len(), 9);
     check::<Value, DaemonEmptyResult>(&methods["app.register"]);
@@ -98,6 +98,7 @@ fn rpc() {
     check::<(), MobileServerStatus>(&methods["mobile.status"]);
     check::<MobileServerConfigureParams, MobileServerStatus>(&methods["mobile.configure"]);
     check::<(), MobilePairCreateResult>(&methods["mobile.pair.create"]);
+    check::<MobileDevicePorts, MobileDevicePorts>(&methods["mobile.ports"]);
     check::<MobileRevokeDeviceParams, MobileServerStatus>(&methods["mobile.device.revoke"]);
     check::<(), MobileHostEndpointsResult>(&methods["mobile.endpoints"]);
     roundtrip::<AgentSessionEventEnvelope>(&notifications["session.event"]);

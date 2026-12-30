@@ -46,6 +46,14 @@ pub struct Args {
 }
 #[derive(Subcommand)]
 pub enum Action {
+    /// Forward paired Relay host ports to 127.0.0.1 until interrupted.
+    Forward {
+        /// App-managed forwarding verifies the workspace core and follows stdin lifetime.
+        #[arg(long, hide = true)]
+        workspace_core: Option<String>,
+        #[arg(required = true, value_name = "[LOCAL:]REMOTE")]
+        ports: Vec<String>,
+    },
     List,
     Capabilities,
     Read {
@@ -374,7 +382,7 @@ pub fn request(cmd: Action) -> Result<Value> {
                 }
             }
         }
-        Action::Target { .. } => unreachable!(),
+        Action::Target { .. } | Action::Forward { .. } => unreachable!(),
     };
     if let Some(direction) = v["direction"].as_str() {
         ensure!(

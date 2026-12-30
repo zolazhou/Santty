@@ -207,6 +207,27 @@ async fn run(args: Args) -> Value {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Target operation timed out")))
             .unwrap_or_else(|e| error("operation_failed", e));
     }
+    if let Action::Forward {
+        ports,
+        workspace_core,
+    } = args.cmd
+    {
+        let result = async {
+            if workspace_core.is_some() && args.target.is_none() {
+                bail!("Workspace forwarding requires an explicit Relay target")
+            }
+            let transport::Endpoint::Relay(config) =
+                transport::resolve(args.target, args.socket).await?
+            else {
+                bail!("Forwarding requires a paired Relay target")
+            };
+            relay::forward(&config, &ports, args.json, workspace_core.as_deref()).await
+        }
+        .await;
+        return result
+            .map(|_| Value::Null)
+            .unwrap_or_else(|e| error("forward_failed", e));
+    }
     let req = match args::request(args.cmd) {
         Ok(v) => v,
         Err(e) => return error("invalid_request", e),
@@ -281,8 +302,21 @@ fn main() -> ExitCode {
         }
     };
     let json = cli.json;
+    let managed = matches!(
+        cli.cmd,
+        Action::Forward {
+            workspace_core: Some(_),
+            ..
+        }
+    );
     let result = rt.block_on(run(cli));
-    display(&result, json);
+    if managed && json {
+        if !result.is_null() {
+            println!("{result}");
+        }
+    } else {
+        display(&result, json);
+    }
     if result["error"].is_null() {
         ExitCode::SUCCESS
     } else {

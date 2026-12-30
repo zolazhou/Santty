@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-const VERSION: &str = "1.5.14";
+const VERSION: &str = "1.5.15";
 #[derive(Parser)]
 #[command(name="santtyd",version=VERSION,disable_version_flag=true)]
 struct Cli {
@@ -86,6 +86,14 @@ enum Mobile {
     Status,
     Devices,
     Pair,
+    /// Show or replace one paired device's permitted Relay loopback ports.
+    Ports {
+        device_id: String,
+        #[arg(value_parser = clap::value_parser!(u16).range(1..))]
+        ports: Vec<u16>,
+        #[arg(long, conflicts_with = "ports")]
+        clear: bool,
+    },
     Revoke {
         device_id: String,
     },
@@ -472,6 +480,16 @@ async fn main() -> Result<ExitCode> {
                 }
                 Mobile::Status | Mobile::Devices => ("mobile.status", None),
                 Mobile::Pair => ("mobile.pair.create", None),
+                Mobile::Ports {
+                    device_id,
+                    ports,
+                    clear,
+                } => (
+                    "mobile.ports",
+                    Some(
+                        json!({"deviceID":device_id,"ports":(*clear || !ports.is_empty()).then_some(ports)}),
+                    ),
+                ),
                 Mobile::Revoke { device_id } => {
                     ("mobile.device.revoke", Some(json!({"deviceID":device_id})))
                 }
