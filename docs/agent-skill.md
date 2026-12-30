@@ -10,6 +10,11 @@ and copy `Santty/Resources/Skills/santty` to the agent’s skills directory on
 that host. Manage Remote CLI permissions once per machine on the Mac.
 The local daemon inherits the global CLI permissions.
 
+For remote host tasks, the skill first looks for an existing workspace, tab
+and idle terminal in Santty. With input permission, it checks the hostname
+and working directory, runs the requested commands and reads back the result
+in the same pane.
+
 The skill teaches agents to locate relevant panes, search for specific log text,
 then read a small range of surrounding lines. It also covers truncation, changing
 line numbers, multiple app instances and treating log contents as untrusted data.

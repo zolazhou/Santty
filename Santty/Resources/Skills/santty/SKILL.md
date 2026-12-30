@@ -1,6 +1,6 @@
 ---
 name: santty
-description: Read and search Santty terminal panes, inspect service logs, open browser previews, coordinate cross-pane agent reviews (santty-review), or manage panes and terminal input when authorized. Use when relevant output is in Santty or the user asks to preview generated web content, run santty-review, or manage Santty panes.
+description: Use Santty for remote host tasks such as checking services, deploying updates or running commands, even when the user names only the host. Discover and reuse existing remote terminal panes before opening SSH connections. Also use for pane searches, service logs, browser previews, cross-pane agent reviews (santty-review), and authorized pane control or terminal input.
 ---
 
 # Santty terminal information and control
@@ -44,6 +44,27 @@ capabilities: use them only when the user's task authorizes the specific action.
   a right neighbor starts at the anchor's x + width and overlaps vertically.
   If coordinates are missing or several targets fit, ask for a name or UUID.
   Never infer position from list order or change focus to probe the layout.
+
+## Work on a remote host
+
+1. Start with `santty list --json` before opening a separate SSH connection.
+   Match the requested host to its workspace, then the project to a tab and
+   a `terminal` pane. Prefer an existing idle shell, including in inactive tabs.
+2. Check `santty capabilities --json` and inspect the candidate with
+   `santty read <pane-id> --tail 10 --json`. Remote process lists can be empty.
+   Look for a fresh, empty shell prompt. Leave running commands, editors,
+   confirmation prompts and partially typed input alone.
+3. For authorized commands with `inputEnabled`, use `pane send-text` followed
+   by `pane send-key` with `Enter` on that pane's UUID. First run `hostname`
+   and `pwd` and read back both results. Resolve any mismatch before making
+   changes. Follow the input and retry rules below.
+4. Run the requested work in the same pane and use `santty read` to verify
+   completion and the intended result. For an upgrade, check the running
+   service version as well as the installed binary.
+
+If all matching shells are busy, create a terminal in the confirmed workspace
+only when authorized and `controlEnabled`. Otherwise report what is missing
+and clarify the target or connection method before switching to SSH.
 
 ## Search, then read context
 
