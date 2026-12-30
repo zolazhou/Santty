@@ -203,7 +203,7 @@ impl Manager {
             if matches!(method, "session.stop" | "session.refreshSubscriptionUsage") {
                 return Ok(json!({"ok":true}));
             }
-            bail!("No active session for thread {id}")
+            bail!(InactiveSession(id))
         };
         drop(map);
         let lease = (method == "session.subscribe").then(|| {
@@ -221,7 +221,8 @@ impl Manager {
             reply,
         })
         .await
-        .map_err(|_| anyhow::anyhow!("Session stopped"))?;
+        .map_err(|_| InactiveSession(id))?;
+        // After enqueue, a missing reply cannot prove that the turn was never delivered.
         let result = rx.await.context("Session closed")??;
         if let Some(lease) = lease {
             peer.leases.insert(id, lease);

@@ -42,7 +42,7 @@ with Daemon() as d:
     assert a.event("subscriptionUsageUpdated")["event"]["subscriptionUsageUpdated"]["_0"]["windows"][0]["usedPercent"] == 12
     a.call("turn.send", d.turn("hold"))
     assert a.call("daemon.hello")["runningTurnCount"] == 1
-    assert "error" in a.reply(a.send("turn.send", d.turn("busy")))
+    assert a.reply(a.send("turn.send", d.turn("busy")))["error"].get("kind") != "closed"
     a.call("turn.cancel", d.id)
     assert a.event("turnCompleted")["event"]["turnCompleted"]["stopReason"] == "cancelled"
     other = a.call("session.switchProvider", dict(**d.id, launchSpec=d.spec("piRPC")))
@@ -70,8 +70,16 @@ with Daemon() as d:
             break
         time.sleep(.1)
     assert not a.call("session.list")
+    turn = d.turn("after-idle")
+    for method, params in [("session.subscribe", cursor), ("turn.send", turn)]:
+        error = a.reply(a.send(method, params))["error"]
+        assert error.get("kind") == "closed", error
+        assert error["message"] == f"No active session for thread {d.id['threadID']}"
     a.call("session.ensure", d.ensure())
     a.call("session.subscribe", d.id)
+    a.call("turn.send", turn)
+    a.event("turnCompleted")
+    assert [t["id"] for t in a.call("thread.get", d.id)["turns"]].count(turn["turnID"]) == 1
     assert not a.call("daemon.drain")["drainedImmediately"]
     a.call("session.unsubscribe", d.id)
     assert d.proc.wait(timeout=5) == 0

@@ -362,6 +362,9 @@ impl Server {
         };
         Ok(Some(match result {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Err(e) if e.is::<runtime::InactiveSession>() => {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"kind":"closed","message":e.to_string()}})
+            }
             Err(e) => {
                 let code = match e.to_string().as_str() {
                     "Method not found" => -32601,

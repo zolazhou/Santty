@@ -14,6 +14,18 @@ use std::{
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 type Store = Arc<Mutex<storage::Store>>;
+
+#[derive(Debug)]
+pub struct InactiveSession(SwiftUuid);
+
+impl std::fmt::Display for InactiveSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "No active session for thread {}", self.0)
+    }
+}
+
+impl std::error::Error for InactiveSession {}
+
 fn now() -> SwiftRefDate {
     UnixSecsF64(
         SystemTime::now()

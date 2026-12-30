@@ -999,6 +999,34 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         }
     }
 
+    func testOpenThreadResubscribesAfterDaemonRestartWithoutSendingPrompt() async throws {
+        let daemon = try await TestDaemon(home: tempDir)
+        defer { daemon.stop() }
+        let client = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false)
+        defer { Task { await client.disconnect() } }
+        let id = UUID()
+        let script = TestDaemon.repoRootURL().appendingPathComponent("SanttyDaemon/tests/interactive.py")
+        let spec = AgentProviderLaunchSpec(providerID: .opencode, displayName: "Offline", protocolKind: .acp,
+                                           executableName: "/usr/bin/python3", defaultArguments: [script.path, "acp"])
+        _ = try await client.ensureSession(.init(threadID: id, launchSpec: spec, workingDirectory: tempDir.path))
+        let sub = try await client.subscribeSession(threadID: id, epoch: nil, afterSeq: nil)
+        daemon.stop()
+        let replacement = try await TestDaemon(home: tempDir)
+        defer { replacement.stop() }
+
+        // Observe from a separate client so no foreground request triggers the reconnect.
+        let observer = SanttyDaemonClient(socketPath: replacement.socketPath, autoLaunch: false)
+        defer { Task { await observer.disconnect() } }
+        for _ in 0..<100 {
+            if try await observer.listRuntimeSessions().contains(where: { $0.threadID == id && $0.subscriberCount == 1 }) {
+                await sub.unsubscribe()
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("The open thread did not automatically reconnect")
+    }
+
     func testPaneAutoReconnectsWhenDaemonSessionBecomesInactiveBeforeSendTurn() async throws {
         let store = AgentThreadStore(baseDirectory: tempDir.appendingPathComponent("pane-autoreconnect", isDirectory: true))
         let adapter1 = ControlledIntegrationAdapter(providerID: .codex)
