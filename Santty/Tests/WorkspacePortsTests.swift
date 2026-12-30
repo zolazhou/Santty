@@ -96,6 +96,92 @@ final class WorkspacePortsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path))
     }
 
+    func testPairAndGrantResumeOriginalLinkWithoutReplacingOtherPorts() async throws {
+        let remote = HerdrRemote(id: UUID().uuidString, name: "box")
+        let device = UUID()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(remote.id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            UserDefaults.standard.removeObject(forKey: "RelayTarget." + remote.id)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let helper = directory.appendingPathComponent("santty")
+        let pair = directory.appendingPathComponent("pair")
+        let granted = directory.appendingPathComponent("granted")
+        let script = """
+        #!/bin/sh
+        if [ "$*" = "target add --relay -- box" ]; then
+            cat > "\(pair.path)"
+        elif [ -f "\(granted.path)" ]; then
+            echo '{"status":"forwarding","remotePort":3000,"localPort":50002}'
+            read -r unused
+        elif [ -f "\(pair.path)" ]; then
+            echo '{"status":"needsGrant","deviceID":"\(device)","hostPubKey":"test-key"}'
+        else
+            echo '{"error":"Unknown target"}'
+            exit 1
+        fi
+        """
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        var opened: [URL] = []
+        let ports = WorkspacePorts(executable: helper) { opened.append($0) }
+        defer { ports.stopAll() }
+        let owner = UUID()
+        let payload = Data(#"{"payload":{"hostPubKey":"test-key","pairingCode":"private"}}"#.utf8)
+        var requests: [[String]] = []
+        ports.mobile = { core, args in
+            XCTAssertEqual(core, remote.id)
+            requests.append(args)
+            if args == ["status"] {
+                return Data(#"{"hostPubKey":"test-key","listening":true,"port":47821,"relay":{"state":"connected"}}"#.utf8)
+            }
+            if args == ["pair"] { return payload }
+            XCTAssertEqual(Array(args.prefix(2)), ["ports", device.uuidString])
+            if args.count > 2 {
+                XCTAssertEqual(Array(args.dropFirst(2)), ["3000", "5173"])
+                try Data().write(to: granted)
+            }
+            return try JSONSerialization.data(withJSONObject: ["deviceID": device.uuidString,
+                "ports": args.count > 2 ? [3000, 5173] : [5173]])
+        }
+        func waitForRow(_ port: UInt16 = 3000) async throws -> WorkspacePorts.Forward {
+            for _ in 0..<200 where ports.forwards.first(where: { $0.remotePort == port })?.state == .connecting {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return try XCTUnwrap(ports.forwards.first { $0.remotePort == port })
+        }
+        ports.forward(3000, remote: remote, owner: owner,
+                      opening: WorkspacePortLink(URL(string: "http://localhost:3000/test?a=b#view")!))
+        let first = try await waitForRow()
+        XCTAssertEqual(first.state, .needsPairing)
+        ports.forward(4000, remote: remote, owner: owner)
+        let other = try await waitForRow(4000)
+        XCTAssertEqual(other.state, .needsPairing)
+        XCTAssertTrue(requests.isEmpty)
+        await ports.approve(first.id, remote: remote, owner: owner)
+        let second = try await waitForRow()
+        let otherGrant = try await waitForRow(4000)
+        XCTAssertEqual(second.state, .needsGrant(device: device, key: "test-key"))
+        XCTAssertEqual(otherGrant.state, second.state)
+        XCTAssertEqual(try Data(contentsOf: pair), payload)
+        XCTAssertEqual(requests, [["status"], ["pair"]])
+        XCTAssertTrue(opened.isEmpty)
+        await ports.approve(second.id, remote: remote, owner: UUID())
+        XCTAssertEqual(requests.count, 2)
+        await ports.approve(second.id, remote: remote, owner: owner)
+        let third = try await waitForRow()
+        XCTAssertEqual(third.state, .ready(50002))
+        XCTAssertEqual(opened.map(\.absoluteString), ["http://127.0.0.1:50002/test?a=b#view"])
+        ports.mobile = { _, args in
+            XCTAssertEqual(args, ["status"])
+            return Data(#"{"hostPubKey":"other","listening":true,"port":47821,"relay":{"state":"connected"}}"#.utf8)
+        }
+        await ports.approve(otherGrant.id, remote: remote, owner: owner)
+        let mismatch = try await waitForRow(4000)
+        guard case .failed = mismatch.state else { return XCTFail("Unexpected grant on a different host") }
+    }
+
     func testRemoteTerminalUsesBundledHelperAndReportsUnpairedTarget() async throws {
         let remote = HerdrRemote(id: UUID().uuidString, name: UUID().uuidString)
         let workspace = WorkspaceViewController()
@@ -111,12 +197,11 @@ final class WorkspacePortsTests: XCTestCase {
         for _ in 0..<250 where workspace.ports.forwards.first?.state == .connecting {
             try await Task.sleep(for: .milliseconds(20))
         }
-        guard case .failed(let reason) = workspace.ports.forwards.first?.state else { return XCTFail("Expected failed status") }
-        XCTAssertTrue(reason.contains("target add"), reason)
+        XCTAssertEqual(workspace.ports.forwards.first?.state, .needsPairing)
         let popover = WorkspacePortsView(ports: workspace.ports, remote: remote, owner: owner).popover()
         let size = try XCTUnwrap(popover.contentViewController?.view.fittingSize)
         XCTAssertGreaterThan(size.height, 120)
-        XCTAssertLessThan(size.height, 500)
+        XCTAssertLessThan(size.height, 300)
         workspace.newWorkspace(nil)
         XCTAssertEqual(workspace.ports.forwards.count, 1)
         workspace.ports.stopAll()

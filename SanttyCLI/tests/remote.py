@@ -108,6 +108,14 @@ def forwarding(app):
         remote = server.getsockname()[1]
         args = ("--target", "paired", "forward", str(remote))
         assert cli(*args, status=1)["errorCode"] == "forward_failed"
+        def denied(core):
+            with subprocess.Popen([BIN / "santty", *args, "--workspace-core", core, "--json"],
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                child.wait(timeout=10)
+                return json.loads(child.stdout.read())
+        assert "does not match" in denied("wrong")["error"]
+        assert denied("local") == dict(status="needsGrant", deviceID=device, hostPubKey=status["hostPubKey"])
+        assert cli(*grant)["ports"] == []
         assert cli(*grant, str(remote))["ports"] == [remote]
         assert cli(*grant)["ports"] == [remote]
         assert cli("--target", "paired", "forward", f"{remote}:{remote}", status=1)["errorCode"] == "forward_failed"
@@ -195,6 +203,12 @@ def test():
             time.sleep(.05)
         pairing = cli("server", "mobile", "pair")
         cli("target", "add", "paired", "--relay", "--app", APP, stdin=json.dumps(pairing))
+        # The workspace pairs via stdin, without exposing the payload to a terminal or argv.
+        workspace = cli("server", "mobile", "pair")
+        paired = subprocess.run([BIN / "santty", "target", "add", "--relay", "--", "workspace"],
+                                input=json.dumps(workspace), text=True, env=env, capture_output=True, timeout=12)
+        assert paired.returncode == 0 and workspace["payload"]["pairingCode"] not in paired.stdout + paired.stderr
+        cli("target", "remove", "workspace")
         assert cli("--target", "paired", "list", status=1)["errorCode"] == "target_unavailable"
         rpc(app, "app.register", appID=APP, instanceID=INSTANCE, relay=True)
         invoke(app, "paired", True)

@@ -104,6 +104,10 @@ async fn connect(config: &Value, pair: bool, auth: &Value) -> Result<(Socket, Ci
 }
 
 pub async fn exchange(config: &Value, pair: bool, request: Value) -> Result<Value> {
+    Ok(exchange_with_auth(config, pair, request).await?.0)
+}
+
+async fn exchange_with_auth(config: &Value, pair: bool, request: Value) -> Result<(Value, Value)> {
     let auth = if pair {
         request.clone()
     } else {
@@ -115,7 +119,7 @@ pub async fn exchange(config: &Value, pair: bool, request: Value) -> Result<Valu
         "Relay authentication or pairing rejected"
     );
     if pair {
-        return Ok(response);
+        return Ok((response, Value::Null));
     }
     socket
         .send(Message::binary(
@@ -129,9 +133,9 @@ pub async fn exchange(config: &Value, pair: bool, request: Value) -> Result<Valu
             .open(&receive(&mut socket).await?)
             .map_err(anyhow::Error::msg)?;
         ensure!(kind == 16, "Unexpected Relay payload");
-        let response: Value = serde_json::from_slice(&data)?;
-        if response["id"] == request["id"] {
-            return Ok(response);
+        let reply: Value = serde_json::from_slice(&data)?;
+        if reply["id"] == request["id"] {
+            return Ok((reply, response));
         }
     }
 }
@@ -284,6 +288,35 @@ async fn run_forward(
                 continue;
             }
         };
+        let denied = kind == 3 && response["status"] == 403;
+        if let Some(core) = core.filter(|_| kind == 2 || (denied && json)) {
+            // The control RPC and the data stream use the same in-memory pinned host key.
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"herdr.status"});
+            let (status, session) = rejecting_connections(&listeners, async {
+                timeout(
+                    Duration::from_secs(20),
+                    exchange_with_auth(config, false, request),
+                )
+                .await?
+            })
+            .await??;
+            ensure!(
+                status["result"]["available"] == true && status["result"]["coreID"] == core,
+                "Relay target does not match the workspace core"
+            );
+            if denied {
+                // Only the authenticated control session identifies this device, never its display name.
+                let device = session["deviceID"]
+                    .as_str()
+                    .context("Missing paired device")?;
+                Uuid::parse_str(device)?;
+                println!(
+                    "{}",
+                    json!({"status":"needsGrant","deviceID":device,"hostPubKey":config["key"]})
+                );
+                return Ok(());
+            }
+        }
         ensure!(
             kind == 2,
             "Relay device or port denied. Check 'santty server mobile ports' on the host"
@@ -292,18 +325,6 @@ async fn run_forward(
             response["forwardPorts"] == auth["forwardPorts"],
             "Host does not support port forwarding"
         );
-        if let Some(core) = core {
-            // The control RPC and the data stream use the same in-memory pinned host key.
-            let request = json!({"jsonrpc":"2.0","id":1,"method":"herdr.status"});
-            let status = rejecting_connections(&listeners, async {
-                timeout(Duration::from_secs(20), exchange(config, false, request)).await?
-            })
-            .await??;
-            ensure!(
-                status["result"]["available"] == true && status["result"]["coreID"] == core,
-                "Relay target does not match the workspace core"
-            );
-        }
         for l in &listeners {
             let port = l.socket.local_addr()?.port();
             if json {

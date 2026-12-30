@@ -251,10 +251,27 @@ the whole session. Ctrl-C stops forwarding and leaves the remote services runnin
 
 ### Forward from a remote Mac workspace
 
-In a remote Herdr workspace, click **Ports**, enter the paired Relay target
-name and remote port, then click **Forward**. The Mac app remembers the target
-name after verifying the remote Herdr core ID. It checks that ID on reconnect
-too. The same device grants apply as in the CLI.
+In a remote Herdr workspace, click **Ports**, enter the remote port and click
+**Forward**. Santty tries the workspace machine name as the Relay target.
+If you already paired under a different name, choose **Connection settings**
+and enter it there.
+
+With Relay running on the host, the first connection can be set up entirely
+in the panel. The host needs `santty` on the Herdr core’s PATH, and the
+workspace connection must support `machine.exec`.
+
+1. **Pair This Mac** creates a trusted device with the normal mobile API
+   permissions. Pairing uses the current workspace connection and replaces
+   any outstanding pairing code on the host. The code stays out of the
+   clipboard and terminal.
+2. **Allow & Forward** adds the requested port to that device’s grants and
+   retries the connection. The grant persists after you stop forwarding and
+   applies to any service listening on that port. Avoid editing the same
+   device’s grants concurrently since the host replaces the list on write.
+
+Santty checks the host key and remote Herdr core ID before offering a grant
+and checks the core again on reconnect. It remembers the target name after
+a successful forward. An already paired and authorized target needs no setup.
 
 ⌘-click a localhost HTTP or HTTPS link in a terminal or Agent message to open
 the forwarded URL in your default browser. The path, query and fragment are

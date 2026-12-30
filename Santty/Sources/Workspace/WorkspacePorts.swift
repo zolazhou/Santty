@@ -31,6 +31,7 @@ final class WorkspacePorts {
     struct Forward: Identifiable {
         enum State: Equatable {
             case connecting, ready(UInt16), reconnecting, failed(String)
+            case needsPairing, needsGrant(device: UUID, key: String), authorizing
         }
 
         let id = UUID()
@@ -47,12 +48,14 @@ final class WorkspacePorts {
         let status: String?
         let localPort: UInt16?
         let remotePort: UInt16?
+        let deviceID: UUID?
+        let hostPubKey: String?
         let error: String?
 
         var message: String {
             switch error {
-            case "Unknown target", "Invalid target name", "Forwarding requires a paired Relay target":
-                "Pair this Relay target on the Mac with santty target add <name> --relay."
+            case "Invalid target name", "Forwarding requires a paired Relay target":
+                "Choose a different Relay target in Connection settings."
             case "Relay target does not match the workspace core":
                 "Could not verify this workspace. Check the target and remote Herdr core."
             case "Host does not support port forwarding":
@@ -68,7 +71,9 @@ final class WorkspacePorts {
     private(set) var forwards: [Forward] = []
     private let executable: URL
     private let openURL: (URL) -> Void
-    var onFailure: ((Set<UUID>) -> Void)?
+    var onAttention: ((Set<UUID>) -> Void)?
+    var mobile: ((String, [String]) async throws -> Data)?
+    var isAuthorizing: Bool { forwards.contains { $0.state == .authorizing } }
 
     init(executable: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/santty"),
          openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
@@ -77,7 +82,10 @@ final class WorkspacePorts {
     }
 
     func target(for remote: HerdrRemote) -> String {
-        UserDefaults.standard.string(forKey: "RelayTarget." + remote.id) ?? remote.name
+        if let saved = UserDefaults.standard.string(forKey: "RelayTarget." + remote.id) { return saved }
+        guard remote.name.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil,
+              !["local", "daemon"].contains(remote.name) else { return "workspace-" + remote.id }
+        return remote.name
     }
 
     func forward(_ port: UInt16, remote: HerdrRemote, owner: UUID, target: String? = nil,
@@ -85,23 +93,25 @@ final class WorkspacePorts {
         guard port > 0 else { return }
         let name = target ?? self.target(for: remote)
         var owners: Set<UUID> = [owner]
+        var pending = opening.map { (owner: owner, link: $0) }
         if let index = forwards.firstIndex(where: { $0.core == remote.id && $0.remotePort == port }) {
             forwards[index].owners.insert(owner)
             switch forwards[index].state {
             case .ready(let localPort):
                 if let url = opening?.localURL(localPort) { openURL(url) }
                 return
-            case .connecting, .reconnecting:
+            case .connecting, .reconnecting, .authorizing:
                 if let opening { forwards[index].pending = (owner, opening) }
                 return
-            case .failed:
+            case .failed, .needsPairing, .needsGrant:
+                if pending == nil { pending = forwards[index].pending }
                 owners = forwards.remove(at: index).owners
             }
         }
 
         let pipe = Pipe()
         let row = Forward(core: remote.id, remotePort: port, target: name, owners: owners,
-                          control: pipe.fileHandleForWriting, pending: opening.map { (owner, $0) })
+                          control: pipe.fileHandleForWriting, pending: pending)
         forwards.append(row)
         // The child owns the listener. Closing the last writer ends it even if the app crashes.
         Task.detached { [weak self, executable, input = pipe.fileHandleForReading, id = row.id, core = remote.id] in
@@ -126,7 +136,10 @@ final class WorkspacePorts {
 
     private func receive(_ event: Event?, id: UUID) {
         guard let i = forwards.firstIndex(where: { $0.id == id }) else { return }
-        if case .failed = forwards[i].state { return }
+        switch forwards[i].state {
+        case .failed, .needsGrant, .needsPairing, .authorizing: return
+        default: break
+        }
         if event?.status == "reconnecting" {
             forwards[i].state = .reconnecting
         } else if event?.status == "forwarding", event?.remotePort == forwards[i].remotePort,
@@ -140,10 +153,117 @@ final class WorkspacePorts {
             if let url { openURL(url) }
         } else {
             try? forwards[i].control.close()
-            forwards[i].pending = nil
-            forwards[i].state = .failed(event?.message ?? "The forwarding helper stopped. Retry the connection.")
-            onFailure?(forwards[i].owners)
+            if event?.error == "Unknown target" {
+                forwards[i].state = .needsPairing
+            } else if event?.status == "needsGrant", let device = event?.deviceID,
+                      let key = event?.hostPubKey, !key.isEmpty {
+                forwards[i].state = .needsGrant(device: device, key: key)
+            } else {
+                forwards[i].state = .failed(event?.message ?? "The forwarding helper stopped. Retry the connection.")
+            }
+            onAttention?(forwards[i].owners)
         }
+    }
+
+    func approve(_ id: UUID, remote: HerdrRemote, owner: UUID) async {
+        guard !isAuthorizing, let mobile,
+              let i = forwards.firstIndex(where: { $0.id == id && $0.core == remote.id && $0.owners.contains(owner) })
+        else { return }
+        let row = forwards[i]
+        switch row.state {
+        case .needsPairing, .needsGrant: forwards[i].state = .authorizing
+        default: return
+        }
+        func active() -> Bool {
+            forwards.contains { $0.id == id && $0.owners.contains(owner) && $0.state == .authorizing }
+        }
+        var problem = "Could not reach the remote Santty server through this workspace."
+        do {
+            let status = try await mobile(remote.id, ["status"])
+            guard active() else { return }
+            struct Host: Decodable {
+                struct Relay: Decodable { let state: String }
+                let listening: Bool
+                let hostPubKey: String
+                let port: UInt16
+                let relay: Relay?
+            }
+            let host = try JSONDecoder().decode(Host.self, from: status)
+            problem = "Relay is offline. Check the remote machine’s Relay connection and retry."
+            guard host.listening, host.relay?.state == "connected" else { throw SetupError() }
+            problem = "The remote gateway port cannot be forwarded."
+            guard host.port != row.remotePort else { throw SetupError() }
+            switch row.state {
+            case .needsPairing:
+                problem = "Pairing failed. Check Relay on the remote machine and retry."
+                let data = try await mobile(remote.id, ["pair"])
+                guard active() else { return }
+                struct Pair: Decodable {
+                    struct Payload: Decodable { let hostPubKey: String }
+                    let payload: Payload
+                }
+                guard try JSONDecoder().decode(Pair.self, from: data).payload.hostPubKey == host.hostPubKey
+                else { throw SetupError() }
+                try await Self.pair(executable: executable, target: row.target, data: data)
+            case .needsGrant(let device, let key):
+                problem = "The remote identity changed. Check the Relay target."
+                guard host.hostPubKey == key else { throw SetupError() }
+                problem = "Could not update the paired device’s allowed ports. Retry to check access."
+                let args = ["ports", device.uuidString]
+                struct Grant: Decodable, Equatable {
+                    let deviceID: UUID
+                    let ports: [UInt16]
+                }
+                func grant(_ arguments: [String]) async throws -> Grant {
+                    let data = try await mobile(remote.id, arguments)
+                    return try JSONDecoder().decode(Grant.self, from: data)
+                }
+                let current = try await grant(args)
+                guard current.deviceID == device, active() else { throw SetupError() }
+                if !current.ports.contains(row.remotePort) {
+                    // The existing host API replaces the entire list. Refuse a stale snapshot.
+                    let ports = (current.ports + [row.remotePort]).sorted()
+                    guard ports.count <= 64, try await grant(args) == current, active(),
+                          try await grant(args + ports.map(String.init)) == Grant(deviceID: device, ports: ports)
+                    else { throw SetupError() }
+                }
+            default: return
+            }
+            guard active(), let index = forwards.firstIndex(where: { $0.id == id }) else { return }
+            forwards[index].state = row.state
+            forward(row.remotePort, remote: remote, owner: owner, target: row.target)
+            if row.state == .needsPairing {
+                for other in forwards where other.core == remote.id && other.target == row.target
+                    && other.state == .needsPairing {
+                    if let existingOwner = other.owners.first {
+                        forward(other.remotePort, remote: remote, owner: existingOwner, target: other.target)
+                    }
+                }
+            }
+        } catch {
+            guard let index = forwards.firstIndex(where: { $0.id == id }) else { return }
+            forwards[index].state = .failed(problem)
+            onAttention?(forwards[index].owners)
+        }
+    }
+
+    private struct SetupError: Error {}
+
+    private static func pair(executable: URL, target: String, data: Data) async throws {
+        try await Task.detached {
+            let task = Process()
+            let input = Pipe()
+            task.executableURL = executable
+            task.arguments = ["target", "add", "--relay", "--", target]
+            task.standardInput = input
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            try task.run()
+            try input.fileHandleForWriting.write(contentsOf: data)
+            try input.fileHandleForWriting.close()
+            task.waitUntilExit()
+            guard task.terminationStatus == 0 else { throw SetupError() }
+        }.value
     }
 
     func cancelOpen(owner: UUID) {
@@ -152,6 +272,8 @@ final class WorkspacePorts {
 
     func stop(owner: UUID, id: UUID? = nil) {
         for i in forwards.indices.reversed() where id == nil || forwards[i].id == id {
+            guard forwards[i].owners.contains(owner) else { continue }
+            if forwards[i].state == .authorizing { forwards[i].state = .failed("Setup interrupted. Retry to check access.") }
             if forwards[i].pending?.owner == owner { forwards[i].pending = nil }
             forwards[i].owners.remove(owner)
             if forwards[i].owners.isEmpty { try? forwards.remove(at: i).control.close() }

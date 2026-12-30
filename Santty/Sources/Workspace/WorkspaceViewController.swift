@@ -400,7 +400,11 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         configureAgents()
         rootView.toolbarView.portsButton.target = self
         rootView.toolbarView.portsButton.action = #selector(showPorts(_:))
-        ports.onFailure = { [weak self] owners in
+        ports.mobile = { [weak self] core, arguments in
+            guard let self else { throw CancellationError() }
+            return try await self.herdrCoreClient.workspaceMobile(core: core, arguments: arguments)
+        }
+        ports.onAttention = { [weak self] owners in
             guard let self, owners.contains(self.localWorkspaceID) else { return }
             self.presentPorts()
         }
