@@ -162,6 +162,9 @@ final class NativeAgentsPhase4Tests: XCTestCase {
         XCTAssertEqual(pane.state.permissionMode, .fullAccess)
         await pane.switchProviderAsync(to: .hermes, modelID: "unapproved")
         XCTAssertEqual(pane.state.permissionMode, .ask)
+        XCTAssertEqual(pane.state.availablePermissionModes, NativeAgentPermissionMode.allCases)
+        pane.selectPermissionMode(.fullAccess)
+        XCTAssertEqual(store.resolvedDefaultPermissionMode(for: .hermes), .fullAccess)
         XCTAssertNil(store.lastUsedModelSelection(for: .hermes))
         XCTAssertNil(pane.restorationSnapshot.modelID)
         pane.state.apply(.approvalRequested(.init(id: "model", toolCallID: nil, title: "Switch?", detail: nil,
@@ -1272,6 +1275,13 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             adapterFactory: { _ in nil }
         )
         XCTAssertEqual(pane1.state.permissionMode, .auto)
+        pane1.state.apply(.sessionReady(
+            sessionID: "agy", serverName: nil, serverVersion: nil,
+            capabilities: .init(supportsPermissionModes: true, supportedPermissionModes: [.ask, .autoEdit]),
+            models: [], selectedModelID: nil, selectedReasoningEffort: nil
+        ))
+        XCTAssertEqual(pane1.state.availablePermissionModes, [.ask, .autoEdit, .auto, .fullAccess])
+        XCTAssertEqual(pane1.state.permissionMode, .auto)
 
         pane1.selectPermissionMode(.fullAccess)
         XCTAssertEqual(reloaded.lastUsedPermissionMode(for: .antigravity), .fullAccess)
@@ -1437,6 +1447,14 @@ final class NativeAgentsPhase4Tests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(pane.state.selectedModelID, "gemini-4-carbon")
+
+        // The live adapter advertises no permission modes.
+        pane.selectPermissionMode(.fullAccess)
+        for _ in 0..<100 where pane.state.permissionMode != .fullAccess || settingsStore.lastUsedPermissionMode(for: .antigravity) != .fullAccess {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(pane.state.permissionMode, .fullAccess)
+        XCTAssertEqual(settingsStore.lastUsedPermissionMode(for: .antigravity), .fullAccess)
 
         // User chooses a non-default model + reasoning.
         pane.selectModel("gemini-4-neon", reasoningEffort: "high")

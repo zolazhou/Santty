@@ -29,8 +29,8 @@ with Daemon() as d:
     snap = a.call("session.ensure", params)["snapshot"]
     caps = snap["capabilities"]
     assert caps["supportsImageInput"] and caps["supportsResume"] and caps["supportsModelSelection"]
-    assert caps["supportedPermissionModes"] == ["ask", "autoEdit"]
-    assert snap["permissionMode"] == "ask" and (d.home / "mode").read_text() == "default"
+    assert caps["supportedPermissionModes"] == ["ask", "autoEdit", "auto", "fullAccess"]
+    assert snap["permissionMode"] == "fullAccess" and (d.home / "mode").read_text() == "default"
     assert snap["selectedModelID"] == "provider:base"
     a.call("session.subscribe", d.id)
     a.call("session.setPermissionMode", dict(**d.id, mode="autoEdit"))
@@ -67,6 +67,7 @@ with Daemon() as d:
     assert (d.home / "closed").exists()
     d.stop()
     a = d.start()
+    params["permissionMode"] = "ask"
     (d.home / "offline").touch()
     assert "error" in a.reply(a.send("session.ensure", params))
     (d.home / "offline").unlink()

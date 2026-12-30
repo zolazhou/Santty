@@ -116,13 +116,11 @@ final class NativeAgentSettingsStore: ObservableObject {
     }
 
     func lastUsedPermissionMode(for providerID: NativeAgentProviderID) -> NativeAgentPermissionMode? {
-        if providerID == .hermes { return .ask }
-        return lastUsedPermissionModesByProvider[providerID.rawValue]
+        lastUsedPermissionModesByProvider[providerID.rawValue] ?? (providerID == .hermes ? .ask : nil)
     }
 
     func resolvedDefaultPermissionMode(for providerID: NativeAgentProviderID) -> NativeAgentPermissionMode {
-        if providerID == .hermes { return .ask }
-        return lastUsedPermissionModesByProvider[providerID.rawValue]
+        lastUsedPermissionMode(for: providerID)
             ?? lastUsedPermissionMode
             ?? .ask
     }

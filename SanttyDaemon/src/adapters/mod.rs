@@ -1,6 +1,7 @@
 //! NDJSON codecs for one provider process. The caller owns its lifetime.
 //! One reader per process. Correlate responses independently from provider requests.
 mod interaction;
+mod permissions;
 pub mod platform;
 mod stream;
 pub mod subscription_monitor;
@@ -48,6 +49,8 @@ pub struct Adapter {
     selected: Option<String>,
     effort: Option<String>,
     mode: NativeAgentPermissionMode,
+    native_mode: Option<NativeAgentPermissionMode>,
+    workspace: std::path::PathBuf,
     resume: Option<String>,
     pub resumed: bool,
     pending: HashMap<String, Value>,
@@ -62,31 +65,6 @@ pub struct Adapter {
 
 fn string(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
-}
-
-fn acp_mode_id<'a>(modes: &'a [Value], mode: &NativeAgentPermissionMode) -> Option<&'a str> {
-    use NativeAgentPermissionMode::*;
-    let names: &[&str] = match mode {
-        Ask => &["default", "ask"],
-        AutoEdit => &["acceptEdits", "autoEdit", "accept-edits", "accept_edits"],
-        Auto => &["auto"],
-        FullAccess => &["bypassPermissions", "fullAccess", "yolo"],
-    };
-    modes
-        .iter()
-        .filter_map(|m| m["id"].as_str())
-        .find(|id| names.contains(id))
-}
-
-pub fn supported_mode(
-    choices: &[NativeAgentPermissionMode],
-    requested: NativeAgentPermissionMode,
-) -> NativeAgentPermissionMode {
-    if choices.is_empty() || choices.contains(&requested) {
-        requested
-    } else {
-        NativeAgentPermissionMode::Ask
-    }
 }
 
 impl Adapter {
@@ -113,6 +91,8 @@ impl Adapter {
             selected: None,
             effort: None,
             mode: NativeAgentPermissionMode::Ask,
+            native_mode: None,
+            workspace: Default::default(),
             resume: None,
             resumed: false,
             pending: HashMap::new(),
@@ -161,10 +141,6 @@ impl Adapter {
         self.mode = mode;
         self.skills = skills;
     }
-    pub fn permission_mode(&self) -> NativeAgentPermissionMode {
-        self.mode.clone()
-    }
-
     pub fn model_pending(&self) -> bool {
         self.pending_model.is_some()
     }
@@ -397,24 +373,13 @@ impl Adapter {
         }
         let acp = matches!(self.kind, Kind::Acp);
         let codex = matches!(self.kind, Kind::CodexAppServer);
-        let (session, name, server_version, modes) = match self.kind {
+        let (session, name, server_version) = match self.kind {
             Kind::Acp => {
                 let info = &self.init["agentInfo"];
                 (
                     string(&self.session["sessionId"]),
                     string(&info["name"]),
                     string(&info["version"]),
-                    match self.session["modes"]["availableModes"].as_array() {
-                        Some(modes) => [Ask, AutoEdit, Auto, FullAccess]
-                            .into_iter()
-                            .filter(|mode| !self.hermes || matches!(mode, Ask | AutoEdit))
-                            .filter(|mode| acp_mode_id(modes, mode).is_some())
-                            .collect(),
-                        // Hermes modes control edits only. "dont_ask" never means
-                        // unrestricted shell access, even on older releases.
-                        None if self.hermes => vec![Ask],
-                        None => vec![Ask, AutoEdit, FullAccess],
-                    },
                 )
             }
             Kind::CodexAppServer => {
@@ -438,7 +403,6 @@ impl Adapter {
                     string(&self.session["thread"]["id"]),
                     Some("Codex App Server".into()),
                     string(&self.init["userAgent"]),
-                    vec![Ask, AutoEdit, Auto, FullAccess],
                 )
             }
             Kind::PiRPC => {
@@ -461,13 +425,12 @@ impl Adapter {
                         .or_else(|| string(&self.session["sessionId"])),
                     Some("pi RPC".into()),
                     None,
-                    vec![],
                 )
             }
         };
         // Set the policy before a model pick can enter interactive approval.
-        self.set_mode(supported_mode(&modes, self.mode.clone()))
-            .await?;
+        self.workspace = cwd.into();
+        self.set_mode(self.mode.clone()).await?;
         if acp {
             let current = self
                 .selected
@@ -508,8 +471,8 @@ impl Adapter {
                 supportsSessionList: codex,
                 supportsImageInput: codex || caps["promptCapabilities"]["image"] == true,
                 supportsModelSelection: !self.models.is_empty(),
-                supportsPermissionModes: !modes.is_empty(),
-                supportedPermissionModes: modes,
+                supportsPermissionModes: true,
+                supportedPermissionModes: vec![Ask, AutoEdit, Auto, FullAccess],
                 supportsSteering: !acp,
                 supportsSlashCommands: acp,
             },

@@ -464,15 +464,22 @@ pub(super) fn apply(c: &mut AgentThreadCoreState, e: &Event) {
             }
         }
         ApprovalRequested { _0: r } | ApprovalAutoApproved { _0: r, .. } => {
-            c.pendingApprovals.push(r.clone());
+            let resolution = if let ApprovalAutoApproved { decision, .. } = e {
+                Some(decision.clone())
+            } else {
+                c.pendingApprovals.push(r.clone());
+                None
+            };
             // ACP may request permission for a model switch between turns.
             if let Some(t) = c.turns.last_mut()
                 && matches!(t.status, Status::Running {} | Status::WaitingApproval {})
             {
-                t.status = Status::WaitingApproval {};
+                if resolution.is_none() {
+                    t.status = Status::WaitingApproval {};
+                }
                 t.items.push(Item::Approval {
                     request: r.clone(),
-                    resolution: None,
+                    resolution,
                 })
             }
         }

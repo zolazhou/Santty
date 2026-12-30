@@ -1629,7 +1629,7 @@ private final class AgentPermissionPickerView: NSView {
     }
 
     init(currentMode: NativeAgentPermissionMode, modes: [NativeAgentPermissionMode], providerID: NativeAgentProviderID?) {
-        let resolvedModes = modes.isEmpty ? NativeAgentPermissionMode.standardWithoutAuto : modes
+        let resolvedModes = modes.isEmpty ? NativeAgentPermissionMode.allCases : modes
         self.modes = resolvedModes
         self.activeMode = currentMode
         self.selectedIndex = resolvedModes.firstIndex(of: currentMode) ?? 0

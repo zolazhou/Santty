@@ -59,7 +59,7 @@ impl Adapter {
                         })
                     })
                     .collect();
-                if options.is_empty() {
+                if options.is_empty() && !matches!(self.kind, Kind::Acp) {
                     options = vec![
                         AgentApprovalOption {
                             id: if pi { "confirm" } else { "accept" }.into(),
@@ -209,7 +209,18 @@ impl Adapter {
             }
         };
         self.pending.insert(id, msg);
-        Ok(Some(event))
+        match event {
+            Event::ApprovalRequested { _0: request }
+                if let Some(decision) = self.automatic_decision(&request) =>
+            {
+                self.approve(&request.id, &decision).await?;
+                Ok(Some(Event::ApprovalAutoApproved {
+                    _0: request,
+                    decision,
+                }))
+            }
+            _ => Ok(Some(event)),
+        }
     }
     pub async fn approve(&mut self, id: &str, choice: &AgentApprovalDecision) -> Result<()> {
         let msg = self.pending.get(id).context("Missing approval")?;

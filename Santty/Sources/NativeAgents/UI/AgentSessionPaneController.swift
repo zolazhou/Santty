@@ -1273,16 +1273,25 @@ final class AgentSessionPaneController: ScrollModePane {
 
     func selectPermissionMode(_ mode: NativeAgentPermissionMode) {
         guard !blocksActions else { return }
-        let allowed = state.availablePermissionModes
-        guard !allowed.isEmpty else { return }
-        let resolved = allowed.contains(mode) ? mode : (allowed.contains(.ask) ? .ask : allowed[0])
-        state.updatePermissionMode(resolved)
-        settingsStore.recordLastUsedPermissionMode(resolved, for: state.providerID)
-        onStatePersistChange?(id)
-        if subscription != nil {
-            let threadID = state.threadID
-            let service = sessionService
-            Task { try? await service.setPermissionMode(threadID: threadID, mode: resolved) }
+        guard subscription != nil else {
+            state.updatePermissionMode(mode)
+            settingsStore.recordLastUsedPermissionMode(mode, for: state.providerID)
+            onStatePersistChange?(id)
+            return
+        }
+
+        // A live session publishes the confirmed policy to every attached pane.
+        let threadID = state.threadID
+        let epoch = currentEpoch
+        Task { [weak self, sessionService] in
+            do {
+                try await sessionService.setPermissionMode(threadID: threadID, mode: mode)
+                guard let self, !self.isClosed, self.state.threadID == threadID, self.currentEpoch == epoch else { return }
+                self.settingsStore.recordLastUsedPermissionMode(mode, for: self.state.providerID)
+            } catch {
+                guard let self, !self.isClosed, self.state.threadID == threadID, self.currentEpoch == epoch else { return }
+                self.container.headerView.update(state: self.state, notice: error.localizedDescription)
+            }
         }
     }
 
@@ -2626,6 +2635,8 @@ final class AgentSessionPaneController: ScrollModePane {
             watchModelChange()
         }
         switch env.event {
+        case .permissionModeChanged:
+            onStatePersistChange?(id)
         case .modelChanged, .sessionReady, .providerSwitched:
             rememberConfirmedModel()
             if case let .modelChanged(model, effort, updated) = env.event {

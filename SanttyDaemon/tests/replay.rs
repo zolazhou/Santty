@@ -10,7 +10,7 @@ async fn replay_offline_provider_transcripts() -> Result<()> {
         "../../contracts/corpus/replay/adapter_transcripts.json"
     ))?;
     assert_eq!(fixtures.len(), 3);
-    for fixture in fixtures {
+    for mut fixture in fixtures {
         let kind = match fixture["adapter"].as_str().unwrap() {
             "acp" => Kind::Acp,
             "codex" => Kind::CodexAppServer,
@@ -48,6 +48,10 @@ async fn replay_offline_provider_transcripts() -> Result<()> {
         .await??;
         drop(adapter);
         assert!(child.wait().await?.success());
+        // The frozen Swift transcripts predate Santty's four provider-independent policies.
+        let caps = &mut fixture["expectedEvents"][0]["sessionReady"]["capabilities"];
+        caps["supportsPermissionModes"] = json!(true);
+        caps["supportedPermissionModes"] = json!(["ask", "autoEdit", "auto", "fullAccess"]);
         assert_eq!(
             json!(events),
             fixture["expectedEvents"],

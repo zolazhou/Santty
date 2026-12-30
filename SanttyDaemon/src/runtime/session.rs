@@ -1,7 +1,6 @@
 use super::*;
 use AgentConnectionState as Connection;
 use manager::{Call, Lease};
-use santtyd::adapters::supported_mode;
 use tokio::process::{Child, Command};
 
 struct Provider {
@@ -474,14 +473,18 @@ impl Session {
             }
             "session.setPermissionMode" => {
                 let p: DaemonSetPermissionModeParams = parse(v)?;
-                let mode = supported_mode(&self.core.capabilities.supportedPermissionModes, p.mode);
                 timeout(
                     Duration::from_secs(10),
-                    self.adapter()?.set_mode(mode.clone()),
+                    self.adapter()?.set_mode(p.mode.clone()),
                 )
                 .await??;
-                self.record(Event::PermissionModeChanged { _0: mode })
+                self.record(Event::PermissionModeChanged { _0: p.mode })
                     .await?;
+                for request in self.core.pendingApprovals.clone() {
+                    if let Some(choice) = self.adapter()?.automatic_decision(&request) {
+                        self.answer(request.id, Some(choice), None, false).await?;
+                    }
+                }
             }
             "approval.respond" => {
                 let p: DaemonApprovalRespondParams = parse(v)?;
@@ -794,7 +797,6 @@ impl Session {
             skills,
         );
         let ready = adapter.start(&self.core.workingDirectory, VERSION).await?;
-        self.core.permissionMode = adapter.permission_mode();
         Ok((
             Provider {
                 child,

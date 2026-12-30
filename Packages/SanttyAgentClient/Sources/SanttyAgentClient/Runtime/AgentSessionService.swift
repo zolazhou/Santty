@@ -91,7 +91,7 @@ public struct AgentSessionEnsureRequest: Codable, Sendable, Equatable {
         self.resumeSessionID = resumeSessionID
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
-        self.permissionMode = launchSpec.providerID == .hermes && permissionMode != .autoEdit ? .ask : permissionMode
+        self.permissionMode = permissionMode
         self.initialThread = initialThread
     }
 }
@@ -203,7 +203,7 @@ public struct AgentSessionSwitchProviderRequest: Codable, Sendable, Equatable {
         self.launchSpec = launchSpec
         self.modelID = modelID
         self.reasoningEffort = reasoningEffort
-        self.permissionMode = launchSpec.providerID == .hermes && permissionMode != .autoEdit ? .ask : permissionMode
+        self.permissionMode = permissionMode
     }
 }
 

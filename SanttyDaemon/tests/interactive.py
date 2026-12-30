@@ -38,6 +38,9 @@ for line in sys.stdin:
         if method == "session/load":
             assert req["params"]["sessionId"] == "sid"
             open("resumed", "w").close()
+        if os.path.exists("no-modes"):
+            reply({"sessionId": "sid"})
+            continue
         reply({"sessionId": "sid", "models": {"availableModels": [{"modelId": "test"}]},
                "modes": {"currentModeId": "default", "availableModes": [
                    {"id": m} for m in ("default", "accept-edits", "auto", "plan")]}})
@@ -98,6 +101,18 @@ for line in sys.stdin:
             sys.exit(2)
         elif text == "hold":
             continue
+        elif text.startswith("check:"):
+            _, action, *command = text.split(":", 2)
+            tool = {"kind": action, "rawInput": {"Path": "src/new.swift"}}
+            if action == "execute":
+                tool["rawInput"] = {"CommandLine": command[0] if command else "pnpm test"}
+            elif action == "bypass":
+                tool = {"kind": "execute", "rawInput": {"CommandLine": command[0], "BypassSandbox": True}}
+            options = [{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                       {"optionId": "permanent", "name": "Always", "kind": "allow_always"},
+                       {"optionId": "once-42", "name": "Allow", "kind": "allow_once"}]
+            send(id=74, method="session/request_permission", params={
+                "sessionId": "sid", "toolCall": tool, "options": options})
         elif text.endswith("ask"):
             if kind == "acp":
                 send(id=71, method="session/request_permission", params={
@@ -115,6 +130,9 @@ for line in sys.stdin:
             finish()
     elif method in ("abort", "turn/interrupt", "session/cancel"):
         finish(True)
+    elif req.get("id") == 74:
+        assert req["result"]["outcome"] == {"outcome": "selected", "optionId": "once-42"}
+        finish()
     elif req.get("id") in (71, "confirm"):
         if kind == "piRPC":
             assert req["confirmed"]

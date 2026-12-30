@@ -196,20 +196,6 @@ impl Adapter {
             model: updated,
         }))
     }
-    pub async fn set_mode(&mut self, mode: NativeAgentPermissionMode) -> Result<()> {
-        if matches!(self.kind, Kind::Acp)
-            && let Some(modes) = self.session["modes"]["availableModes"].as_array()
-        {
-            let id = acp_mode_id(modes, &mode).context("Unsupported mode")?;
-            self.request(
-                "session/set_mode",
-                json!({"sessionId":self.session["sessionId"],"modeId":id}),
-            )
-            .await?;
-        }
-        self.mode = mode;
-        Ok(())
-    }
     // Read exactly one line per poll. FramedRead preserves incomplete input
     // across concurrent calls, cancellation, and subscription changes.
     pub async fn next_event(&mut self) -> Result<Option<Event>> {

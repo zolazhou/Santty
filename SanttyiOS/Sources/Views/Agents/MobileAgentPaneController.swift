@@ -379,7 +379,6 @@ final class MobileAgentPaneController {
 
     private func applySnapshot(_ snapshot: AgentThreadCoreState) {
         state = snapshot
-        state.validatePermissionMode()
         providerID = state.providerID
         if providerID == .hermes, !state.isBusy, state.hasPendingInteraction {
             watchModelChange()

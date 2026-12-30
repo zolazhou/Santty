@@ -39,7 +39,7 @@ public enum NativeAgentPermissionMode: String, Codable, Sendable, CaseIterable, 
     }
 
     public func subtitle(for provider: NativeAgentProviderID?) -> String {
-        guard provider == .hermes else { return subtitle }
+        guard provider == .hermes, self == .ask || self == .autoEdit else { return subtitle }
         return self == .autoEdit ? "Allow safe workspace and temporary edits" : "Ask before edits. Hermes checks commands."
     }
 
@@ -51,9 +51,6 @@ public enum NativeAgentPermissionMode: String, Codable, Sendable, CaseIterable, 
         case .fullAccess: "Run without prompting"
         }
     }
-
-    /// Standard permission modes for providers that do not advertise native Auto review.
-    public static let standardWithoutAuto: [NativeAgentPermissionMode] = [.ask, .autoEdit, .fullAccess]
 }
 
 public struct NativeAgentCapabilities: Codable, Sendable, Equatable {
@@ -84,15 +81,6 @@ public struct NativeAgentCapabilities: Codable, Sendable, Equatable {
         self.supportedPermissionModes = supportedPermissionModes
         self.supportsSteering = supportsSteering
         self.supportsSlashCommands = supportsSlashCommands
-    }
-
-    /// Ordered permission modes supported by this provider session.
-    public var effectivePermissionModes: [NativeAgentPermissionMode] {
-        guard supportsPermissionModes else { return [] }
-        if !supportedPermissionModes.isEmpty {
-            return NativeAgentPermissionMode.allCases.filter { supportedPermissionModes.contains($0) }
-        }
-        return NativeAgentPermissionMode.standardWithoutAuto
     }
 }
 

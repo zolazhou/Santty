@@ -164,17 +164,13 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         self.updatedAt = now
         self.providerID = providerID
         self.workingDirectory = workingDirectory
-        self.permissionMode = providerID == .hermes ? .ask : permissionMode
+        self.permissionMode = permissionMode
     }
 
     public var pendingHandoffFrom: NativeAgentProviderID? { pendingHandoff?.fromProvider }
 
     public var isBusy: Bool {
         turns.last?.status.isActive == true
-    }
-
-    public mutating func validatePermissionMode() {
-        if providerID == .hermes, !availablePermissionModes.contains(permissionMode) { permissionMode = .ask }
     }
 
     public var isReady: Bool {
@@ -187,17 +183,7 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     }
 
     public var availablePermissionModes: [NativeAgentPermissionMode] {
-        if providerID == .hermes {
-            guard isReady, capabilities.supportsPermissionModes else { return [] }
-            return [.ask, .autoEdit].filter { capabilities.supportedPermissionModes.contains($0) }
-        }
-        if case .ready = connectionState {
-            return capabilities.effectivePermissionModes
-        }
-        if capabilities.supportsPermissionModes {
-            return capabilities.effectivePermissionModes
-        }
-        return providerID == .pi ? [] : NativeAgentPermissionMode.allCases
+        NativeAgentPermissionMode.allCases
     }
 
     public var conversationTitle: String? {
@@ -274,7 +260,6 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
     }
 
     public mutating func updatePermissionMode(_ mode: NativeAgentPermissionMode) -> Bool {
-        if providerID == .hermes && !availablePermissionModes.contains(mode) { return false }
         guard permissionMode != mode else { return false }
         permissionMode = mode
         revision &+= 1
@@ -402,7 +387,6 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
         updatedAt = persisted.summary.updatedAt
         isPinned = persisted.summary.isPinned
         providerID = persisted.summary.activeProviderID
-        if providerID == .hermes { permissionMode = .ask }
         if !persisted.summary.workingDirectory.isEmpty {
             workingDirectory = persisted.summary.workingDirectory
         }
@@ -506,7 +490,6 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
 
     public mutating func resetForNewThread() {
         threadID = UUID()
-        if providerID == .hermes { permissionMode = .ask }
         forkOrigin = nil
         title = "New Chat"
         let now = Date()
@@ -550,11 +533,6 @@ public struct AgentThreadCoreState: Codable, Sendable, Equatable {
             self.serverVersion = serverVersion
             self.capabilities = capabilities
             self.connectionState = .ready(sessionID: sessionID)
-            let supportedModes = availablePermissionModes
-            validatePermissionMode()
-            if providerID != .hermes, !supportedModes.isEmpty, !supportedModes.contains(self.permissionMode) {
-                self.permissionMode = supportedModes.contains(.ask) ? .ask : supportedModes[0]
-            }
             self.availableModels = models
             if selectedModelID != nil || providerID == .hermes {
                 self.selectedModelID = selectedModelID
@@ -1201,7 +1179,6 @@ public final class AgentThreadState {
     public func applyRuntimeSnapshot(_ snapshot: AgentThreadCoreState) {
         let nextRevision = max(core.revision &+ 1, snapshot.revision)
         core = snapshot
-        core.validatePermissionMode()
         core.revision = nextRevision
         onChange?()
     }

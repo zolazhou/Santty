@@ -9,8 +9,8 @@ with Daemon() as d:
     one = a.send("session.ensure", request)
     two = b.send("session.ensure", request)
     info = a.reply(one)["result"]
-    assert info["snapshot"]["permissionMode"] == "ask"
-    assert info["snapshot"]["capabilities"]["supportedPermissionModes"] == ["ask", "autoEdit", "auto"]
+    assert info["snapshot"]["permissionMode"] == "fullAccess"
+    assert info["snapshot"]["capabilities"]["supportedPermissionModes"] == ["ask", "autoEdit", "auto", "fullAccess"]
     assert (d.home / "mode").read_text() == "default"
     assert b.reply(two)["result"]["epoch"] == info["epoch"]
     assert (d.home / "starts").read_text() == "acp\n"

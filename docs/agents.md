@@ -19,16 +19,32 @@ override applies only to local sessions.
 Cold starts can take about 20 seconds. If probing fails, retry or switch to
 Hermes with its default model.
 
-Hermes starts in **Ask**. When advertised by the session, **Auto Edit**
-(`accept_edits`) allows non-sensitive edits in the workspace and temporary
-directories. Sensitive paths still require approval. Hermes manages command
-approvals. A model change can ask for approval at startup, on resume, or
-between messages. The selected model stays unchanged until confirmed. If
-the session disconnects or fails to resume, retry the same thread.
-
 An installed ACP adapter with the same ID supplies its own command and arguments
 unless you set an explicit executable path. Remote workspaces use programs
 installed on the remote host.
+
+### Permissions
+
+Every agent pane offers four Santty policies. Use `santtyd` 1.5.17 or later
+on the host. Santty uses the agent’s matching mode when available and handles
+approval requests itself when the agent lacks that mode.
+
+- **Ask** prompts for approval.
+- **Auto Edit** approves workspace edits and asks about shell commands.
+- **Auto** lets the agent review routine actions. Without native review,
+  Santty allows workspace reads, searches, edits and thinking. Antigravity
+  can also forward routine actions in native Auto. Santty reviews those
+  requests and allows simple read-only workspace queries such as `ls`,
+  `find` and `rg`. Commands with unclear scope still need approval.
+- **Full Access** answers permission requests automatically, including pending
+  requests. Santty prefers a one-time Allow. Questions and forms still need answers.
+
+Santty can only review actions that the agent submits for approval.
+Hermes defaults to **Ask** on first use. Its native **Auto Edit** also allows
+non-sensitive temporary edits. A Hermes model change may request permission
+at startup, on resume or between messages. The selected model changes only
+after Hermes confirms the switch. If the session disconnects or fails to
+resume, retry the same thread.
 
 ## Herdr agent tracking
 

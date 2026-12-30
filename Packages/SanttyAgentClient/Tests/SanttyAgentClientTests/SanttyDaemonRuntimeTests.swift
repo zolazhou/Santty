@@ -267,16 +267,16 @@ final class SanttyDaemonRuntimeTests: XCTestCase {
         var state = AgentThreadCoreState(providerID: .codex, workingDirectory: "/tmp", permissionMode: .fullAccess)
         XCTAssertTrue(state.prepareProviderSwitch(to: .hermes))
         XCTAssertEqual(state.permissionMode, .ask)
-        XCTAssertTrue(state.availablePermissionModes.isEmpty)
+        XCTAssertEqual(state.availablePermissionModes, NativeAgentPermissionMode.allCases)
         XCTAssertEqual(AgentSessionSwitchProviderRequest(threadID: state.threadID, launchSpec: spec,
-                                                         permissionMode: .fullAccess).permissionMode, .ask)
+                                                         permissionMode: .fullAccess).permissionMode, .fullAccess)
         state.apply(.sessionReady(sessionID: "original", serverName: "hermes-agent", serverVersion: nil,
                                   capabilities: .init(supportsResume: true, supportsPermissionModes: true,
                                                       supportedPermissionModes: [.ask, .autoEdit, .fullAccess]),
                                   models: [.init(id: "new"), .init(id: "old")],
                                   selectedModelID: "old", selectedReasoningEffort: nil))
-        XCTAssertEqual(state.availablePermissionModes, [.ask, .autoEdit])
-        XCTAssertFalse(state.updatePermissionMode(.fullAccess))
+        XCTAssertEqual(state.availablePermissionModes, NativeAgentPermissionMode.allCases)
+        XCTAssertTrue(state.updatePermissionMode(.fullAccess))
         XCTAssertTrue(state.updatePermissionMode(.autoEdit))
         var change = HermesModelChange()
         let request = AgentApprovalRequest(id: "1", toolCallID: nil, title: "Switch?", detail: nil, kind: .other,
