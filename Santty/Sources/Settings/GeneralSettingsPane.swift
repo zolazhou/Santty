@@ -10,6 +10,7 @@ struct GeneralSettingsPane: View {
     @State private var installed = CLIInstaller.isInstalled()
     @State private var confirming = false
     @State private var automaticallyChecksForUpdates = AppUpdater.shared.automaticallyChecksForUpdates
+    @AppStorage(MarkdownPreviewPanel.preferenceKey) private var previewMarkdown = true
 
     var body: some View {
         Form {
@@ -46,6 +47,10 @@ struct GeneralSettingsPane: View {
                             }
                             .settingsTarget("Automatically check for updates")
                     }
+                }
+                Section("File Links") {
+                    Toggle("Preview Markdown files in Santty", isOn: $previewMarkdown)
+                        .settingsTarget("Preview Markdown files in Santty")
                 }
                 Section("Command Line") {
                     installer

@@ -636,7 +636,11 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(Set(tiles.map { $0.frame.minY }).count, 1)
         defer { AgentImagePreviewController.shared.dismiss() }
         XCTAssertTrue(try XCTUnwrap(tiles.dropFirst().first).accessibilityPerformPress())
-        let panel = try XCTUnwrap(window.childWindows?.first?.contentView)
+        let preview = try XCTUnwrap(AgentImagePreviewController.shared.panel)
+        XCTAssertNil(preview.parent)
+        XCTAssertTrue(preview.styleMask.contains([.fullSizeContentView, .closable, .resizable]))
+        XCTAssertTrue(preview.titlebarAppearsTransparent)
+        let panel = try XCTUnwrap(preview.contentView?.subviews.first)
         panel.layoutSubtreeIfNeeded()
         let sidebar = try XCTUnwrap(panel.subviews.compactMap { $0 as? NSScrollView }.first)
         let strip = try XCTUnwrap(sidebar.documentView).subviews.compactMap { $0 as? AgentImageThumbnailTile }
@@ -644,6 +648,7 @@ final class AgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(strip.filter(\.isSelected).first?.accessibilityLabel(), "修复后")
         XCTAssertTrue(try XCTUnwrap(strip.first).accessibilityPerformPress())
         XCTAssertEqual(strip.filter(\.isSelected).first?.accessibilityLabel(), "input.png")
+        XCTAssertEqual(preview.title, "input.png · 1 / 4")
         AgentImagePreviewController.shared.step(by: 1)
         XCTAssertEqual(strip.filter(\.isSelected).first?.accessibilityLabel(), "Progress")
 
@@ -715,7 +720,7 @@ final class AgentActivityTimelineTests: XCTestCase {
             XCTFail("Expected userMessage row for image-only turn")
         }
 
-        // Lightbox presents over a window and dismisses cleanly on Esc
+        // The independent preview handles Esc in its own window.
         let hostWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
             styleMask: [.titled, .closable],
@@ -730,20 +735,21 @@ final class AgentActivityTimelineTests: XCTestCase {
             onDismiss: { dismissed = true }
         )
         XCTAssertTrue(AgentImagePreviewController.shared.isPresented)
+        let preview = try XCTUnwrap(AgentImagePreviewController.shared.panel)
 
         let escEvent = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
             modifierFlags: [],
             timestamp: 0,
-            windowNumber: hostWindow.windowNumber,
+            windowNumber: preview.windowNumber,
             context: nil,
             characters: "\u{1B}",
             charactersIgnoringModifiers: "\u{1B}",
             isARepeat: false,
             keyCode: 53
         ))
-        hostWindow.childWindows?.first?.keyDown(with: escEvent)
+        preview.sendEvent(escEvent)
         XCTAssertFalse(AgentImagePreviewController.shared.isPresented)
         XCTAssertTrue(dismissed)
     }
@@ -1513,7 +1519,9 @@ final class AgentActivityTimelineTests: XCTestCase {
         summaryCell.triggerReview(fileIndex: 1)
         let review = try XCTUnwrap(controller.activeDiffReviewController)
         XCTAssertTrue(review.isShown)
-        XCTAssertEqual(review.panelFrameForTesting, hostWindow.frame)
+        let preview = try XCTUnwrap(review.contentView.window as? PreviewPanel)
+        XCTAssertTrue(preview.owner === hostWindow)
+        XCTAssertNil(preview.parent)
         XCTAssertEqual(review.selectedFileIndex, 1)
         XCTAssertTrue(review.contentView.isDiffViewerVisible)
         XCTAssertFalse(review.contentView.isEmptyPlaceholderVisible)
@@ -1540,8 +1548,9 @@ final class AgentActivityTimelineTests: XCTestCase {
         review.zoom(by: nil)
         XCTAssertEqual(review.contentView.currentTypography.baseFontSize, AgentPaneTypography.defaultBaseFontSize)
 
-        // Closing panel cleans up controller state
-        review.close(restoreFocus: true)
+        let close = try XCTUnwrap(preview.contentView?.subviews.compactMap { $0 as? NSButton }
+            .first { $0.accessibilityLabel() == "Close preview" })
+        close.performClick(nil)
         XCTAssertFalse(review.isShown)
         XCTAssertNil(controller.activeDiffReviewController)
     }

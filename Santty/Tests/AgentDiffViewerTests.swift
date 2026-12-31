@@ -300,7 +300,7 @@ final class AgentDiffViewerTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(headerLeftEdge.2 - headerMiddle.2), 4, "Header left edge \(headerLeftEdge) should match header \(headerMiddle)")
     }
 
-    // MARK: - Review Panel Folder Tree, Filter, Resizable Sidebar, Fullscreen & Lazygit Keys
+    // MARK: - Review Panel Folder Tree, Filter, Resizable Sidebar & Lazygit Keys
 
     func testReviewFileTreeBuildsLazygitHierarchyWithPathCompressionAndCollapse() {
         let files: [AgentTurnFileChange] = [
@@ -374,7 +374,7 @@ final class AgentDiffViewerTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewControllerFullscreenResizeFilterAndLazygitKeyboardNavigation() throws {
+    func testReviewControllerWindowResizeFilterAndLazygitKeyboardNavigation() throws {
         let longPatch = ([
             "--- a/src/long.swift",
             "+++ b/src/long.swift",
@@ -409,8 +409,18 @@ final class AgentDiffViewerTests: XCTestCase {
         controller.show(in: parentWindow)
         controller.contentView.layoutSubtreeIfNeeded()
 
-        // 1. Fullscreen over parent window frame (like image viewer)
-        XCTAssertEqual(controller.panelFrameForTesting, parentWindow.frame)
+        // 1. Moving and resizing the preview leaves the workspace alone.
+        let preview = try XCTUnwrap(controller.contentView.window as? PreviewPanel)
+        XCTAssertNil(preview.parent)
+        XCTAssertTrue(preview.styleMask.contains([.fullSizeContentView, .closable, .resizable]))
+        XCTAssertTrue(preview.titlebarAppearsTransparent)
+        XCTAssertTrue(preview.titlebarAccessoryViewControllers.isEmpty)
+        let originalFrame = parentWindow.frame
+        let originalPreviewFrame = preview.frame
+        preview.setContentSize(NSSize(width: 920, height: 580))
+        preview.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.contentView.bounds.width, 920)
+        XCTAssertEqual(parentWindow.frame, originalFrame)
 
         // 2. Resizable sidebar clamps cleanly within bounds
         controller.contentView.setSidebarWidth(420)
@@ -418,7 +428,8 @@ final class AgentDiffViewerTests: XCTestCase {
         controller.contentView.setSidebarWidth(40)
         XCTAssertEqual(controller.contentView.currentSidebarWidth, 180)
         controller.contentView.setSidebarWidth(2000)
-        XCTAssertLessThanOrEqual(controller.contentView.currentSidebarWidth, floor(parentWindow.frame.width * 0.55))
+        XCTAssertLessThanOrEqual(controller.contentView.currentSidebarWidth, floor(preview.frame.width * 0.55))
+        preview.setFrame(originalPreviewFrame, display: false)
 
         // 3. Lazygit keyboard navigation: j/k switch files in tree order
         // Tree order: docs/readme.md (2), src/long.swift (0), src/other.swift (1)

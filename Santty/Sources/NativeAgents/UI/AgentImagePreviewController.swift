@@ -163,78 +163,6 @@ final class AgentImageThumbnailCache {
 // MARK: - Full-Size Image Lightbox Previewer (Esc / Click Backdrop to Close)
 
 @MainActor
-private final class AgentImageLightboxPanel: NSPanel {
-    var onDismissRequested: (() -> Void)?
-    var onStepImage: ((Int) -> Void)?
-    var onZoomStep: ((CGFloat) -> Void)?
-    var onResetZoom: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    override func cancelOperation(_ sender: Any?) {
-        onDismissRequested?()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if handleLightboxKeyEvent(event) {
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if handleLightboxKeyEvent(event) {
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    func handleLightboxKeyEvent(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags
-            .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .numericPad])
-
-        if event.keyCode == 53 { // Escape
-            onDismissRequested?()
-            return true
-        }
-        if mods.isEmpty, event.charactersIgnoringModifiers == " " {
-            onDismissRequested?()
-            return true
-        }
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
-            onDismissRequested?()
-            return true
-        }
-        if mods.isEmpty, event.keyCode == 123 { // Left arrow
-            onStepImage?(-1)
-            return true
-        }
-        if mods.isEmpty, event.keyCode == 124 { // Right arrow
-            onStepImage?(1)
-            return true
-        }
-        if mods.isEmpty || mods == .command || mods == .shift || mods == [.command, .shift] {
-            let ch = event.charactersIgnoringModifiers
-            if ch == "+" || ch == "=" {
-                onZoomStep?(1.25)
-                return true
-            }
-            if ch == "-" || ch == "_" {
-                onZoomStep?(1.0 / 1.25)
-                return true
-            }
-            if ch == "0" {
-                onResetZoom?()
-                return true
-            }
-        }
-        return false
-    }
-}
-
-@MainActor
 private final class AgentImageLightboxView: NSView {
     struct MermaidContext {
         let source: String
@@ -243,21 +171,19 @@ private final class AgentImageLightboxView: NSView {
         let renderedImage: NSImage
     }
 
-    private let backdropView = NSView()
     private let sidebar = NSScrollView()
     private let strip = FlippedContainerView()
     private var thumbnails: [AgentImageThumbnailTile] = []
     private var pendingSelection: Int?
     private let imageFrameView = NSView()
     private let imageView = NSImageView()
-    private let closeButton = NSButton(title: "", target: nil, action: nil)
     private let prevButton = NSButton(title: "", target: nil, action: nil)
     private let nextButton = NSButton(title: "", target: nil, action: nil)
-    private let captionPill = NSView()
-    private let captionLabel = NSTextField(labelWithString: "")
+    private(set) var previewTitle = ""
+    var previewActions: [NSButton] {
+        [zoomOutButton, zoomResetButton, zoomInButton, copyImageButton, copySVGButton, copyCodeButton]
+    }
 
-    // Interactive zoom & Mermaid action controls
-    private let controlsPill = NSView()
     private let zoomOutButton = NSButton(title: "−", target: nil, action: nil)
     private let zoomResetButton = NSButton(title: "100%", target: nil, action: nil)
     private let zoomInButton = NSButton(title: "+", target: nil, action: nil)
@@ -281,7 +207,6 @@ private final class AgentImageLightboxView: NSView {
     private static let minZoomScale: CGFloat = 0.25
     private static let maxZoomScale: CGFloat = 8.0
 
-    var onDismiss: (() -> Void)?
     var onStep: ((Int) -> Void)?
 
     override var isFlipped: Bool { true }
@@ -290,9 +215,6 @@ private final class AgentImageLightboxView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-
-        backdropView.wantsLayer = true
-        addSubview(backdropView)
 
         imageFrameView.wantsLayer = true
         imageFrameView.layer?.cornerRadius = 10
@@ -304,27 +226,11 @@ private final class AgentImageLightboxView: NSView {
         imageView.unregisterDraggedTypes()
         imageFrameView.addSubview(imageView)
 
-        configureCircularButton(closeButton, symbolName: "xmark", accessibility: "Close preview", action: #selector(closeTapped))
-        addSubview(closeButton)
-
         configureCircularButton(prevButton, symbolName: "chevron.left", accessibility: "Previous image", action: #selector(prevTapped))
         addSubview(prevButton)
 
         configureCircularButton(nextButton, symbolName: "chevron.right", accessibility: "Next image", action: #selector(nextTapped))
         addSubview(nextButton)
-
-        captionPill.wantsLayer = true
-        captionPill.layer?.cornerRadius = 12
-        addSubview(captionPill)
-
-        captionLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        captionLabel.alignment = .center
-        captionLabel.lineBreakMode = .byTruncatingMiddle
-        captionPill.addSubview(captionLabel)
-
-        controlsPill.wantsLayer = true
-        controlsPill.layer?.cornerRadius = 14
-        addSubview(controlsPill)
 
         configurePillButton(zoomOutButton, accessibility: "Zoom out", action: #selector(zoomOutTapped))
         configurePillButton(zoomResetButton, accessibility: "Reset zoom", action: #selector(zoomResetTapped))
@@ -332,11 +238,6 @@ private final class AgentImageLightboxView: NSView {
         configurePillButton(copyImageButton, accessibility: "Copy diagram image", action: #selector(copyImageTapped))
         configurePillButton(copySVGButton, accessibility: "Copy diagram SVG", action: #selector(copySVGTapped))
         configurePillButton(copyCodeButton, accessibility: "Copy Mermaid source", action: #selector(copyCodeTapped))
-
-        zoomResetButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        for btn in [zoomOutButton, zoomResetButton, zoomInButton, copyImageButton, copySVGButton, copyCodeButton] {
-            controlsPill.addSubview(btn)
-        }
 
         updateAppearance()
     }
@@ -363,12 +264,6 @@ private final class AgentImageLightboxView: NSView {
     }
 
     private func configurePillButton(_ button: NSButton, accessibility: String, action: Selector) {
-        button.isBordered = false
-        button.refusesFirstResponder = true
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 7
-        button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = NSColor.white.withAlphaComponent(0.9)
         button.setAccessibilityLabel(accessibility)
         button.target = self
         button.action = action
@@ -403,19 +298,14 @@ private final class AgentImageLightboxView: NSView {
         currentImageSize = Self.pixelPreferredSize(for: loaded, url: url)
 
         let filename = url.lastPathComponent
-        if totalCount > 1 {
-            captionLabel.stringValue = "\(filename)  ·  \(index + 1) / \(totalCount)  ·  Esc"
-        } else {
-            captionLabel.stringValue = "\(filename)  ·  Esc"
-        }
-
+        previewTitle = totalCount > 1 ? "\(filename) · \(index + 1) / \(totalCount)" : filename
+        window?.title = previewTitle
         showNavigation = totalCount > 1
         prevButton.isHidden = !showNavigation
         nextButton.isHidden = !showNavigation
         copyImageButton.isHidden = true
         copySVGButton.isHidden = true
         copyCodeButton.isHidden = true
-        captionPill.isHidden = false
         needsLayout = true
     }
 
@@ -435,14 +325,14 @@ private final class AgentImageLightboxView: NSView {
         resetTransform()
         imageView.image = image
         currentImageSize = NSSize(width: max(1, intrinsicSize.width), height: max(1, intrinsicSize.height))
-        captionLabel.stringValue = "Mermaid Diagram  ·  Scroll to zoom  ·  Drag to pan  ·  Esc"
+        previewTitle = "Mermaid Diagram"
+        imageView.toolTip = "Scroll to zoom · Drag to pan"
         showNavigation = false
         prevButton.isHidden = true
         nextButton.isHidden = true
         copyImageButton.isHidden = false
         copySVGButton.isHidden = false
         copyCodeButton.isHidden = false
-        captionPill.isHidden = false
         needsLayout = true
     }
 
@@ -523,8 +413,6 @@ private final class AgentImageLightboxView: NSView {
 
     private func isOverInteractiveChrome(_ pt: NSPoint) -> Bool {
         if !thumbnails.isEmpty, sidebar.frame.contains(pt) { return true }
-        if closeButton.frame.contains(pt) { return true }
-        if !controlsPill.isHidden, controlsPill.frame.contains(pt) { return true }
         if showNavigation, (prevButton.frame.contains(pt) || nextButton.frame.contains(pt)) { return true }
         return false
     }
@@ -630,24 +518,47 @@ private final class AgentImageLightboxView: NSView {
         window?.invalidateCursorRects(for: self)
 
         if wasBackdropClick {
-            onDismiss?()
+            window?.close()
             return
         }
         super.mouseUp(with: event)
     }
 
-    override func cancelOperation(_ sender: Any?) {
-        onDismiss?()
-    }
+    func handleLightboxKeyEvent(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
 
-    override func keyDown(with event: NSEvent) {
-        if let panel = window as? AgentImageLightboxPanel, panel.handleLightboxKeyEvent(event) {
-            return
+        if mods.isEmpty, event.charactersIgnoringModifiers == " " {
+            window?.close()
+            return true
         }
-        super.keyDown(with: event)
+        if mods.isEmpty, event.keyCode == 123 { // Left arrow
+            onStep?(-1)
+            return true
+        }
+        if mods.isEmpty, event.keyCode == 124 { // Right arrow
+            onStep?(1)
+            return true
+        }
+        if mods.isEmpty || mods == .command || mods == .shift || mods == [.command, .shift] {
+            let ch = event.charactersIgnoringModifiers
+            if ch == "+" || ch == "=" {
+                zoom(by: 1.25)
+                return true
+            }
+            if ch == "-" || ch == "_" {
+                zoom(by: 1.0 / 1.25)
+                return true
+            }
+            if ch == "0" {
+                resetTransform()
+                return true
+            }
+        }
+        return false
     }
 
-    @objc private func closeTapped() { onDismiss?() }
     @objc private func prevTapped() { onStep?(-1) }
     @objc private func nextTapped() { onStep?(1) }
     @objc private func zoomOutTapped() { zoom(by: 1.0 / 1.25) }
@@ -705,10 +616,9 @@ private final class AgentImageLightboxView: NSView {
         let sidebarWidth = thumbnails.isEmpty ? 0 : min(168, floor(bounds.width * 0.24))
         let previewWidth = bounds.width - sidebarWidth
         let horizontalInset: CGFloat = showNavigation ? 68 : 48
-        let topInset: CGFloat = 62
-        let bottomInset: CGFloat = 64
+        let verticalInset: CGFloat = 24
         let maxW = max(64, previewWidth - horizontalInset * 2)
-        let maxH = max(120, bounds.height - topInset - bottomInset)
+        let maxH = max(120, bounds.height - 2 * verticalInset)
 
         let naturalW = max(1, currentImageSize.width)
         let naturalH = max(1, currentImageSize.height)
@@ -716,11 +626,11 @@ private final class AgentImageLightboxView: NSView {
         let fitScale = min(maxW / naturalW, maxH / naturalH, maxFitMultiplier)
         let drawW = max(64, floor(naturalW * fitScale))
         let drawH = max(64, floor(naturalH * fitScale))
-        let availH = bounds.height - topInset - bottomInset
+        let availH = bounds.height - 2 * verticalInset
 
         return NSRect(
             x: sidebarWidth + floor((previewWidth - drawW) / 2),
-            y: topInset + floor((availH - drawH) / 2),
+            y: verticalInset + floor((availH - drawH) / 2),
             width: drawW,
             height: drawH
         )
@@ -744,7 +654,6 @@ private final class AgentImageLightboxView: NSView {
 
     override func layout() {
         super.layout()
-        backdropView.frame = bounds
         let sidebarWidth = thumbnails.isEmpty ? 0 : min(168, floor(bounds.width * 0.24))
         if !thumbnails.isEmpty {
             sidebar.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: bounds.height)
@@ -760,64 +669,13 @@ private final class AgentImageLightboxView: NSView {
                 pendingSelection = nil
             }
         }
-        let previewWidth = bounds.width - sidebarWidth
-
-        let closeSize: CGFloat = 32
-        closeButton.frame = NSRect(x: bounds.width - closeSize - 18, y: 18, width: closeSize, height: closeSize)
-
         let navSize: CGFloat = 34
         prevButton.layer?.cornerRadius = navSize / 2
         nextButton.layer?.cornerRadius = navSize / 2
         prevButton.frame = NSRect(x: sidebarWidth + 18, y: floor((bounds.height - navSize) / 2), width: navSize, height: navSize)
         nextButton.frame = NSRect(x: bounds.width - navSize - 18, y: floor((bounds.height - navSize) / 2), width: navSize, height: navSize)
 
-        // Top-centered zoom & Mermaid action pill
-        let controlsH: CGFloat = 30
-        let btnH: CGFloat = 22
-        let btnY = floor((controlsH - btnH) / 2)
-        var cx: CGFloat = 8
-        let zoomBtnW: CGFloat = 24
-        zoomOutButton.frame = NSRect(x: cx, y: btnY, width: zoomBtnW, height: btnH)
-        cx += zoomBtnW + 2
-        let resetW = max(44, ceil(zoomResetButton.attributedTitle.size().width) + 12)
-        zoomResetButton.frame = NSRect(x: cx, y: btnY, width: resetW, height: btnH)
-        cx += resetW + 2
-        zoomInButton.frame = NSRect(x: cx, y: btnY, width: zoomBtnW, height: btnH)
-        cx += zoomBtnW
-
-        for actionBtn in [copyImageButton, copySVGButton, copyCodeButton] where !actionBtn.isHidden {
-            cx += 6
-            let w = max(62, ceil(actionBtn.attributedTitle.size().width) + 14)
-            actionBtn.frame = NSRect(x: cx, y: btnY, width: w, height: btnH)
-            cx += w
-        }
-        let controlsW = cx + 8
-        controlsPill.layer?.cornerRadius = controlsH / 2
-        controlsPill.frame = NSRect(
-            x: sidebarWidth + floor((previewWidth - controlsW) / 2),
-            y: 19,
-            width: controlsW,
-            height: controlsH
-        )
-
-        let captionH: CGFloat = 26
-        let textW = ceil(captionLabel.attributedStringValue.size().width)
-        let pillW = min(max(120, textW + 36), max(120, previewWidth - 80))
-        captionPill.layer?.cornerRadius = captionH / 2
-        captionPill.frame = NSRect(
-            x: sidebarWidth + floor((previewWidth - pillW) / 2),
-            y: bounds.height - captionH - 18,
-            width: pillW,
-            height: captionH
-        )
-        let labelH = max(16, ceil(captionLabel.attributedStringValue.size().height) + 2)
-        captionLabel.frame = NSRect(
-            x: 12,
-            y: floor((captionH - labelH) / 2),
-            width: max(40, pillW - 24),
-            height: labelH
-        )
-
+        (window as? PreviewPanel)?.layoutActions()
         updateImageFrameLayout()
     }
 
@@ -828,32 +686,17 @@ private final class AgentImageLightboxView: NSView {
 
     private func updateAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            backdropView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.97).cgColor
             imageFrameView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
             imageFrameView.layer?.borderWidth = 1
             imageFrameView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
 
             let btnBg = NSColor.white.withAlphaComponent(0.12).cgColor
             let btnBorder = NSColor.white.withAlphaComponent(0.18).cgColor
-            for btn in [closeButton, prevButton, nextButton] {
+            for btn in [prevButton, nextButton] {
                 btn.layer?.backgroundColor = btnBg
                 btn.layer?.borderWidth = 1
                 btn.layer?.borderColor = btnBorder
             }
-
-            controlsPill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
-            controlsPill.layer?.borderWidth = 1
-            controlsPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-
-            let pillBtnBg = NSColor.white.withAlphaComponent(0.08).cgColor
-            for btn in [zoomOutButton, zoomResetButton, zoomInButton, copyImageButton, copySVGButton, copyCodeButton] {
-                btn.layer?.backgroundColor = pillBtnBg
-            }
-
-            captionPill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
-            captionPill.layer?.borderWidth = 1
-            captionPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            captionLabel.textColor = NSColor.white.withAlphaComponent(0.84)
         }
     }
 }
@@ -862,14 +705,11 @@ private final class AgentImageLightboxView: NSView {
 final class AgentImagePreviewController {
     static let shared = AgentImagePreviewController()
 
-    private var panel: AgentImageLightboxPanel?
+    private(set) var panel: PreviewPanel?
     private var contentView: AgentImageLightboxView?
-    private weak var parentWindow: NSWindow?
     private var imagePaths: [String] = []
     private var currentIndex: Int = 0
     private var onDismiss: (() -> Void)?
-    private var keyMonitor: Any?
-    private var windowObservers: [NSObjectProtocol] = []
 
     var isPresented: Bool { panel != nil }
     var currentZoomScaleForTesting: CGFloat { contentView?.zoomScale ?? 1.0 }
@@ -900,15 +740,11 @@ final class AgentImagePreviewController {
         dismiss(notify: false)
 
         guard let targetWindow = window ?? NSApp.keyWindow ?? NSApp.mainWindow else { return }
-        self.parentWindow = targetWindow
         self.imagePaths = imagePaths
         self.currentIndex = min(max(0, initialIndex), imagePaths.count - 1)
         self.onDismiss = onDismiss
 
-        let lightboxPanel = makePanel(for: targetWindow)
-        let view = AgentImageLightboxView(frame: NSRect(origin: .zero, size: targetWindow.frame.size))
-        view.autoresizingMask = [.width, .height]
-        view.onDismiss = { [weak self] in self?.dismiss() }
+        let view = AgentImageLightboxView(frame: PreviewPanel.defaultFrame)
         view.onStep = { [weak self] delta in self?.step(by: delta) }
         if let sidebarCaptions {
             view.configureSidebar(paths: imagePaths, captions: sidebarCaptions) { [weak self] index in
@@ -916,7 +752,7 @@ final class AgentImagePreviewController {
             }
         }
         view.display(imagePath: imagePaths[self.currentIndex], index: self.currentIndex, totalCount: imagePaths.count)
-        presentPanel(lightboxPanel, contentView: view, in: targetWindow)
+        presentPanel(view, in: targetWindow)
     }
 
     func presentMermaid(
@@ -938,15 +774,11 @@ final class AgentImagePreviewController {
         dismiss(notify: false)
 
         guard let targetWindow = window ?? NSApp.keyWindow ?? NSApp.mainWindow else { return }
-        self.parentWindow = targetWindow
         self.imagePaths = []
         self.currentIndex = 0
         self.onDismiss = onDismiss
 
-        let lightboxPanel = makePanel(for: targetWindow)
-        let view = AgentImageLightboxView(frame: NSRect(origin: .zero, size: targetWindow.frame.size))
-        view.autoresizingMask = [.width, .height]
-        view.onDismiss = { [weak self] in self?.dismiss() }
+        let view = AgentImageLightboxView(frame: PreviewPanel.defaultFrame)
         view.displayMermaid(
             image: diagram.image,
             intrinsicSize: diagram.intrinsicSize,
@@ -954,51 +786,17 @@ final class AgentImagePreviewController {
             scheme: scheme,
             bodyFontFamily: bodyFontFamily
         )
-        presentPanel(lightboxPanel, contentView: view, in: targetWindow)
+        presentPanel(view, in: targetWindow)
     }
 
-    private func makePanel(for targetWindow: NSWindow) -> AgentImageLightboxPanel {
-        let lightboxPanel = AgentImageLightboxPanel(
-            contentRect: targetWindow.frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        lightboxPanel.isReleasedWhenClosed = false
-        lightboxPanel.isOpaque = false
-        lightboxPanel.backgroundColor = .clear
-        lightboxPanel.hasShadow = false
-        lightboxPanel.level = targetWindow.level
-        lightboxPanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        lightboxPanel.hidesOnDeactivate = false
-        lightboxPanel.onDismissRequested = { [weak self] in self?.dismiss() }
-        lightboxPanel.onStepImage = { [weak self] delta in self?.step(by: delta) }
-        lightboxPanel.onZoomStep = { [weak self] factor in self?.zoom(by: factor) }
-        lightboxPanel.onResetZoom = { [weak self] in self?.resetZoom() }
-        return lightboxPanel
-    }
-
-    private func presentPanel(
-        _ lightboxPanel: AgentImageLightboxPanel,
-        contentView view: AgentImageLightboxView,
-        in targetWindow: NSWindow
-    ) {
-        lightboxPanel.contentView = view
-        self.panel = lightboxPanel
-        self.contentView = view
-
-        targetWindow.addChildWindow(lightboxPanel, ordered: .above)
-        lightboxPanel.setFrame(targetWindow.frame, display: true)
-        lightboxPanel.alphaValue = 0
-        lightboxPanel.makeKeyAndOrderFront(nil)
-        lightboxPanel.makeFirstResponder(view)
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            lightboxPanel.animator().alphaValue = 1
-        }
-
-        installMonitors(for: targetWindow)
+    private func presentPanel(_ view: AgentImageLightboxView, in targetWindow: NSWindow) {
+        let panel = PreviewPanel(title: view.previewTitle, kind: .image)
+        self.panel = panel
+        contentView = view
+        panel.setContent(view, actions: view.previewActions)
+        panel.onKeyDown = { [weak view] event in view?.handleLightboxKeyEvent(event) ?? false }
+        panel.onClose = { [weak self] in self?.didClose() }
+        panel.show(in: targetWindow, firstResponder: view)
     }
 
     func step(by delta: Int) {
@@ -1013,63 +811,18 @@ final class AgentImagePreviewController {
     }
 
     func dismiss(notify: Bool = true) {
-        removeMonitors()
-        guard let activePanel = panel else { return }
-        let parent = parentWindow
-        let callback = notify ? onDismiss : nil
+        if !notify { onDismiss = nil }
+        panel?.close()
+    }
 
+    private func didClose() {
+        let parent = panel?.owner
+        let callback = onDismiss
         panel = nil
         contentView = nil
-        parentWindow = nil
         imagePaths = []
         currentIndex = 0
         onDismiss = nil
-
-        parent?.removeChildWindow(activePanel)
-        activePanel.orderOut(nil)
-        activePanel.close()
-        parent?.makeKeyAndOrderFront(nil)
-        callback?()
-    }
-
-    private func installMonitors(for targetWindow: NSWindow) {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let activePanel = self.panel else { return event }
-            if activePanel.handleLightboxKeyEvent(event) {
-                return nil
-            }
-            return event
-        }
-
-        let nc = NotificationCenter.default
-        let resizeObs = nc.addObserver(forName: NSWindow.didResizeNotification, object: targetWindow, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let target = self.parentWindow, let activePanel = self.panel else { return }
-                activePanel.setFrame(target.frame, display: true)
-            }
-        }
-        let moveObs = nc.addObserver(forName: NSWindow.didMoveNotification, object: targetWindow, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let target = self.parentWindow, let activePanel = self.panel else { return }
-                activePanel.setFrame(target.frame, display: true)
-            }
-        }
-        let closeObs = nc.addObserver(forName: NSWindow.willCloseNotification, object: targetWindow, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.dismiss(notify: false)
-            }
-        }
-        windowObservers = [resizeObs, moveObs, closeObs]
-    }
-
-    private func removeMonitors() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
-        for obs in windowObservers {
-            NotificationCenter.default.removeObserver(obs)
-        }
-        windowObservers.removeAll()
+        if parent != nil { callback?() }
     }
 }

@@ -147,49 +147,7 @@ enum AgentReviewFileTree {
     }
 }
 
-// MARK: - Review Panel Window (Fullscreen Child Overlay like Image Preview)
-
-@MainActor
-private final class AgentTurnDiffReviewPanel: NSPanel {
-    var onKeyDown: ((NSEvent) -> Bool)?
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    init(contentView: NSView, initialRect: NSRect) {
-        super.init(
-            contentRect: initialRect,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-
-        self.contentView = contentView
-        isReleasedWhenClosed = false
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        hidesOnDeactivate = false
-        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, onKeyDown?(event) == true {
-            return
-        }
-        super.sendEvent(event)
-    }
-}
-
-// MARK: - Top Header Bar View
-
-@MainActor
-private final class AgentReviewHeaderBarView: NSView {
-    override var isFlipped: Bool { true }
-    override var mouseDownCanMoveWindow: Bool { false }
-}
-
-// MARK: - Filter Clear Control (Non-NSButton so top-bar button queries remain exact)
+// MARK: - Filter Clear Control
 
 @MainActor
 private final class AgentReviewFilterClearView: NSView {
@@ -738,19 +696,12 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     private static let minDetailWidth: CGFloat = 320
     private static var rememberedSidebarWidth: CGFloat?
 
-    private let vibrancyView = AppAppearanceDefaults.makeVibrancyView()
-    private let darkTintView = NSView()
-    private let topBar = AgentReviewHeaderBarView()
-    private let topDivider = NSView()
-    private let titleIconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "Review Changes")
-    private let fileCountLabel = NSTextField(labelWithString: "")
+    private(set) var previewTitle = "Review Changes"
     private let totalStatsLabel = NSTextField(labelWithString: "")
     private let openFileButton = NSButton(title: "Open File", target: nil, action: nil)
     private let copyAllButton = NSButton(title: "Copy Patch", target: nil, action: nil)
     private let commitButton = NSButton(title: "Commit…", target: nil, action: nil)
-    private let closeButton = NSButton(title: "", target: nil, action: nil)
-    private var topBarButtons: [NSButton] { [openFileButton, copyAllButton, commitButton, closeButton] }
+    var previewActions: [NSView] { [totalStatsLabel, openFileButton, copyAllButton, commitButton] }
 
     private let sidebarBackgroundView = NSView()
     private let filterContainerView = FlippedContainerView()
@@ -779,7 +730,6 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     private var renderedFileIndex: Int?
     private var copyResetWorkItem: DispatchWorkItem?
 
-    var onClose: (() -> Void)?
     var onOpenFile: ((AgentTurnFileChange) -> Void)? {
         didSet {
             updateOpenFileButtonVisibility()
@@ -831,7 +781,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         self.customSidebarWidth = Self.rememberedSidebarWidth
         let clamped = summary.files.isEmpty ? 0 : min(max(0, initialFileIndex), summary.files.count - 1)
         self.selectedFileIndex = clamped
-        super.init(frame: NSRect(x: 0, y: 0, width: 1020, height: 680))
+        super.init(frame: PreviewPanel.defaultFrame)
 
         wantsLayer = true
         layer?.cornerRadius = 0
@@ -852,66 +802,19 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     required init?(coder: NSCoder) { nil }
 
     private func configureSubviews() {
-        vibrancyView.material = .popover
-        vibrancyView.blendingMode = .behindWindow
-        addSubview(vibrancyView)
-
-        darkTintView.wantsLayer = true
-        addSubview(darkTintView)
-
-        topBar.wantsLayer = true
-        addSubview(topBar)
-
-        topDivider.wantsLayer = true
-        addSubview(topDivider)
-
-        titleIconView.unregisterDraggedTypes()
-        titleIconView.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "Review Changes")?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        titleIconView.imageScaling = .scaleProportionallyDown
-        titleIconView.contentTintColor = SanttyColors.textSecondary
-        topBar.addSubview(titleIconView)
-
-        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = SanttyColors.textPrimary
-        titleLabel.maximumNumberOfLines = 1
-        topBar.addSubview(titleLabel)
-
-        fileCountLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        fileCountLabel.textColor = SanttyColors.textSecondary
-        fileCountLabel.maximumNumberOfLines = 1
-        topBar.addSubview(fileCountLabel)
-
         totalStatsLabel.lineBreakMode = .byClipping
         totalStatsLabel.maximumNumberOfLines = 1
-        topBar.addSubview(totalStatsLabel)
 
         configureActionButton(openFileButton, action: #selector(openFileTapped))
         openFileButton.toolTip = "Open File (↵)"
-        topBar.addSubview(openFileButton)
 
         configureActionButton(copyAllButton, action: #selector(copyAllTapped))
-        topBar.addSubview(copyAllButton)
 
         configureActionButton(commitButton, action: #selector(commitTapped))
         commitButton.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Commit changes")?
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
         commitButton.imagePosition = .imageLeading
-        commitButton.imageHugsTitle = true
         commitButton.isHidden = true
-        topBar.addSubview(commitButton)
-
-        closeButton.isBordered = false
-        closeButton.refusesFirstResponder = true
-        closeButton.wantsLayer = true
-        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close review")?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-        closeButton.imageScaling = .scaleProportionallyDown
-        closeButton.contentTintColor = SanttyColors.textSecondary
-        closeButton.target = self
-        closeButton.action = #selector(closeTapped)
-        closeButton.toolTip = "Close (Esc)"
-        topBar.addSubview(closeButton)
 
         sidebarBackgroundView.wantsLayer = true
         addSubview(sidebarBackgroundView)
@@ -1018,11 +921,6 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     }
 
     private func configureActionButton(_ button: NSButton, action: Selector) {
-        button.isBordered = false
-        button.refusesFirstResponder = true
-        button.wantsLayer = true
-        button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = SanttyColors.textPrimary
         button.target = self
         button.action = action
     }
@@ -1134,24 +1032,19 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     }
 
     private func updateHeaderSummary() {
-        titleLabel.font = typography.bodyFont(ofSize: typography.chromeScaled(13), weight: .semibold)
-        fileCountLabel.font = typography.bodyFont(ofSize: typography.chromeScaled(12), weight: .regular)
         filterTextField.font = typography.bodyFont(ofSize: typography.chromeScaled(12), weight: .regular)
         sidebarEmptyFilterLabel.font = typography.bodyFont(ofSize: typography.chromeScaled(12), weight: .regular)
         emptyDiffTitleLabel.font = typography.bodyFont(ofSize: typography.scaled(14), weight: .semibold)
         emptyDiffDetailLabel.font = typography.bodyFont(ofSize: typography.scaled(12), weight: .regular)
-        openFileButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
-        copyAllButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
-        commitButton.font = typography.bodyFont(ofSize: typography.chromeScaled(11.5), weight: .medium)
-
         let total = summary.fileCount
         let isFiltering = !filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if isFiltering {
             let matched = visibleFileIndices.count
-            fileCountLabel.stringValue = "·  \(matched) / \(total) files"
+            previewTitle = "Review Changes · \(matched) / \(total) files"
         } else {
-            fileCountLabel.stringValue = total == 1 ? "·  1 file" : "·  \(total) files"
+            previewTitle = total == 1 ? "Review Changes · 1 file" : "Review Changes · \(total) files"
         }
+        (window as? PreviewPanel)?.title = previewTitle
         totalStatsLabel.attributedStringValue = AgentDiffViewerView.attributedStats(
             summary.stats,
             fontSize: typography.chromeScaled(12),
@@ -1349,10 +1242,6 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         onCommit?(commitButton)
     }
 
-    @objc private func closeTapped() {
-        onClose?()
-    }
-
     @objc private func sidebarTableClicked() {
         let clickedRow = sidebarTableView.clickedRow
         guard sidebarRows.indices.contains(clickedRow) else { return }
@@ -1411,17 +1300,11 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.borderWidth = 0
             layer?.borderColor = nil
-            darkTintView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.90).cgColor
-            topBar.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.03).cgColor
-            topDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
             sidebarBackgroundView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.025).cgColor
             sidebarResizeHandle.updateAppearance()
 
-            for button in topBarButtons + diffViewer.reviewButtons {
-                button.updateGlassBezel()
-                button.layer?.backgroundColor = button.isBordered ? nil : NSColor.white.withAlphaComponent(0.07).cgColor
-                button.layer?.borderWidth = button.isBordered ? 0 : 1
-                button.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            for button in diffViewer.reviewButtons {
+                button.updatePreviewBezel()
             }
         }
         updateFilterFieldFocusAppearance()
@@ -1429,78 +1312,10 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
 
     override func layout() {
         super.layout()
-        vibrancyView.frame = bounds
-        darkTintView.frame = bounds
 
-        let headerH: CGFloat = 46
-        topBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: headerH)
-        topDivider.frame = NSRect(x: 0, y: headerH, width: bounds.width, height: 1)
-
-        // Top bar right controls
-        let btnH: CGFloat = 26
-        for button in topBarButtons {
-            button.layer?.cornerRadius = btnH / 2
-        }
-        let btnY = floor((headerH - btnH) / 2)
-        var rightCursor = bounds.width - 14
-
-        let closeW: CGFloat = 26
-        rightCursor -= closeW
-        closeButton.frame = NSRect(x: rightCursor, y: btnY, width: closeW, height: btnH)
-        rightCursor -= 8
-
-        if !commitButton.isHidden {
-            let commitW = max(84, ceil(commitButton.attributedTitle.size().width) + 34)
-            rightCursor -= commitW
-            commitButton.frame = NSRect(x: rightCursor, y: btnY, width: commitW, height: btnH)
-            rightCursor -= 8
-        } else {
-            commitButton.frame = .zero
-        }
-
-        if !copyAllButton.isHidden {
-            let copyW = max(76, ceil(copyAllButton.attributedTitle.size().width) + 20)
-            rightCursor -= copyW
-            copyAllButton.frame = NSRect(x: rightCursor, y: btnY, width: copyW, height: btnH)
-            rightCursor -= 8
-        } else {
-            copyAllButton.frame = .zero
-        }
-
-        if !openFileButton.isHidden {
-            let openW = max(72, ceil(openFileButton.attributedTitle.size().width) + 20)
-            rightCursor -= openW
-            openFileButton.frame = NSRect(x: rightCursor, y: btnY, width: openW, height: btnH)
-            rightCursor -= 10
-        } else {
-            openFileButton.frame = .zero
-        }
-
-        // Top bar left title + count + stats
-        let iconSize: CGFloat = 15
-        titleIconView.frame = NSRect(x: 16, y: floor((headerH - iconSize) / 2), width: iconSize, height: iconSize)
-
-        let titleSize = titleLabel.attributedStringValue.size()
-        let titleW = ceil(titleSize.width) + 2
-        let titleH = max(16, ceil(titleSize.height) + 2)
-        titleLabel.frame = NSRect(x: titleIconView.frame.maxX + 8, y: floor((headerH - titleH) / 2), width: titleW, height: titleH)
-
-        let countSize = fileCountLabel.attributedStringValue.size()
-        let countW = ceil(countSize.width) + 4
-        let countH = max(15, ceil(countSize.height) + 2)
-        fileCountLabel.frame = NSRect(x: titleLabel.frame.maxX + 8, y: floor((headerH - countH) / 2), width: countW, height: countH)
-
-        let statsSize = totalStatsLabel.attributedStringValue.size()
-        let statsW = ceil(statsSize.width) + 6
-        let statsH = max(15, ceil(statsSize.height) + 2)
-        let statsX = fileCountLabel.frame.maxX + 8
-        let maxStatsW = max(0, rightCursor - statsX)
-        totalStatsLabel.isHidden = statsW <= 6 || maxStatsW < 20
-        totalStatsLabel.frame = NSRect(x: statsX, y: floor((headerH - statsH) / 2), width: min(statsW, maxStatsW), height: statsH)
-
-        // Split body
-        let bodyY = headerH + 1
-        let bodyH = max(100, bounds.height - bodyY)
+        (window as? PreviewPanel)?.layoutActions()
+        let bodyY: CGFloat = 0
+        let bodyH = bounds.height
         let sidebarW = resolvedSidebarWidth(forTotalWidth: bounds.width)
 
         sidebarBackgroundView.frame = NSRect(x: 0, y: bodyY, width: sidebarW, height: bodyH)
@@ -1645,29 +1460,26 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
 
 // MARK: - Controller
 
-/// Presents a fullscreen multi-file Diff Review overlay (like the image viewer) for a completed Native Agent turn.
+/// Presents a multi-file Diff Review window for a completed Native Agent turn.
 /// Supports lazygit-style folder tree sidebar with filtering & drag resizing, keyboard navigation
 /// (`j`/`k`/`↑`/`↓` switch files, `Shift+J`/`K` scroll diff, `Enter` open file, `/` filter),
 /// zoom (`⌘+`/`⌘-`/`⌘0`), patch copying, and clean `Esc`/`⌘W` dismissal restoring focus to the Composer.
 @MainActor
-final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
+final class AgentTurnDiffReviewController {
     private static let shiftScrollLineStep: CGFloat = 5
     private static let halfPageScrollLineStep: CGFloat = 14
     private static let pageScrollLineStep: CGFloat = 18
 
-    private let panel: AgentTurnDiffReviewPanel
+    private let panel: PreviewPanel
     let contentView: AgentTurnDiffReviewContentView
-    private weak var parentWindow: NSWindow?
     private weak var previousFirstResponder: NSResponder?
-    private var windowObservers: [NSObjectProtocol] = []
-    private var isClosing = false
+    private var restoreFocusOnClose = true
 
     let summary: AgentTurnChangesSummary
     var onClose: (() -> Void)?
 
     var isShown: Bool { panel.isVisible }
     var selectedFileIndex: Int { contentView.selectedFileIndex }
-    var panelFrameForTesting: NSRect { panel.frame }
 
     init(
         summary: AgentTurnChangesSummary,
@@ -1686,20 +1498,9 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
             initialFileIndex: initialFileIndex,
             typography: typography
         )
-        let initialRect = NSRect(x: 0, y: 0, width: 1020, height: 680)
-        self.panel = AgentTurnDiffReviewPanel(
-            contentView: contentView,
-            initialRect: initialRect
-        )
-        super.init()
-
-        panel.delegate = self
-        panel.onKeyDown = { [weak self] event in
-            self?.handleKeyDown(event) ?? false
-        }
-        contentView.onClose = { [weak self] in
-            self?.close(restoreFocus: true)
-        }
+        panel = PreviewPanel(title: contentView.previewTitle, kind: .diff)
+        panel.onKeyDown = { [weak self] event in self?.handleKeyDown(event) ?? false }
+        panel.onClose = { [weak self] in self?.didClose() }
         if let onOpenFile {
             contentView.onOpenFile = { [weak self] file in
                 onOpenFile(file)
@@ -1707,40 +1508,11 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
             }
         }
         contentView.onCommit = onCommit
+        panel.setContent(contentView, actions: contentView.previewActions)
     }
 
     func show(in parentWindow: NSWindow?) {
-        let resolvedParent = parentWindow ?? NSApp.keyWindow ?? NSApp.mainWindow
-        self.parentWindow = resolvedParent
-        let frame = Self.preferredFrame(in: resolvedParent)
-
-        panel.setFrame(frame, display: false)
-        contentView.frame = NSRect(origin: .zero, size: frame.size)
-        contentView.autoresizingMask = [.width, .height]
-        contentView.needsLayout = true
-        contentView.layoutSubtreeIfNeeded()
-
-        isClosing = false
-        if let resolvedParent {
-            panel.level = resolvedParent.level
-            if resolvedParent.isVisible {
-                resolvedParent.addChildWindow(panel, ordered: .above)
-            }
-            panel.setFrame(resolvedParent.frame, display: true)
-            installWindowObservers(for: resolvedParent)
-            panel.alphaValue = 0
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(contentView)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.12
-                panel.animator().alphaValue = 1
-            }
-        } else {
-            panel.level = .floating
-            panel.alphaValue = 1
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(contentView)
-        }
+        panel.show(in: parentWindow ?? NSApp.keyWindow ?? NSApp.mainWindow, firstResponder: contentView)
     }
 
     func selectFile(at index: Int) {
@@ -1769,36 +1541,22 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
     }
 
     func close(restoreFocus: Bool = true) {
-        guard !isClosing else { return }
-        isClosing = true
-        removeWindowObservers()
+        restoreFocusOnClose = restoreFocus
+        panel.close()
+    }
 
-        let targetWindow = parentWindow
-        let targetResponder = previousFirstResponder
-        let closeCallback = onClose
-        onClose = nil
-
-        if panel.isVisible || panel.parent != nil {
-            panel.delegate = nil
-            panel.onKeyDown = nil
-            targetWindow?.removeChildWindow(panel)
-            panel.orderOut(nil)
-        }
-
-        if restoreFocus, let targetWindow, targetWindow.isVisible {
+    private func didClose() {
+        if restoreFocusOnClose, let targetWindow = panel.owner, targetWindow.isVisible {
             targetWindow.makeKeyAndOrderFront(nil)
-            if let targetResponder {
+            if let targetResponder = previousFirstResponder {
                 if targetWindow.firstResponder === targetResponder {
                     targetWindow.makeFirstResponder(nil)
                 }
                 targetWindow.makeFirstResponder(targetResponder)
             }
         }
-        closeCallback?()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        close(restoreFocus: true)
+        onClose?()
+        onClose = nil
     }
 
     func handleKeyDown(_ event: NSEvent) -> Bool {
@@ -1808,10 +1566,6 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
         let loweredChar = event.charactersIgnoringModifiers?.lowercased()
 
         // Global shortcuts that work regardless of filter focus
-        if mods == .command, loweredChar == "w" {
-            close(restoreFocus: true)
-            return true
-        }
         if mods == .command, loweredChar == "f" {
             contentView.focusFilterField()
             return true
@@ -1930,42 +1684,5 @@ final class AgentTurnDiffReviewController: NSObject, NSWindowDelegate {
         }
 
         return false
-    }
-
-    private func installWindowObservers(for targetWindow: NSWindow) {
-        removeWindowObservers()
-        let nc = NotificationCenter.default
-        let resizeObs = nc.addObserver(forName: NSWindow.didResizeNotification, object: targetWindow, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let target = self.parentWindow else { return }
-                self.panel.setFrame(target.frame, display: true)
-            }
-        }
-        let moveObs = nc.addObserver(forName: NSWindow.didMoveNotification, object: targetWindow, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let target = self.parentWindow else { return }
-                self.panel.setFrame(target.frame, display: true)
-            }
-        }
-        let closeObs = nc.addObserver(forName: NSWindow.willCloseNotification, object: targetWindow, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.close(restoreFocus: false)
-            }
-        }
-        windowObservers = [resizeObs, moveObs, closeObs]
-    }
-
-    private func removeWindowObservers() {
-        for obs in windowObservers {
-            NotificationCenter.default.removeObserver(obs)
-        }
-        windowObservers.removeAll()
-    }
-
-    private static func preferredFrame(in parentWindow: NSWindow?) -> NSRect {
-        if let parentWindow {
-            return parentWindow.frame
-        }
-        return NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
     }
 }

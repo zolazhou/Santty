@@ -30,7 +30,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var settings: [String] {
         switch self {
         case .general:
-            var items = ["Command Line", "Read terminal panes", "Manage panes and layout", "Send terminal input"]
+            var items = ["Preview Markdown files in Santty", "Command Line", "Read terminal panes", "Manage panes and layout", "Send terminal input"]
             if AppUpdater.shared.isAvailable { items.append("Automatically check for updates") }
             return items
         case .appearance:

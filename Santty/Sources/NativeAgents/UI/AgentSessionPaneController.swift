@@ -379,6 +379,7 @@ final class AgentSessionPaneController: ScrollModePane {
     private var cachedGitStatus: GitWorkingTreeStatus?
     private var gitStatusRefreshTask: Task<Void, Never>?
     private var remoteFilePreviewController: AgentRemoteFilePreviewController?
+    private var markdownPreview: MarkdownPreviewPanel?
     private var remoteFileOpenTask: Task<Void, Never>?
     private let fileIndex = WorkspaceFileIndex()
     private var paletteTrigger: AgentComposerTrigger?
@@ -420,6 +421,7 @@ final class AgentSessionPaneController: ScrollModePane {
                 guard let self else { return }
                 self.exitScrollMode()
                 self.isClosed = true
+                self.markdownPreview?.close()
                 self.remoteServiceTask?.cancel()
                 self.closeAllPopovers()
                 self.completionSearchTask?.cancel()
@@ -2089,7 +2091,8 @@ final class AgentSessionPaneController: ScrollModePane {
         path: String,
         line: Int?,
         column: Int?,
-        sandboxRoot: String? = nil
+        sandboxRoot: String? = nil,
+        previewMarkdown: Bool = MarkdownPreviewPanel.isEnabled
     ) {
         guard !isClosed, let remote else { return }
         remoteFileOpenTask?.cancel()
@@ -2112,6 +2115,31 @@ final class AgentSessionPaneController: ScrollModePane {
             let file = try? result.get()
             if kind == .html, let file, !file.isBinary, !file.truncated,
                self.onOpenRemoteHTML?(self.id, file) == true { return }
+
+            if previewMarkdown, WorkspaceFileLink.isMarkdown(path), let file, !file.isBinary, !file.truncated {
+                self.remoteFilePreviewController?.close()
+                self.markdownPreview?.close()
+                let directory = (file.resolvedPath as NSString).deletingLastPathComponent
+                self.markdownPreview = MarkdownPreviewPanel(
+                    title: "\((path as NSString).lastPathComponent) · \(remoteName)", source: file.content,
+                    in: self.container.window,
+                    onOpenFileLink: { [weak self] target in
+                        let location = WorkspaceFileLink.parseLocation(fromDestination: target.destination, fragment: target.fragment)
+                        let targetPath = target.isAbsolutePath ? target.filePath : (directory as NSString).appendingPathComponent(target.filePath)
+                        self?.openRemoteFileLink(
+                            workingDirectory: workingDirectory, path: targetPath, line: location.line, column: location.column,
+                            sandboxRoot: sandboxRoot ?? target.sandboxRoot
+                        )
+                    },
+                    openNormally: { [weak self] in
+                        self?.openRemoteFileLink(
+                            workingDirectory: workingDirectory, path: path, line: line, column: column,
+                            sandboxRoot: sandboxRoot, previewMarkdown: false
+                        )
+                    }
+                )
+                return
+            }
 
             let useEditor = sandboxRoot == nil && file?.isBinary == false && (kind == .text || kind == .unknown)
             let hints = useEditor ? self.onResolveRemoteNeovimHints?(self.id, remote.id) ?? [] : []

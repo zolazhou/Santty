@@ -193,6 +193,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
     private var agentNavigationTask: Task<Void, Never>?
     private var fileLinkOpenTask: Task<Void, Never>?
+    private var markdownPreview: MarkdownPreviewPanel?
 
     private struct LocalWorkspaceState {
         let id: UUID
@@ -459,6 +460,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             remoteDaemonSessionsTasks.removeAll()
             agentNavigationTask?.cancel()
             fileLinkOpenTask?.cancel()
+            markdownPreview?.close()
             if let sidebarMouseMonitor { NSEvent.removeMonitor(sidebarMouseMonitor) }
             workspaceSaveTask?.cancel()
             for observer in paneNameFocusObservers {
@@ -4700,18 +4702,43 @@ extension WorkspaceViewController {
         rootView.toolbarView.showNavigationStatus("Agent unavailable: This agent pane was closed")
     }
 
-    func openFileLink(_ link: WorkspaceFileLink, fromPaneID sourcePaneID: PaneID) {
+    func openFileLink(
+        _ link: WorkspaceFileLink, fromPaneID sourcePaneID: PaneID,
+        previewMarkdown: Bool = MarkdownPreviewPanel.isEnabled
+    ) {
         guard !isClosingWindow else { return }
         fileLinkOpenTask?.cancel()
         fileLinkOpenTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            _ = await self.openFileLinkAsync(link, fromPaneID: sourcePaneID)
+            _ = await self.openFileLinkAsync(link, fromPaneID: sourcePaneID, previewMarkdown: previewMarkdown)
         }
     }
 
     @discardableResult
-    func openFileLinkAsync(_ link: WorkspaceFileLink, fromPaneID sourcePaneID: PaneID) async -> WorkspaceFileLinkOpener.Outcome {
+    func openFileLinkAsync(
+        _ link: WorkspaceFileLink, fromPaneID sourcePaneID: PaneID,
+        previewMarkdown: Bool = MarkdownPreviewPanel.isEnabled
+    ) async -> WorkspaceFileLinkOpener.Outcome {
         guard !isClosingWindow else { return .failed }
+        if previewMarkdown, WorkspaceFileLink.isMarkdown(link.fileURL.path) {
+            let source = await Task.detached(priority: .userInitiated) { link.readMarkdownPreview() }.value
+            guard !Task.isCancelled, !isClosingWindow else { return .failed }
+            if let source {
+                markdownPreview?.close()
+                markdownPreview = MarkdownPreviewPanel(
+                    title: link.fileURL.lastPathComponent, source: source, in: view.window,
+                    onOpenFileLink: { [weak self] target in
+                        let directory = link.fileURL.deletingLastPathComponent().path
+                        guard let resolved = target.resolvedFileLink(relativeTo: directory) else { return }
+                        self?.openFileLink(resolved, fromPaneID: sourcePaneID)
+                    },
+                    openNormally: { [weak self] in
+                        self?.openFileLink(link, fromPaneID: sourcePaneID, previewMarkdown: false)
+                    }
+                )
+                return .previewedMarkdown
+            }
+        }
         let candidateTab: WorkspaceTabState?
         if sidebar.tab.containsPane(withID: sourcePaneID) {
             // Sidebar clicks search only the main area's currently selected tab.

@@ -6,6 +6,7 @@ final class WorkspaceFileLinkOpener: Sendable {
     enum Outcome: Equatable, Sendable {
         case openedInNeovim(paneID: PaneID, socketPath: String)
         case openedInBrowser(paneID: PaneID)
+        case previewedMarkdown
         case fellBackToSystem(URL)
         case failed
     }

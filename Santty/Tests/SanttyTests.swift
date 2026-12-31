@@ -755,8 +755,13 @@ final class SanttyTests: XCTestCase {
         )
         review.onCommit = { _ in }
         let viewer = try XCTUnwrap(review.subviews.compactMap { $0 as? AgentDiffViewerView }.first)
-        let actions = review.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let preview = PreviewPanel(title: review.previewTitle, kind: .diff)
+        preview.setContent(review, actions: review.previewActions)
+        defer { preview.close() }
+        let actions = try XCTUnwrap(preview.contentView).subviews.compactMap { $0 as? NSButton }
         XCTAssertEqual(actions.count, 4)
+        XCTAssertEqual(preview.titleVisibility, .hidden)
+        XCTAssertTrue(preview.standardWindowButton(.closeButton)?.isHidden == true)
         let backgrounds: [NSView] = [
             toolbar, toolbar.agentStatusButton, tab, detached, picker,
         ]
@@ -768,7 +773,7 @@ final class SanttyTests: XCTestCase {
             host.updateAppearance()
             toolbar.layoutSubtreeIfNeeded()
             host.layoutSubtreeIfNeeded()
-            review.layoutSubtreeIfNeeded()
+            preview.contentView?.layoutSubtreeIfNeeded()
             let glass = style == .liquidGlass
             for view in backgrounds {
                 let effects = view.subviews.compactMap { $0 as? NSGlassEffectView }
@@ -854,6 +859,36 @@ final class SanttyTests: XCTestCase {
                 XCTAssertEqual(window.frame, originalFrame, "hidden=\(isWindowHidden)")
             }
         }
+    }
+
+    @MainActor
+    func testPreviewRemembersResizedDimensionsPerKindAndFitsCurrentDisplay() throws {
+        let suite = "PreviewPanelTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let large = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let small = NSRect(x: -900, y: 50, width: 900, height: 600)
+        let first = PreviewPanel(title: "First.md", kind: .markdown, defaults: defaults)
+        XCTAssertEqual(first.preferredFrame(centeredOn: large, within: large).size, NSSize(width: 1280, height: 900))
+        XCTAssertEqual(first.preferredFrame(centeredOn: small, within: small).size, NSSize(width: 810, height: 540))
+        let body = NSView()
+        first.setContent(body, actions: [])
+        first.show(in: nil, firstResponder: first)
+        first.setFrame(NSRect(x: 100, y: 100, width: 1000, height: 650), display: false)
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: first)
+
+        let next = PreviewPanel(title: "Next.md", kind: .markdown, defaults: defaults)
+        let diff = PreviewPanel(title: "Review", kind: .diff, defaults: defaults)
+        defer { next.close(); diff.close() }
+        XCTAssertEqual(next.preferredFrame(centeredOn: large, within: small), small)
+        XCTAssertEqual(next.preferredFrame(centeredOn: large, within: large).size, NSSize(width: 1000, height: 650))
+        XCTAssertEqual(diff.preferredFrame(centeredOn: large, within: large).size, NSSize(width: 1280, height: 900))
+
+        first.setContentSize(NSSize(width: 950, height: 610))
+        first.close()
+        next.setContent(NSView(), actions: [])
+        next.show(in: nil, firstResponder: next)
+        XCTAssertEqual(next.frame.size, NSSize(width: 950, height: 610))
     }
 
     @MainActor

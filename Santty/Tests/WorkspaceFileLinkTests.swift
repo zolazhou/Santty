@@ -68,11 +68,12 @@ final class WorkspaceFileLinkTests: XCTestCase {
         XCTAssertNil(rendered.attribute(.link, at: index, effectiveRange: nil))
         XCTAssertNil(link.resolvedFileURL(relativeTo: "/tmp"))
         let content = "Linux handoff \(UUID())"
+        let markdown = "# \(content)"
         let service = MockAgentService(workspaceFileReader: { root, requested, limit in
             XCTAssertEqual(root, "/mnt/data")
             XCTAssertEqual(requested, path)
             XCTAssertEqual(limit, 256 * 1024)
-            return .init(resolvedPath: path, content: content, truncated: false, byteCount: content.utf8.count)
+            return .init(resolvedPath: path, content: markdown, truncated: false, byteCount: markdown.utf8.count)
         })
         let pane = AgentSessionPaneController(
             providerID: .codex, workingDirectory: "/home/linux/project",
@@ -82,11 +83,24 @@ final class WorkspaceFileLinkTests: XCTestCase {
         pane.onResolveRemoteNeovimHints = { _, _ in XCTFail("Sandbox previews are read-only"); return [] }
         let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
         host.timelineView.onOpenFileLink?(link)
-        let deadline = Date().addingTimeInterval(3)
-        while !NSApp.windows.contains(where: { ($0.firstResponder as? NSTextView)?.string.contains(content) == true }) {
-            if Date() >= deadline { XCTFail("Missing sandbox preview"); break }
-            try await Task.sleep(for: .milliseconds(20))
+        func waitForPreview(containing text: String) async throws -> NSWindow {
+            let deadline = Date().addingTimeInterval(3)
+            func preview() -> NSWindow? {
+                NSApp.windows.first { ($0.firstResponder as? NSTextView)?.string.contains(text) == true }
+            }
+            while preview() == nil, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return try XCTUnwrap(preview())
         }
+        if MarkdownPreviewPanel.isEnabled {
+            let panel = try await waitForPreview(containing: content)
+            XCTAssertEqual((panel.firstResponder as? NSTextView)?.string, content)
+            let button = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Open Normally" })
+            button.performClick(nil)
+            XCTAssertFalse(panel.isVisible)
+        }
+        _ = try await waitForPreview(containing: markdown)
         try await pane.closeHandle.finish(.detach)
     }
 
@@ -321,6 +335,76 @@ final class WorkspaceFileLinkTests: XCTestCase {
             _ = await opener.open(.init(fileURL: url, line: nil, column: nil), candidates: candidates())
         }
         XCTAssertEqual(searches, names.count)
+    }
+
+    @MainActor
+    func testPreviewShortcutsAndOwnerCloseAreScopedToTheirWindows() throws {
+        let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        let markdown = MarkdownPreviewPanel(title: "Test.md", source: "# Preview", in: owner,
+                                            onOpenFileLink: { _ in XCTFail() }, openNormally: { XCTFail() })
+        let images = AgentImagePreviewController.shared
+        images.presentMermaid(source: "graph LR\n A --> B", in: owner)
+        defer { images.dismiss(notify: false); markdown.close() }
+        let image = try XCTUnwrap(images.panel)
+        image.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: image.windowNumber, context: nil, characters: "w",
+            charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13
+        )))
+        XCTAssertFalse(images.isPresented)
+        XCTAssertTrue(markdown.isVisible)
+        owner.close()
+        XCTAssertFalse(markdown.isVisible)
+    }
+
+    @MainActor
+    func testMarkdownPreviewAndOriginalOpenAction() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).MARKDOWN")
+        let sourceText = "# Heading\n\n" + String(repeating: "**Hello**\n\n", count: 80)
+        try sourceText.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = WorkspaceViewController()
+        controller.debugLoadForTesting()
+        let source = try XCTUnwrap(controller.debugFocusedPaneID)
+        let link = WorkspaceFileLink(fileURL: url, line: 3, column: 4)
+        var opened: [URL] = []
+        controller.fileLinkOpener = WorkspaceFileLinkOpener(fallbackOpenURL: { opened.append($0); return true })
+        let result = await controller.openFileLinkAsync(link, fromPaneID: source, previewMarkdown: true)
+        XCTAssertEqual(result, .previewedMarkdown)
+        XCTAssertTrue(opened.isEmpty)
+        let panel = try XCTUnwrap(NSApp.windows.first { $0 is MarkdownPreviewPanel && $0.title == url.lastPathComponent })
+        defer { panel.close() }
+        let text = try XCTUnwrap(panel.firstResponder as? NSTextView)
+        XCTAssertTrue(text.string.hasPrefix("Heading\nHello"))
+        text.layoutManager?.ensureLayout(for: try XCTUnwrap(text.textContainer))
+        XCTAssertGreaterThan(text.frame.height, panel.contentLayoutRect.height)
+        XCTAssertFalse(text.isEditable)
+        XCTAssertEqual(controller.debugFocusedPaneID, source)
+
+        XCTAssertEqual(panel.titleVisibility, .hidden)
+        let button = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Open Normally" })
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        XCTAssertLessThanOrEqual(button.frame.maxY, scroll.frame.minY)
+        button.performClick(nil)
+        let deadline = Date().addingTimeInterval(3)
+        while opened.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(opened, [url])
+        let disabled = await controller.openFileLinkAsync(link, fromPaneID: source, previewMarkdown: false)
+        XCTAssertEqual(disabled, .fellBackToSystem(url))
+        XCTAssertEqual(opened, [url, url])
+    }
+
+    func testMarkdownPreviewRejectsBinaryAndOversizedFiles() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let link = WorkspaceFileLink(fileURL: url, line: nil, column: nil)
+        for data in [Data([65, 0, 66]), Data([0xff]), Data(repeating: 65, count: 256 * 1024 + 1)] {
+            try data.write(to: url)
+            XCTAssertNil(link.readMarkdownPreview())
+        }
     }
 
     @MainActor

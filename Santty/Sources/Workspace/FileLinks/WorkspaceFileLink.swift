@@ -12,6 +12,25 @@ struct WorkspaceFileLink: Sendable, Equatable, Hashable {
         case html, text, other, unknown
     }
 
+    static func isMarkdown(_ path: String) -> Bool {
+        ["md", "markdown"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    func readMarkdownPreview() -> String? {
+        let limit = 256 * 1024
+        guard fileURL.isFileURL, !fileURL.hasDirectoryPath,
+              (try? fileURL.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+              let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+        do {
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            guard data.count <= limit, !data.contains(0) else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+
     static func kind(forPath path: String) -> Kind {
         let ext = (path as NSString).pathExtension.lowercased()
         if ["html", "htm", "xhtml"].contains(ext) { return .html }
