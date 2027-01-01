@@ -10,6 +10,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
     let headerView = AgentSessionHeaderView()
     let timelineView = AgentTimelineTableView()
     let composerView = AgentComposerView()
+    weak var markdownPreviewTextView: MarkdownPreviewTextView?
     var approvalPanelView: AgentApprovalPanelView { composerView.approvalPanelView }
     var questionPanelView: AgentQuestionPanelView { composerView.questionPanelView }
     var completionPanelView: AgentComposerCompletionPanelView { composerView.completionPanelView }
@@ -94,6 +95,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
         headerView.applyTypography(next)
         timelineView.applyTypography(next)
         composerView.applyTypography(next)
+        markdownPreviewTextView?.applyTypography(next)
         needsLayout = true
         layoutSubtreeIfNeeded()
         if notify {
@@ -2122,7 +2124,7 @@ final class AgentSessionPaneController: ScrollModePane {
                 let directory = (file.resolvedPath as NSString).deletingLastPathComponent
                 self.markdownPreview = MarkdownPreviewPanel(
                     title: "\((path as NSString).lastPathComponent) · \(remoteName)", source: file.content,
-                    in: self.container.window,
+                    in: self.container.window, agentHost: self.container,
                     onOpenFileLink: { [weak self] target in
                         let location = WorkspaceFileLink.parseLocation(fromDestination: target.destination, fragment: target.fragment)
                         let targetPath = target.isAbsolutePath ? target.filePath : (directory as NSString).appendingPathComponent(target.filePath)

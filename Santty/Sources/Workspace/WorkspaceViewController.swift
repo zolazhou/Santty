@@ -4727,6 +4727,7 @@ extension WorkspaceViewController {
                 markdownPreview?.close()
                 markdownPreview = MarkdownPreviewPanel(
                     title: link.fileURL.lastPathComponent, source: source, in: view.window,
+                    agentHost: nativeAgentLocation(sourcePaneID)?.2.hostView as? AgentSessionHostView,
                     onOpenFileLink: { [weak self] target in
                         let directory = link.fileURL.deletingLastPathComponent().path
                         guard let resolved = target.resolvedFileLink(relativeTo: directory) else { return }

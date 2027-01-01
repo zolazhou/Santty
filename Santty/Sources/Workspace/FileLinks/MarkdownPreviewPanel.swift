@@ -11,6 +11,7 @@ final class MarkdownPreviewPanel: PreviewPanel, NSTextViewDelegate {
 
     init(
         title: String, source: String, in parent: NSWindow?,
+        agentHost: AgentSessionHostView? = nil,
         onOpenFileLink: @escaping (MarkdownFileLink) -> Void,
         openNormally: @escaping () -> Void
     ) {
@@ -36,12 +37,9 @@ final class MarkdownPreviewPanel: PreviewPanel, NSTextViewDelegate {
         text.onOpenFileLink = onOpenFileLink
         text.delegate = self
         scroll.documentView = text
-        text.setAttributedContent(MarkdownAttributedRenderer.shared.renderProse(
-            source, baseFontSize: NativeAgentFontSettings.baseFontSize + 2,
-            bodyFontFamily: NativeAgentFontSettings.bodyFontFamily,
-            codeFontFamily: NativeAgentFontSettings.codeFontFamily,
-            cacheable: false
-        ))
+        text.source = source
+        text.applyTypography(agentHost?.typography ?? NativeAgentFontSettings.currentTypography())
+        agentHost?.markdownPreviewTextView = text
 
         show(in: parent, firstResponder: text)
     }
@@ -67,7 +65,18 @@ final class MarkdownPreviewPanel: PreviewPanel, NSTextViewDelegate {
     }
 }
 
-private final class MarkdownPreviewTextView: SelectableDisplayTextView {
+final class MarkdownPreviewTextView: SelectableDisplayTextView {
+    var source = ""
+
+    func applyTypography(_ typography: AgentPaneTypography) {
+        setAttributedContent(MarkdownAttributedRenderer.shared.renderProse(
+            source, baseFontSize: (typography.resetBaseFontSize + 2) * typography.zoomScale,
+            bodyFontFamily: typography.bodyFontFamily,
+            codeFontFamily: typography.codeFontFamily,
+            cacheable: false
+        ))
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         // TextKit can skip entire table rows for narrow scroll updates. AppKit still clips to the dirty region.
         super.draw(dirtyRect.union(visibleRect))

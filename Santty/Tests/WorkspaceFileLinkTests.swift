@@ -82,6 +82,7 @@ final class WorkspaceFileLinkTests: XCTestCase {
         pane.onOpenFileLink = { _, _ in XCTFail("Unexpected local open") }
         pane.onResolveRemoteNeovimHints = { _, _ in XCTFail("Sandbox previews are read-only"); return [] }
         let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        host.applyTypography(AgentPaneTypography(baseFontSize: 21, resetBaseFontSize: 14))
         host.timelineView.onOpenFileLink?(link)
         func waitForPreview(containing text: String) async throws -> NSWindow {
             let deadline = Date().addingTimeInterval(3)
@@ -95,7 +96,11 @@ final class WorkspaceFileLinkTests: XCTestCase {
         }
         if MarkdownPreviewPanel.isEnabled {
             let panel = try await waitForPreview(containing: content)
-            XCTAssertEqual((panel.firstResponder as? NSTextView)?.string, content)
+            let text = try XCTUnwrap(panel.firstResponder as? NSTextView)
+            XCTAssertEqual(text.string, content)
+            let headingSize = try XCTUnwrap(text.font).pointSize
+            host.applyTypography(host.typography.zoomed(by: nil))
+            XCTAssertEqual(headingSize, try XCTUnwrap(text.font).pointSize * 1.5, accuracy: 0.01)
             let button = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Open Normally" })
             button.performClick(nil)
             XCTAssertFalse(panel.isVisible)
@@ -409,6 +414,32 @@ final class WorkspaceFileLinkTests: XCTestCase {
             return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         }
         XCTAssertEqual(try snapshot(stripHeight: rect.height), try snapshot(stripHeight: 7))
+    }
+
+    @MainActor
+    func testMarkdownPreviewFollowsSourceAgentZoomWhenFocusChanges() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try "Preview".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = WorkspaceViewController()
+        controller.nativeAgentSessionServiceForTesting = MockAgentService()
+        controller.debugLoadForTesting()
+        let terminal = try XCTUnwrap(controller.debugFocusedPaneID)
+        controller.newAgentSessionPane(nil)
+        let pane = try XCTUnwrap(controller.debugFocusedAgentSessionPaneController)
+        let host = try XCTUnwrap(pane.hostView as? AgentSessionHostView)
+        host.applyTypography(AgentPaneTypography(baseFontSize: 21, resetBaseFontSize: 14))
+        controller.debugFocusPane(withID: terminal)
+
+        let link = WorkspaceFileLink(fileURL: url, line: nil, column: nil)
+        let result = await controller.openFileLinkAsync(link, fromPaneID: pane.id, previewMarkdown: true)
+        XCTAssertEqual(result, .previewedMarkdown)
+        let panel = try XCTUnwrap(NSApp.windows.first { $0 is MarkdownPreviewPanel && $0.title == url.lastPathComponent })
+        defer { panel.close() }
+        let text = try XCTUnwrap(panel.firstResponder as? NSTextView)
+        XCTAssertEqual(text.font?.pointSize, 24)
+        host.applyTypography(host.typography.zoomed(by: nil))
+        XCTAssertEqual(text.font?.pointSize, 16)
     }
 
     @MainActor
