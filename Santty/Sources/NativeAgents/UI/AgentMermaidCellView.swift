@@ -91,7 +91,7 @@ final class AgentMermaidCellView: NSTableCellView {
     private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
 
     private let diagramSurface = DiagramSurfaceView()
-    private let codeScrollView = NSScrollView()
+    private let codeScrollView = AgentPassthroughScrollView()
     private let codeTextView = SelectableDisplayTextView()
 
     private var rowID = ""

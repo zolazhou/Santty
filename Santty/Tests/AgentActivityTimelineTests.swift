@@ -1581,6 +1581,46 @@ final class AgentActivityTimelineTests: XCTestCase {
     }
 
     @MainActor
+    func testInlineCodeForwardsWheelOnlyAtScrollBoundaries() throws {
+        final class Host: NSView {
+            var received = 0
+            override func scrollWheel(with event: NSEvent) { received += 1 }
+        }
+
+        let frame = NSRect(x: 0, y: 0, width: 480, height: 200)
+        let source = String(repeating: "A --> B\n", count: 60)
+        let code = AgentCodeBlockCellView(frame: frame)
+        code.configure(language: nil, code: source)
+        let mermaid = AgentMermaidCellView(frame: frame)
+        mermaid.configure(rowID: "m", language: "mermaid", code: source, isFinal: false, isShowingRaw: false)
+
+        for cell in [code, mermaid] as [NSTableCellView] {
+            let host = Host(frame: frame)
+            host.addSubview(cell)
+            host.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(cell.subviews.flatMap(\.subviews).compactMap { $0 as? NSScrollView }.first)
+            let document = try XCTUnwrap(scroll.documentView)
+            let bottom = document.bounds.height - scroll.contentView.bounds.height
+            XCTAssertGreaterThan(bottom, 0)
+
+            func wheel(_ delta: Int32) throws {
+                let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                                  wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+                document.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            }
+
+            scroll.contentView.scroll(to: .zero)
+            try wheel(30)
+            XCTAssertEqual(host.received, 1)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+            try wheel(-30)
+            XCTAssertEqual(host.received, 2)
+            try wheel(30)
+            XCTAssertEqual(host.received, 2)
+        }
+    }
+
+    @MainActor
     func testUserMessageRendersMarkdownInsideBubble() throws {
         let source = """
         **检查** `status` 和 [文档](https://example.com)

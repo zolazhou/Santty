@@ -172,7 +172,7 @@ enum AgentColumnMetrics {
 /// Read-only selectable `NSTextView` optimized for displaying styled Markdown, code,
 /// and tool outputs inside reusable `NSTableCellView`s without stealing scroll events.
 @MainActor
-final class SelectableDisplayTextView: NSTextView {
+class SelectableDisplayTextView: NSTextView {
     override func clicked(onLink link: Any, at charIndex: Int) {
         var ancestor = superview
         while let view = ancestor {
@@ -1978,7 +1978,7 @@ final class AgentCodeBlockCellView: NSTableCellView {
     private let headerBar = FlippedContainerView()
     private let languageLabel = NSTextField(labelWithString: "")
     private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
-    private let codeScrollView = NSScrollView()
+    private let codeScrollView = AgentPassthroughScrollView()
     private let codeTextView = SelectableDisplayTextView()
     private var rawCode = ""
     private var typography: AgentPaneTypography = .default
