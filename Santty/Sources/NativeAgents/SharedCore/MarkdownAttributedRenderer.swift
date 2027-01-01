@@ -1151,7 +1151,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
     mutating func visitTable(_ table: Markdown.Table) -> NSMutableAttributedString {
         #if canImport(AppKit)
         let fallbackWidth = max(240, floor(620 * scale))
-        let built = buildTextTable(table, availableWidth: fallbackWidth, includeOuterBorders: true)
+        let built = buildTextTable(table, availableWidth: fallbackWidth, isInline: true)
         return NSMutableAttributedString(attributedString: built.attributedString)
         #else
         let matrix = renderTableCellMatrix(table)
@@ -1192,13 +1192,13 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
 
     #if canImport(AppKit)
     mutating func renderStandaloneTable(_ table: Markdown.Table, availableWidth: CGFloat) -> RenderedMarkdownTable {
-        buildTextTable(table, availableWidth: availableWidth, includeOuterBorders: false)
+        buildTextTable(table, availableWidth: availableWidth, isInline: false)
     }
 
     private mutating func buildTextTable(
         _ table: Markdown.Table,
         availableWidth: CGFloat,
-        includeOuterBorders: Bool
+        isInline: Bool
     ) -> RenderedMarkdownTable {
         let previousInTableCell = inTableCell
         inTableCell = true
@@ -1257,7 +1257,7 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
         textTable.collapsesBorders = true
         textTable.hidesEmptyCells = false
         textTable.layoutAlgorithm = .fixedLayoutAlgorithm
-        if isUserMessage {
+        if isInline {
             textTable.setContentWidth(100, type: .percentageValueType)
         } else {
             textTable.setContentWidth(totalTableWidth, type: .absoluteValueType)
@@ -1285,13 +1285,13 @@ private struct AttributedMarkdownVisitor: MarkupVisitor {
                     columnSpan: 1
                 )
 
-                let leftBorder: CGFloat = (includeOuterBorders || colIndex > 0) ? 1 : 0
-                let rightBorder: CGFloat = (includeOuterBorders || colIndex < colCount - 1) ? 1 : 0
-                let topBorder: CGFloat = (includeOuterBorders || rowIndex > 0) ? 1 : 0
-                let bottomBorder: CGFloat = (includeOuterBorders || rowIndex < rowCount - 1) ? 1 : 0
+                let leftBorder: CGFloat = (isInline || colIndex > 0) ? 1 : 0
+                let rightBorder: CGFloat = (isInline || colIndex < colCount - 1) ? 1 : 0
+                let topBorder: CGFloat = (isInline || rowIndex > 0) ? 1 : 0
+                let bottomBorder: CGFloat = (isInline || rowIndex < rowCount - 1) ? 1 : 0
 
                 let contentW = max(16, colWidths[colIndex] - hPad * 2 - (leftBorder + rightBorder) * 0.5)
-                if isUserMessage {
+                if isInline {
                     block.setContentWidth(100 * colWidths[colIndex] / totalTableWidth, type: .percentageValueType)
                 } else {
                     block.setContentWidth(contentW, type: .absoluteValueType)

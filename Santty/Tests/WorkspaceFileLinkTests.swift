@@ -360,6 +360,58 @@ final class WorkspaceFileLinkTests: XCTestCase {
     }
 
     @MainActor
+    func testMarkdownPreviewTableResizesAndRedrawsInScrollStrips() throws {
+        let source = """
+        ## Motion Inventory
+
+        | State Change | Tool | Tokens | Reduced Motion |
+        |---|---|---|---|
+        """ + "\n" + String(repeating: """
+        | Button hover wash & press scale | CSS transition (`duration-150`, interruptible `active:scale-[0.97]` / icon `active:scale-[0.95]`) | `motion.fast` (120ms) | Color opacity only |
+        | Sidebar `FolderTree` drag preview | Native `dragPreview`, before/inside/after primary drop indicator | `motion.fast` (120ms) | Instant swap |
+
+        """, count: 8)
+        let panel = MarkdownPreviewPanel(title: "Test.md", source: source, in: nil,
+                                         onOpenFileLink: { _ in }, openNormally: {})
+        defer { panel.close() }
+        let text = try XCTUnwrap(panel.firstResponder as? NSTextView)
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        let layout = try XCTUnwrap(text.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        layout.ensureLayout(for: container)
+        panel.displayIfNeeded()
+        for width: CGFloat in [720, 1280, 420] {
+            scroll.setFrameSize(NSSize(width: width, height: 500))
+            scroll.layoutSubtreeIfNeeded()
+            layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: text.string.utf16.count))
+            XCTAssertEqual(layout.usedRect(for: container).width, container.size.width, accuracy: 2)
+        }
+
+        text.scroll(NSPoint(x: 0, y: 150))
+        let rect = text.visibleRect
+        XCTAssertGreaterThan(rect.minY, 0)
+        func snapshot(stripHeight: CGFloat) throws -> Data {
+            let bitmap = try XCTUnwrap(text.bitmapImageRepForCachingDisplay(in: rect))
+            let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            context.translateBy(x: -rect.minX, y: rect.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.clear(rect)
+            for y in stride(from: rect.minY, to: rect.maxY, by: stripHeight) {
+                let dirty = NSRect(x: rect.minX, y: y, width: rect.width, height: stripHeight)
+                context.saveGState()
+                context.clip(to: dirty)
+                text.draw(dirty)
+                context.restoreGState()
+            }
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        XCTAssertEqual(try snapshot(stripHeight: rect.height), try snapshot(stripHeight: 7))
+    }
+
+    @MainActor
     func testMarkdownPreviewAndOriginalOpenAction() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).MARKDOWN")
         let sourceText = "# Heading\n\n" + String(repeating: "**Hello**\n\n", count: 80)

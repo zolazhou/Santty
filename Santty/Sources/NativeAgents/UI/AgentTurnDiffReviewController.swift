@@ -1106,6 +1106,10 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
     }
 
     func stepSelection(by delta: Int) {
+        if summary.files.count == 1, !isFilterFocused {
+            scrollCurrentFile(byLines: CGFloat(delta))
+            return
+        }
         let visibleFiles = visibleFileIndices
         guard !visibleFiles.isEmpty else { return }
         if let currentPos = visibleFiles.firstIndex(of: selectedFileIndex) {
@@ -1462,7 +1466,7 @@ final class AgentTurnDiffReviewContentView: NSView, NSTableViewDataSource, NSTab
 
 /// Presents a multi-file Diff Review window for a completed Native Agent turn.
 /// Supports lazygit-style folder tree sidebar with filtering & drag resizing, keyboard navigation
-/// (`j`/`k`/`↑`/`↓` switch files, `Shift+J`/`K` scroll diff, `Enter` open file, `/` filter),
+/// (`j`/`k`/`↑`/`↓` switch files or scroll a single file, `Shift+J`/`K` scroll diff, `Enter` open file, `/` filter),
 /// zoom (`⌘+`/`⌘-`/`⌘0`), patch copying, and clean `Esc`/`⌘W` dismissal restoring focus to the Composer.
 @MainActor
 final class AgentTurnDiffReviewController {
@@ -1562,7 +1566,7 @@ final class AgentTurnDiffReviewController {
     func handleKeyDown(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags
             .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .numericPad])
+            .subtracting([.capsLock, .numericPad, .function])
         let loweredChar = event.charactersIgnoringModifiers?.lowercased()
 
         // Global shortcuts that work regardless of filter focus

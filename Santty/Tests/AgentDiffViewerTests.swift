@@ -235,6 +235,60 @@ final class AgentDiffViewerTests: XCTestCase {
     }
 
     @MainActor
+    private func makeKeyEvent(_ chars: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: chars,
+            charactersIgnoringModifiers: chars,
+            isARepeat: false,
+            keyCode: keyCode
+        ))
+    }
+
+    @MainActor
+    func testSingleFileReviewScrollsOverCodeAndGutter() async throws {
+        let patch = "@@ -0,0 +1,100 @@\n" + (1...100).map { "+line \($0)" }.joined(separator: "\n")
+        let summary = AgentTurnChangesSummary(files: [
+            .init(path: "long.txt", kind: .added, addedLines: 100, removedLines: 0, unifiedPatch: patch)
+        ])
+        let controller = AgentTurnDiffReviewController(summary: summary, previousFirstResponder: nil)
+        defer { controller.close(restoreFocus: false) }
+        let review = controller.contentView
+        let window = try XCTUnwrap(review.window)
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let viewer = try XCTUnwrap(review.subviews.compactMap { $0 as? AgentDiffViewerView }.first)
+
+        let down = try makeKeyEvent("\u{F701}", keyCode: 125, modifiers: [.function, .numericPad])
+        XCTAssertTrue(controller.handleKeyDown(down))
+        XCTAssertGreaterThan(viewer.verticalScrollOffset, 0)
+        XCTAssertTrue(controller.handleKeyDown(try makeKeyEvent("k", keyCode: 40)))
+        XCTAssertEqual(viewer.verticalScrollOffset, 0)
+
+        func scroll(at x: CGFloat, by delta: Int32) async throws {
+            let point = viewer.convert(NSPoint(x: x, y: 100), to: review)
+            let hit = try XCTUnwrap(viewer.hitTest(point))
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                              wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+            let before = viewer.verticalScrollOffset
+            hit.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+            for _ in 0..<100 {
+                if delta < 0 ? viewer.verticalScrollOffset > before : viewer.verticalScrollOffset < before { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Diff did not scroll at x=\(x)")
+        }
+        try await scroll(at: viewer.bounds.midX, by: -60)
+        try await scroll(at: 16, by: 60)
+    }
+
+    @MainActor
     func testScrolledGutterDoesNotBleedIntoHeaderBar() throws {
         let paneColor = NSColor(srgbRed: 48.0 / 255.0, green: 44.0 / 255.0, blue: 41.0 / 255.0, alpha: 1.0)
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
@@ -433,21 +487,6 @@ final class AgentDiffViewerTests: XCTestCase {
 
         // 3. Lazygit keyboard navigation: j/k switch files in tree order
         // Tree order: docs/readme.md (2), src/long.swift (0), src/other.swift (1)
-        func makeKeyEvent(_ chars: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                characters: chars,
-                charactersIgnoringModifiers: chars,
-                isARepeat: false,
-                keyCode: keyCode
-            ))
-        }
-
         // Shift+J scrolls down, Shift+K scrolls back up on src/long.swift
         XCTAssertEqual(controller.selectedFileIndex, 0)
         XCTAssertEqual(controller.contentView.diffVerticalScrollOffset, 0)

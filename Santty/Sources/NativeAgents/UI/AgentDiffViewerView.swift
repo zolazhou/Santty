@@ -273,6 +273,12 @@ private final class AgentDiffCodeTextView: NSTextView {
 
 @MainActor
 private final class AgentDiffGutterView: NSView {
+    weak var codeScrollView: NSScrollView?
+
+    override func scrollWheel(with event: NSEvent) {
+        codeScrollView?.scrollWheel(with: event)
+    }
+
     private var document: AgentDiffDocument?
     private var lineHeight: CGFloat = 18
     private var topPadding: CGFloat = 6
@@ -524,7 +530,7 @@ final class AgentDiffViewerView: NSView {
 
     private let diffContainer = FlippedContainerView()
     private let gutterView = AgentDiffGutterView()
-    private let codeScrollView = AgentPassthroughScrollView()
+    private let codeScrollView: NSScrollView
     private let codeTextView = AgentDiffCodeTextView()
 
     private let rawScrollView = AgentPassthroughScrollView()
@@ -564,6 +570,7 @@ final class AgentDiffViewerView: NSView {
 
     init(frame frameRect: NSRect = .zero, presentationStyle: PresentationStyle = .timelineCard) {
         self.presentationStyle = presentationStyle
+        codeScrollView = presentationStyle == .reviewPane ? NSScrollView() : AgentPassthroughScrollView()
         super.init(frame: frameRect)
         configureSubviews()
         updateColors()
@@ -593,6 +600,7 @@ final class AgentDiffViewerView: NSView {
         cardView.addSubview(diffContainer)
 
         gutterView.wantsLayer = true
+        gutterView.codeScrollView = codeScrollView
         gutterView.clipsToBounds = true
         gutterView.layer?.masksToBounds = true
         gutterView.layer?.backgroundColor = NSColor.clear.cgColor

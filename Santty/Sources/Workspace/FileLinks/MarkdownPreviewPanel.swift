@@ -26,7 +26,7 @@ final class MarkdownPreviewPanel: PreviewPanel, NSTextViewDelegate {
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         setContent(scroll, actions: [button])
-        let text = SelectableDisplayTextView()
+        let text = MarkdownPreviewTextView()
         text.frame = scroll.contentView.bounds
         text.autoresizingMask = [.width]
         text.isVerticallyResizable = true
@@ -64,5 +64,12 @@ final class MarkdownPreviewPanel: PreviewPanel, NSTextViewDelegate {
         super.close()
         contentView = nil
         openNormally = nil
+    }
+}
+
+private final class MarkdownPreviewTextView: SelectableDisplayTextView {
+    override func draw(_ dirtyRect: NSRect) {
+        // TextKit can skip entire table rows for narrow scroll updates. AppKit still clips to the dirty region.
+        super.draw(dirtyRect.union(visibleRect))
     }
 }
