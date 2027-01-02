@@ -27,13 +27,11 @@ final class SettingsWindowController: NSWindowController {
         nil
     }
 
-    func show(relativeTo parentWindow: NSWindow?, section: SettingsSection? = nil,
-              createWorkspace: @escaping (HerdrRemote) -> Bool) {
+    func show(relativeTo parentWindow: NSWindow?, section: SettingsSection? = nil) {
         if let section {
             navigation.search = ""
             navigation.destination = SettingsDestination(section: section)
         }
-        settingsViewController.rootView = SettingsView(navigation: navigation, createWorkspace: createWorkspace)
 
         if let parentWindow, window?.isVisible == false {
             window?.center(relativeTo: parentWindow)

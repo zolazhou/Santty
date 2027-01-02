@@ -1,8 +1,67 @@
 import Foundation
 import SanttyAgentClient
 
-enum MachineTransport: String, Codable, CaseIterable {
-    case automatic = "Automatic", lan = "LAN", tailscale = "Tailscale", relay = "Relay"
+enum MachineTransport: Codable, Equatable, Sendable, Identifiable {
+    enum Kind: String, CaseIterable {
+        case lan = "LAN", tailscale = "Tailscale", relay = "Relay"
+    }
+
+    case direct(host: String, port: UInt16, useTLS: Bool)
+    case relay(url: String, token: String?)
+
+    var kind: Kind {
+        switch self {
+        case .direct(let host, _, _): MobileEndpointKind.classify(for: host) == .tailscale ? .tailscale : .lan
+        case .relay: .relay
+        }
+    }
+
+    var address: String {
+        switch self {
+        case .direct(let host, let port, let tls): (tls ? "wss://" : "") + "\(host):\(port)"
+        case .relay(let url, _): url
+        }
+    }
+
+    // Neither a token nor the row position belongs in SwiftUI's identity.
+    var id: String { kind.rawValue + "/" + address }
+
+    static func direct(_ kind: Kind, host: String, port: UInt16, useTLS: Bool = false) throws -> Self {
+        var address = in_addr()
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard port > 0, inet_pton(AF_INET, host, &address) == 1,
+              (kind == .lan && MobileEndpointKind.classify(for: host) == .lan)
+                || (kind == .tailscale && MobileEndpointKind.classify(for: host) == .tailscale)
+        else { throw HerdrCoreError("Enter a valid \(kind.rawValue) IPv4 address and a port from 1 to 65535.") }
+        return .direct(host: host, port: port, useTLS: useTLS)
+    }
+
+    static func relay(_ base: String, token: String?) throws -> Self {
+        let raw = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.contains("?"), !raw.contains("#"),
+              let normalized = RelayURLBuilder.normalizeBaseURL(raw),
+              var parts = URLComponents(string: normalized), let host = parts.host?.lowercased(),
+              parts.user == nil, parts.password == nil, (1...65535).contains(parts.port ?? 443),
+              token?.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw HerdrCoreError("Enter a Relay URL without credentials, query or fragment.")
+        }
+        let secure = ["https", "wss"].contains(parts.scheme?.lowercased())
+        guard secure || ["localhost", "127.0.0.1", "[::1]"].contains(host) else {
+            throw HerdrCoreError("Use an HTTPS Relay URL.")
+        }
+        parts.scheme = secure ? "https" : "http"
+        parts.host = host
+        if parts.port == (secure ? 443 : 80) { parts.port = nil }
+        guard let url = parts.url else { throw HerdrCoreError("Invalid Relay URL.") }
+        return .relay(url: url.absoluteString, token: token?.isEmpty == true ? nil : token)
+    }
+
+    func validated() throws -> Self {
+        switch self {
+        case .direct(let host, let port, let tls): try .direct(kind, host: host, port: port, useTLS: tls)
+        case .relay(let url, let token): try .relay(url, token: token)
+        }
+    }
 }
 
 /// A machine is pinned to its public key. The CLI can still read the Relay fields for port forwarding.
@@ -10,13 +69,14 @@ struct PairedMachine: Identifiable, Sendable {
     private struct Profile: Codable, Sendable {
         let key: String
         var token: String
-        let url: String?
-        let relayToken: String?
+        var url: String?
+        var relayToken: String?
         var ssh: String?
         var hostID: String?
         var hostName: String?
         var direct: [MobileEndpointHint]?
-        var transport: MachineTransport?
+        var transport: String? // Pre-priority profiles stored a single policy.
+        var routes: [MachineTransport]?
     }
 
     let id: String
@@ -24,7 +84,8 @@ struct PairedMachine: Identifiable, Sendable {
     private var profile: Profile
     var name: String { profile.hostName ?? target }
     var hostID: String? { profile.hostID }
-    var transport: MachineTransport { profile.transport ?? .relay }
+    var transports: [MachineTransport] { profile.routes ?? [] }
+    var firstRelay: MachineTransport? { transports.first { $0.kind == .relay } }
     var isManaged: Bool { target == Self.targetName(id) && hostID != nil }
     static func targetName(_ id: String) -> String { "machine-" + id }
 
@@ -35,31 +96,68 @@ struct PairedMachine: Identifiable, Sendable {
         name.wholeMatch(of: /[a-zA-Z0-9_-]{1,250}/) != nil && !["local", "daemon"].contains(name)
     }
 
-    private static func validDirect(_ endpoint: MobileEndpointHint) -> Bool {
-        var address = in_addr()
-        return (endpoint.kind == .lan || endpoint.kind == .tailscale)
-            && endpoint.port > 0 && endpoint.path == "/ws"
-            && inet_pton(AF_INET, endpoint.host, &address) == 1
-            && MobileEndpointKind.classify(for: endpoint.host) == endpoint.kind
+    private static func directRoutes(_ hints: [MobileEndpointHint]) -> [MachineTransport] {
+        var seen = Set<String>()
+        return hints.compactMap { hint in
+            guard hint.path == "/ws", hint.kind == .lan || hint.kind == .tailscale,
+                  let route = try? MachineTransport.direct(hint.kind == .lan ? .lan : .tailscale,
+                    host: hint.host, port: hint.port, useTLS: hint.useTLS), seen.insert(route.id).inserted
+            else { return nil }
+            return route
+        }
     }
 
     private init(profile: Profile, target: String?) throws {
         guard let id = RelayHostIdentity.deriveRelayHostID(fromPublicKeyBase64URL: profile.key),
               profile.ssh == nil else { throw Self.invalid }
-        if let direct = profile.direct {
-            guard let host = profile.hostID, !host.isEmpty, direct.allSatisfy(Self.validDirect) else { throw Self.invalid }
-        }
-        if let base = profile.url {
-            guard let url = RelayURLBuilder.clientConnectURL(baseURL: base, relayHostID: id),
-                  url.user == nil, url.password == nil,
-                  url.scheme == "wss" || ["localhost", "127.0.0.1", "[::1]"].contains(url.host)
-            else { throw HerdrCoreError("Use an HTTPS Relay URL.") }
-        }
         self.id = id
         self.profile = profile
         self.target = target ?? Self.targetName(id)
         guard !name.isEmpty, name.utf8.count <= 256, name.rangeOfCharacter(from: .controlCharacters) == nil else { throw Self.invalid }
-        guard !routes.isEmpty else { throw HerdrCoreError("No usable transport. Enable Relay or listen on a LAN or Tailscale address.") }
+        if let routes = profile.routes {
+            guard isManaged else { throw Self.invalid }
+            try setTransports(routes)
+        } else {
+            // Preserve old pins. Enabling a previously unused LAN endpoint would expose the bearer on that network.
+            let direct = Self.directRoutes(profile.direct ?? [])
+            var routes = direct.filter { $0.kind == .lan } + direct.filter { $0.kind == .tailscale }
+            if let url = profile.url { routes.append(try .relay(url, token: profile.relayToken)) }
+            let policy = profile.transport ?? "Relay"
+            if policy != "Automatic" { routes.removeAll { $0.kind.rawValue != policy } }
+            guard !routes.isEmpty else { throw Self.invalid }
+            try setTransports(routes)
+        }
+    }
+
+    private mutating func setTransports(_ routes: [MachineTransport]) throws {
+        let routes = try routes.map { try $0.validated() }
+        guard Set(routes.map(\.id)).count == routes.count else {
+            throw HerdrCoreError("This address is already in the list.")
+        }
+        guard hostID?.isEmpty == false || (!isManaged && routes.allSatisfy({ $0.kind == .relay })) else { throw Self.invalid }
+        profile.routes = routes
+        profile.direct = nil
+        profile.transport = nil
+        // The CLI port forwarder reads only the first Relay.
+        if case let .relay(url, token) = firstRelay {
+            profile.url = url
+            profile.relayToken = token
+        } else {
+            profile.url = nil
+            profile.relayToken = nil
+        }
+    }
+
+    func retainsConnections(of previous: Self) -> Bool {
+        id == previous.id && hostID == previous.hostID && profile.token == previous.profile.token
+            && !previous.transports.isEmpty && previous.transports.allSatisfy(transports.contains)
+    }
+
+    func replacingTransports(_ routes: [MachineTransport]) throws -> Self {
+        guard isManaged else { throw Self.invalid }
+        var copy = self
+        try copy.setTransports(routes)
+        return copy
     }
 
     struct Pairing {
@@ -79,18 +177,18 @@ struct PairedMachine: Identifiable, Sendable {
             code = payload.pairingCode
             expires = result?.expiresAtMs
             let hints = payload.endpoints ?? []
-            let relay = hints.first { $0.kind == .relay }
-            if let relay {
-                guard relay.hostPubKey == key, relay.relayHostID == id, relay.relayURL != nil else { throw changed }
+            var routes: [MachineTransport] = []
+            for relay in hints where relay.kind == .relay {
+                guard relay.hostPubKey == key, relay.relayHostID == id, let url = relay.relayURL else { throw changed }
+                let route = try MachineTransport.relay(url, token: relay.relayToken)
+                if !routes.contains(where: { $0.id == route.id }) { routes.append(route) }
             }
-            // A loopback listener belongs to the remote host, never to this Mac.
-            let direct = hints.filter(validDirect).map {
-                MobileEndpointHint(kind: $0.kind, host: $0.host, port: $0.port, useTLS: $0.useTLS)
-            }
+            let direct = directRoutes(hints)
+            routes += direct.filter { $0.kind == .tailscale } + direct.filter { $0.kind == .lan }
+            guard !routes.isEmpty else { throw HerdrCoreError("Enable Relay or listen on a LAN or Tailscale address.") }
             let name = payload.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-            machine = try PairedMachine(profile: Profile(key: key, token: "", url: relay?.relayURL,
-                relayToken: relay?.relayToken, hostID: host, hostName: name.isEmpty ? "Machine \(id.prefix(6))" : name,
-                direct: direct, transport: relay == nil ? .automatic : .relay), target: nil)
+            machine = try PairedMachine(profile: Profile(key: key, token: "", hostID: host,
+                hostName: name.isEmpty ? "Machine \(id.prefix(6))" : name, routes: routes), target: nil)
             try checkExpiry()
         }
 
@@ -100,21 +198,23 @@ struct PairedMachine: Identifiable, Sendable {
             }
         }
 
-        func pair(using transport: MachineTransport) async throws -> PairedMachine {
+        func pair(using transports: [MachineTransport]) async throws -> PairedMachine {
             try checkExpiry()
-            var paired = try machine.selecting(transport)
-            for route in paired.routes {
+            guard !transports.isEmpty, transports.allSatisfy(machine.transports.contains) else { throw invalid }
+            var paired = try machine.replacingTransports(transports)
+            for route in paired.transports {
                 try Task.checkCancellation()
                 let response: MobilePairResponse
                 do {
-                    if let direct = route.direct {
-                        response = try await SanttyMobilePairingClient.pair(host: direct.host, port: direct.port,
-                            pairingCode: code, deviceName: "Santty Mac", useTLS: direct.useTLS)
-                    } else if let url = paired.profile.url {
+                    switch route {
+                    case let .direct(host, port, tls):
+                        response = try await SanttyMobilePairingClient.pair(host: host, port: port,
+                            pairingCode: code, deviceName: "Santty Mac", useTLS: tls)
+                    case let .relay(url, token):
                         response = try await RelayWebSocketDaemonConnection.pairOverRelay(relayURL: url,
-                            relayHostID: paired.id, hostPubKey: paired.profile.key, relayToken: paired.profile.relayToken,
+                            relayHostID: paired.id, hostPubKey: paired.profile.key, relayToken: token,
                             pairingCode: code, deviceName: "Santty Mac")
-                    } else { throw invalid }
+                    }
                 } catch let error as AgentTransportError where error.kind == .unauthorized {
                     throw HerdrCoreError("Relay rejected the access token. Check the host’s Relay settings.")
                 } catch let error as AgentTransportError where error.kind == .remoteError {
@@ -127,58 +227,35 @@ struct PairedMachine: Identifiable, Sendable {
                 paired.profile.token = response.token
                 return paired
             }
-            throw HerdrCoreError("Couldn’t reach this machine. Check the selected transport and try again.")
+            throw HerdrCoreError("Couldn’t reach this machine. Check the available transports and try again.")
         }
-    }
-
-    private var available: [(kind: MachineTransport, direct: MobileEndpointHint?)] {
-        let direct = profile.direct ?? []
-        var result: [(MachineTransport, MobileEndpointHint?)] = []
-        for hint in direct where hint.kind == .lan { result.append((.lan, hint)) }
-        for hint in direct where hint.kind == .tailscale { result.append((.tailscale, hint)) }
-        if profile.url != nil { result.append((.relay, nil)) }
-        return result
-    }
-
-    var transports: [MachineTransport] {
-        MachineTransport.allCases.filter { kind in available.contains { $0.kind == kind } }
-    }
-
-    private var routes: [(kind: MachineTransport, direct: MobileEndpointHint?)] {
-        available.filter { transport == .automatic || transport == $0.kind }
-    }
-
-    func selecting(_ selection: MachineTransport) throws -> Self {
-        var copy = self
-        copy.profile.transport = selection
-        guard !copy.routes.isEmpty else { throw Self.invalid }
-        return copy
     }
 
     func connectors() throws -> [SanttyDaemonConnector] {
         guard !profile.token.isEmpty else { throw Self.invalid }
-        return try routes.map { route in
-            let path = isManaged ? "machine://" + id : "relay://" + id
-            if let hint = route.direct {
-                guard let url = SanttyMobilePairingClient.webSocketURL(host: hint.host, port: hint.port, useTLS: hint.useTLS)
+        let path = (isManaged ? "machine://" : "relay://") + id
+        return try transports.map { route in
+            switch route {
+            case let .direct(host, port, tls):
+                guard let url = SanttyMobilePairingClient.webSocketURL(host: host, port: port, useTLS: tls)
                 else { throw Self.invalid }
                 return SanttyDaemonConnector(socketPath: path, isRemoteTransport: true, autoDrainOnVersionMismatch: false,
-                    helloTimeout: .seconds(3), remoteLabel: name) { [profile] in
-                    WebSocketDaemonConnection(url: url, bearerToken: profile.token, requestTimeout: 3)
+                    helloTimeout: .seconds(3), remoteLabel: name) { [token = profile.token] in
+                    WebSocketDaemonConnection(url: url, bearerToken: token, requestTimeout: 3)
                 }
-            }
-            guard let base = profile.url else { throw Self.invalid }
-            return SanttyDaemonConnector(socketPath: path, isRemoteTransport: true, autoDrainOnVersionMismatch: false,
-                helloTimeout: .seconds(12), remoteLabel: name) { [profile, id] in
-                try RelayWebSocketDaemonConnection(relayURL: base, relayHostID: id, hostPubKey: profile.key,
-                    bearerToken: profile.token, relayToken: profile.relayToken)
+            case let .relay(url, relayToken):
+                return SanttyDaemonConnector(socketPath: path, isRemoteTransport: true, autoDrainOnVersionMismatch: false,
+                    helloTimeout: .seconds(12), remoteLabel: name) { [key = profile.key, token = profile.token, id] in
+                    try RelayWebSocketDaemonConnection(relayURL: url, relayHostID: id, hostPubKey: key,
+                        bearerToken: token, relayToken: relayToken)
+                }
             }
         }
     }
 
     func makeClient() throws -> SanttyDaemonClient {
         let routes = try connectors()
-        guard let first = routes.first else { throw Self.invalid }
+        guard let first = routes.first else { throw HerdrCoreError("Add a transport in Settings → Machines.") }
         return SanttyDaemonClient(connector: first, fallbacks: Array(routes.dropFirst()), expectedHostID: hostID)
     }
 }
@@ -215,12 +292,20 @@ extension PairedMachine {
 
     static func saved(home: URL = SanttyHomePaths.homeDirectory()) -> [Self] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("targets").path)) ?? []
-        var machines: [String: Self] = [:]
-        for file in names.sorted() where file.hasSuffix(".json") {
-            guard let machine = try? Self(name: String(file.dropLast(5)), home: home) else { continue }
-            if machines[machine.id] == nil || machine.isManaged { machines[machine.id] = machine }
-        }
-        return machines.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return names.compactMap { file -> Self? in
+            guard file.hasPrefix("machine-"), file.hasSuffix(".json"),
+                  let machine = try? Self(name: String(file.dropLast(5)), home: home), machine.isManaged else { return nil }
+            return machine
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func remove(home: URL = SanttyHomePaths.homeDirectory()) throws {
+        guard isManaged else { throw Self.invalid }
+        let previous = try Self(name: target, pinnedHostID: id, home: home)
+        guard previous.isManaged, previous.hostID == hostID, previous.profile.token == profile.token else { throw Self.changed }
+        let dir = try Self.directory(home: home)
+        defer { close(dir) }
+        guard unlinkat(dir, target + ".json", 0) == 0 else { throw Self.invalid }
     }
 
     func save(home: URL = SanttyHomePaths.homeDirectory()) throws {

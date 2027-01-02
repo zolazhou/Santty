@@ -4,14 +4,14 @@ import XCTest
 
 @MainActor
 final class HerdrWorkspaceTests: XCTestCase {
-    func testNewRemoteWorkspaceOpensMachinesWithoutConnecting() {
+    func testNewRemoteWorkspaceOpensSettingsIfNoMachineIsConfigured() {
         let workspace = WorkspaceViewController()
         workspace.herdrCoreClient = HerdrCoreClient(executable: URL(fileURLWithPath: "/missing/hc"))
         workspace.debugLoadForTesting()
         let selected = workspace.debugSelectedWorkspace
         var opened = false
         workspace.onShowMachines = { opened = true }
-        workspace.newRemoteHerdrWorkspace(nil)
+        workspace.chooseWorkspaceMachine(from: [])
         XCTAssertTrue(opened)
         XCTAssertEqual(workspace.debugSelectedWorkspace, selected)
         XCTAssertNil(workspace.herdrCoreClient.details)
@@ -65,17 +65,71 @@ final class HerdrWorkspaceTests: XCTestCase {
         }
         let machine = try preview(direct + [relay])
         XCTAssertEqual(machine.name, "ZPC Linux")
-        XCTAssertEqual(machine.transports, [.lan, .tailscale, .relay])
-        XCTAssertEqual(machine.transport, .relay)
+        XCTAssertEqual(machine.transports.map(\.kind), [.relay, .tailscale, .lan])
         let local = try preview(direct)
         XCTAssertEqual(local.id, machine.id)
-        XCTAssertEqual(local.transport, .automatic)
-        XCTAssertThrowsError(try local.selecting(.relay))
+        XCTAssertEqual(local.transports.map(\.kind), [.tailscale, .lan])
+        let secondary = try MachineTransport.direct(.lan, host: "192.168.1.3", port: 47821)
+        let updated = try machine.replacingTransports([secondary] + machine.transports)
+        XCTAssertEqual(updated.id, machine.id)
+        XCTAssertEqual(updated.transports.map(\.kind), [.lan, .relay, .tailscale, .lan])
+        XCTAssertThrowsError(try updated.replacingTransports(updated.transports + [secondary]))
+        let duplicate = try MachineTransport.relay("wss://RELAY.test:443/", token: "private")
+        XCTAssertThrowsError(try updated.replacingTransports(updated.transports + [duplicate]))
+        XCTAssertFalse(duplicate.id.contains("private"))
+        XCTAssertThrowsError(try MachineTransport.relay("https://user:pass@relay.test", token: nil))
+        XCTAssertThrowsError(try MachineTransport.relay("http://relay.test", token: nil))
+        XCTAssertThrowsError(try MachineTransport.direct(.lan, host: "127.0.0.1", port: 47821))
+        XCTAssertThrowsError(try MachineTransport.direct(.tailscale, host: "192.168.1.4", port: 47821))
+        XCTAssertThrowsError(try MachineTransport.direct(.lan, host: "192.168.1.4", port: 0))
         XCTAssertThrowsError(try preview([direct[2]]))
         XCTAssertThrowsError(try PairedMachine.Pairing("not JSON"))
         let expired = MobilePairCreateResult(payload: payload(direct), expiresAtMs: 1)
         XCTAssertThrowsError(try PairedMachine.Pairing(String(decoding: JSONEncoder().encode(expired), as: UTF8.self)))
         XCTAssertEqual(SettingsDestination.results(for: "Tailscale").first?.section, .machines)
+    }
+
+    func testMachineMigrationPreservesOldPinsAndProjectsFirstRelayForCLI() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent("targets")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let key = String(repeating: "A", count: 43)
+        let id = try XCTUnwrap(RelayHostIdentity.deriveRelayHostID(fromPublicKeyBase64URL: key))
+        let file = directory.appendingPathComponent(PairedMachine.targetName(id) + ".json")
+        let hints: [[String: Any]] = [
+            ["kind": "tailscale", "host": "100.64.1.2", "port": 47821, "path": "/ws", "useTLS": false],
+            ["kind": "lan", "host": "192.168.1.15", "port": 47821, "path": "/ws", "useTLS": false]
+        ]
+        func legacy(_ transport: String) throws -> PairedMachine {
+            let old: [String: Any] = ["key": key, "token": "device", "url": "https://relay.test",
+                "relayToken": "first", "hostID": "host", "hostName": "ZPC", "direct": hints, "transport": transport]
+            try JSONSerialization.data(withJSONObject: old).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return try XCTUnwrap(PairedMachine.saved(home: home).first)
+        }
+        XCTAssertEqual(try legacy("Relay").transports.map(\.kind), [.relay])
+        XCTAssertEqual(try legacy("Tailscale").transports.map(\.kind), [.tailscale])
+        XCTAssertEqual(try legacy("LAN").transports.map(\.kind), [.lan])
+        let machine = try legacy("Automatic")
+        XCTAssertEqual(machine.transports.map(\.kind), [.lan, .tailscale, .relay])
+        let second = try MachineTransport.relay("https://backup.test", token: "second")
+        let updated = try machine.replacingTransports([second] + machine.transports.reversed())
+        XCTAssertTrue(updated.retainsConnections(of: machine))
+        XCTAssertFalse(machine.retainsConnections(of: updated))
+        try updated.save(home: home)
+        let saved = try XCTUnwrap(PairedMachine.saved(home: home).first)
+        XCTAssertEqual(saved.id, machine.id)
+        XCTAssertEqual(saved.transports, updated.transports)
+        let cli = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(cli["url"] as? String, "https://backup.test")
+        XCTAssertEqual(cli["relayToken"] as? String, "second")
+        try saved.replacingTransports([]).save(home: home)
+        let empty = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertNil(empty["url"])
+        XCTAssertNil(empty["relayToken"])
+        XCTAssertNil(empty["transport"])
+        XCTAssertNil(empty["direct"])
     }
 
     func testRelayWorkspacePinsHostWithoutFallingBackToMatchingSSHMachine() throws {

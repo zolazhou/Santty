@@ -283,6 +283,12 @@ final class WorkspacePorts {
         }
     }
 
+    func stop(target: String) {
+        for i in forwards.indices.reversed() where forwards[i].target == target {
+            try? forwards.remove(at: i).control.close()
+        }
+    }
+
     func stopAll() {
         for row in forwards { try? row.control.close() }
         forwards.removeAll()

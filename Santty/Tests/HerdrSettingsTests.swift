@@ -5,16 +5,15 @@ import XCTest
 
 @MainActor
 final class HerdrSettingsTests: XCTestCase {
-    func testRemoteWorkspaceShortcutResetsSettingsSearchAndOpensMachines() throws {
+    func testManageMachinesResetsSettingsSearchAndOpensMachines() throws {
         let controller = SettingsWindowController()
         defer { controller.close() }
         let host = try XCTUnwrap(controller.window?.contentViewController as? NSHostingController<SettingsView>)
         host.rootView.navigation.search = "font"
         host.rootView.navigation.destination = SettingsDestination(section: .agents, detail: .daemon)
-        controller.show(relativeTo: nil, section: .machines) { _ in false }
+        controller.show(relativeTo: nil, section: .machines)
         XCTAssertEqual(host.rootView.navigation.destination, SettingsDestination(section: .machines))
         XCTAssertTrue(host.rootView.navigation.search.isEmpty)
-        XCTAssertNotNil(host.rootView.createWorkspace)
     }
 
     func testPreferencesValidateAndPersistWithoutChangingOtherSettings() throws {

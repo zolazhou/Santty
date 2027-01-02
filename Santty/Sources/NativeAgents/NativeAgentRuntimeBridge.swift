@@ -270,10 +270,15 @@ final class SanttyAgentServiceRegistry {
 
     private var machineClients: [HerdrRemote: SanttyDaemonClient] = [:]
 
-    func connectMachine(_ machine: PairedMachine) async throws -> HerdrRemote {
+    func connectMachine(_ machine: PairedMachine, home: URL = SanttyHomePaths.homeDirectory()) async throws -> HerdrRemote {
         let client = try machine.makeClient()
         do {
             let core = try await client.machineCoreID()
+            // A pending handshake must not reinstall a machine removed or changed in Settings.
+            let current = try PairedMachine(name: machine.target, pinnedHostID: machine.id, home: home)
+            guard current.retainsConnections(of: machine), current.transports == machine.transports else {
+                throw HerdrCoreError("This machine changed while connecting. Select it again.")
+            }
             let remote = HerdrRemote(id: core, name: machine.name,
                 relayHostID: machine.isManaged ? nil : machine.id, machineID: machine.isManaged ? machine.id : nil)
             if cachedClient(for: remote) == nil { machineClients[remote] = client }
@@ -299,11 +304,26 @@ final class SanttyAgentServiceRegistry {
         return client
     }
 
+    var onMachineRelayChanged: ((String) -> Void)?
+
     func saveMachine(_ machine: PairedMachine, home: URL = SanttyHomePaths.homeDirectory()) async throws {
+        let previous = try? PairedMachine(name: machine.target, pinnedHostID: machine.id, home: home)
+        let routes = try machine.connectors()
         try machine.save(home: home)
+        if previous?.firstRelay != machine.firstRelay { onMachineRelayChanged?(machine.target) }
+        try await updateMachine(machine, routes: routes, keepConnected: previous.map(machine.retainsConnections) == true)
+    }
+
+    func removeMachine(_ machine: PairedMachine, home: URL = SanttyHomePaths.homeDirectory()) async throws {
+        try machine.remove(home: home)
+        onMachineRelayChanged?(machine.target)
+        try await updateMachine(machine, routes: [])
+    }
+
+    private func updateMachine(_ machine: PairedMachine, routes: [SanttyDaemonConnector], keepConnected: Bool = false) async throws {
         guard let host = machine.hostID else { return }
         for (remote, client) in machineClients where remote.machineID == machine.id {
-            try await client.updateRoutes(machine.connectors(), hostID: host)
+            try await client.updateRoutes(routes, hostID: host, keepConnected: keepConnected)
         }
     }
 

@@ -8,7 +8,6 @@ final class SettingsNavigation {
 
 struct SettingsView: View {
     @Bindable var navigation: SettingsNavigation
-    var createWorkspace: ((HerdrRemote) -> Bool)?
 
     var body: some View {
         NavigationSplitView {
@@ -78,7 +77,7 @@ struct SettingsView: View {
         case .inputSources: InputSourceSettingsSections()
         case .keybindings: KeybindingSettingsPane()
         case .agents: AgentsSettingsPane(detail: $navigation.destination.detail)
-        case .machines: MachinesSettingsPane(createWorkspace: createWorkspace)
+        case .machines: MachinesSettingsPane()
         case .mobile: MobileSettingsPane()
         }
     }

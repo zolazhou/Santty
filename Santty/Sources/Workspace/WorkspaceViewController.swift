@@ -5350,7 +5350,42 @@ extension WorkspaceViewController {
 
     @objc func newRemoteHerdrWorkspace(_: Any?) {
         guard canCreateLocalWorkspace else { return }
-        onShowMachines?()
+        chooseWorkspaceMachine(from: PairedMachine.saved())
+    }
+
+    func chooseWorkspaceMachine(from saved: [PairedMachine]) {
+        let machines = saved.filter { !$0.transports.isEmpty }
+        guard !machines.isEmpty else { onShowMachines?(); return }
+        let alert = NSAlert()
+        alert.messageText = "New Remote Workspace"
+        alert.informativeText = "Choose a machine for Terminal and Agent Chat."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 330, height: 28), pullsDown: false)
+        picker.setAccessibilityLabel("Machine")
+        for machine in machines {
+            picker.addItem(withTitle: "\(machine.name) · \(machine.id.prefix(12))")
+        }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Create Workspace")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Manage Machines…")
+        let result = alert.runModal()
+        if result == .alertThirdButtonReturn { onShowMachines?(); return }
+        guard result == .alertFirstButtonReturn, machines.indices.contains(picker.indexOfSelectedItem) else { return }
+        let machine = machines[picker.indexOfSelectedItem]
+        Task { [weak self] in
+            do {
+                let remote = try await SanttyAgentServiceRegistry.shared.connectMachine(machine)
+                guard let self else { return }
+                if !self.createRemoteHerdrWorkspace(remote) {
+                    throw HerdrCoreError("Finish closing panes or close another workspace and retry.")
+                }
+            } catch {
+                let failure = NSAlert()
+                failure.messageText = "Couldn’t open \(machine.name)"
+                failure.informativeText = (error as? HerdrCoreError)?.message ?? "Check the transports in Settings → Machines."
+                failure.runModal()
+            }
+        }
     }
 
     @discardableResult

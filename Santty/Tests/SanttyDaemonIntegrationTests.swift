@@ -431,7 +431,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let pairing = try await local.mobileCreatePairing()
         try await WorkspacePorts.pair(target: "box", data: JSONEncoder().encode(pairing), environment: env)
         let registry = SanttyAgentServiceRegistry.shared
-        let legacy = try await registry.connectMachine(PairedMachine(name: "box", home: tempDir))
+        let legacy = try await registry.connectMachine(PairedMachine(name: "box", home: tempDir), home: tempDir)
         XCTAssertEqual(legacy.relayHostID, pairing.payload.relayHostID)
         XCTAssertTrue(try registry.machineClient(for: legacy).socketPath.hasPrefix("relay://"))
         await registry.disconnectRemote(coreID: legacy.id)
@@ -440,7 +440,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let json = try JSONEncoder().encode(fresh)
         let preview = try PairedMachine.Pairing(String(decoding: json, as: UTF8.self))
         XCTAssertEqual(preview.machine.name, fresh.payload.hostName)
-        XCTAssertEqual(preview.machine.transports, [.relay], "Never connect to the Mac's own loopback")
+        XCTAssertEqual(preview.machine.transports.map(\.kind), [.relay], "Never connect to the Mac's own loopback")
         var record = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
         var payload = try XCTUnwrap(record["payload"] as? [String: Any])
         var hints = try XCTUnwrap(payload["endpoints"] as? [[String: Any]])
@@ -450,16 +450,24 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         payload["endpoints"] = hints
         record["payload"] = payload
         let full = try PairedMachine.Pairing(String(decoding: JSONSerialization.data(withJSONObject: record), as: UTF8.self))
-        let machine = try await full.pair(using: .relay)
-        XCTAssertEqual(try machine.connectors().count, 1)
-        XCTAssertEqual(try machine.selecting(.automatic).connectors().count, 3)
-        for mode in [MachineTransport.lan, .tailscale, .automatic, .relay] {
-            try await registry.saveMachine(machine.selecting(mode), home: tempDir)
-            XCTAssertEqual(PairedMachine.saved(home: tempDir).first?.transport, mode)
-        }
+        let machine = try await full.pair(using: full.machine.transports)
+        XCTAssertEqual(try machine.connectors().count, 3)
+        let reversed = try machine.replacingTransports(machine.transports.reversed())
+        try await registry.saveMachine(reversed, home: tempDir)
+        let reloaded = try XCTUnwrap(PairedMachine.saved(home: tempDir).first)
+        XCTAssertEqual(reloaded.transports, reversed.transports)
+        let relayOnly = try reloaded.replacingTransports(preview.machine.transports)
+        try await registry.saveMachine(relayOnly, home: tempDir)
+        XCTAssertEqual(try relayOnly.connectors().count, 1)
         let machines = PairedMachine.saved(home: tempDir)
         XCTAssertEqual(machines.map(\.id), [machine.id], "Use one row even with an existing CLI target")
-        let remote = try await registry.connectMachine(XCTUnwrap(machines.first))
+        do {
+            _ = try await registry.connectMachine(machine, home: tempDir)
+            XCTFail("Installed an outdated machine after its transports changed")
+        } catch {
+            XCTAssertTrue(error is HerdrCoreError)
+        }
+        let remote = try await registry.connectMachine(XCTUnwrap(machines.first), home: tempDir)
         XCTAssertEqual(remote.machineID, fresh.payload.relayHostID)
         XCTAssertEqual(remote.id, legacy.id)
         XCTAssertNil(registry.sshTarget(for: remote))
@@ -469,7 +477,9 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let saved = try JSONEncoder().encode(remote)
         let restored = try JSONDecoder().decode(HerdrRemote.self, from: saved)
         let core = HerdrCoreClient(executable: URL(fileURLWithPath: "/nonexistent/hc"))
-        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("token"))
+        for field in ["token", "routes", "transport", "url", "192.168.1.4"] {
+            XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(field))
+        }
         let client = try registry.machineClient(for: restored, home: tempDir)
         let service = await registry.resolveRemoteService(for: restored, using: core)
         XCTAssertTrue((service as? SanttyDaemonClient) === client)
@@ -490,6 +500,11 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         }
         try await waitForLive()
         let binding = try XCTUnwrap(session.binding)
+        try await registry.saveMachine(machine, home: tempDir)
+        try await registry.saveMachine(reversed, home: tempDir)
+        XCTAssertEqual(session.state, .live)
+        XCTAssertEqual(session.binding, binding)
+        try await registry.saveMachine(machine, home: tempDir)
         let matches = try await client.relayBindings(core: remote.id, paneID: owner.paneID)
         XCTAssertEqual(matches, [binding])
         XCTAssertTrue(session.writeInput(Data("printf 'RELAY-%s\\n' WORKS\r".utf8)))
@@ -536,7 +551,26 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         XCTAssertEqual(chat.epoch, initial.epoch)
         try await service.stopSession(threadID: thread)
         try await session.closeTerminal()
+
+        let offlineMachine = try relayOnly.replacingTransports([])
+        try await registry.saveMachine(offlineMachine, home: tempDir)
+        let empty = try XCTUnwrap(PairedMachine.saved(home: tempDir).first)
+        XCTAssertTrue(empty.transports.isEmpty)
+        XCTAssertNil(empty.firstRelay)
+        XCTAssertThrowsError(try empty.makeClient())
+        do { _ = try await client.daemonInfo(); XCTFail("Connected through a removed transport") }
+        catch { XCTAssertEqual((error as? AgentTransportError)?.kind, .closed) }
+        try await registry.saveMachine(relayOnly, home: tempDir)
+        let restoredInfo = try await client.daemonInfo()
+        XCTAssertEqual(restoredInfo.hostID, machine.hostID)
+        try await registry.removeMachine(relayOnly, home: tempDir)
+        XCTAssertTrue(PairedMachine.saved(home: tempDir).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertNoThrow(try PairedMachine(name: "box", home: tempDir))
+        do { _ = try await client.daemonInfo(); XCTFail("Used a deleted machine's credentials") }
+        catch { XCTAssertEqual((error as? AgentTransportError)?.kind, .closed) }
         await registry.disconnectRemote(coreID: remote.id)
+        XCTAssertThrowsError(try registry.machineClient(for: restored, home: tempDir))
     }
 
     func testMobileAgentSplitsBesideBackgroundPaneAndClosesOnlyNewPane() async throws {

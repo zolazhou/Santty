@@ -2,7 +2,7 @@
 
 Use the workspace picker or command palette to switch between local, persistent and remote workspaces.
 **New Persistent Workspace** keeps terminals running on this Mac when Santty quits.
-**New Remote Workspace…** opens **Machines** so you can pair or select a host.
+**New Remote Workspace…** lets you choose a paired host. Manage hosts and transport order under **Settings → Machines**.
 **New Local Workspace** creates a Local Workspace with an independent set of tabs and pane layouts; terminal
 sessions keep running when you switch away. **Rename Workspace**, **Rename Tab**
 and **Close Workspace** are available in menus and the command palette. Closing

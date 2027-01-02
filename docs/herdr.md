@@ -23,11 +23,11 @@ creates a new persistent terminal without replaying its previous command.
 
 ## Machines without SSH
 
-**New Remote Workspace…** opens **Settings → Machines**. Select a paired
-machine or use **Add Machine…** to pair this Mac with a host running `santtyd`.
-Terminal and Agent Chat share the machine's transport. A local `hc machine`
-profile and an SSH account are both optional. For Relay, both ends connect
-outbound to your [self-hosted Relay](relay-self-hosting.md).
+**Settings → Machines** manages paired hosts and their transport priority.
+Use **New Remote Workspace…** to choose a machine. Each workspace keeps its
+own layout and binds to one machine. Terminal and Agent Chat use that
+machine’s ordered list of transports. No SSH account or local machine
+profile is needed. Both ends can connect outbound to a [self-hosted Relay](relay-self-hosting.md).
 
 1. On Linux, install `santty` and `santtyd` 1.5.20 or later together. Make
    `hc` available on the daemon's PATH. Install and authenticate the desired
@@ -46,23 +46,33 @@ outbound to your [self-hosted Relay](relay-self-hosting.md).
 3. Once Relay is connected, run `santty server mobile pair --json` on Linux.
    Copy the complete JSON privately. It expires after five minutes.
 4. On the Mac, go to **Settings → Machines → Add Machine…**. Choose **Paste
-   Pairing JSON** (⌘V), verify the host, and click **Add Machine**. Existing
-   CLI Relay targets appear automatically. Pairing the same host again updates
-   its entry and refreshes its addresses.
-5. Click **Create Workspace** next to the machine. Open **New Agent Pane**
+   Pairing JSON** (⌘V), verify the host, review the addresses, then click
+   **Add Machine**. Pairing again replaces that machine’s credentials and
+   transport list.
+5. Choose **New Remote Workspace…** from the menu or command palette.
+   Select the machine and click **Create Workspace**. Open **New Agent Pane**
    and use **⌘/** to select a provider installed on Linux.
 
-### Choosing a transport
+### Transport priority
 
 The loopback example above offers only Relay. For direct connections, bind
-the gateway to a reachable private IPv4 or Tailscale address and generate
-fresh pairing JSON. Restrict inbound access to trusted devices. A machine
-with several advertised transports offers a picker. Relay is selected first
-when available. **Automatic** tries LAN, Tailscale, then Relay on each new
-connection. Selecting one transport restricts retries to that transport.
-LAN uses unencrypted WebSockets, so use LAN and Automatic only on trusted
-networks. Changing transports reconnects open panes to the same host and
-does not replay terminal input. Port forwarding still requires Relay.
+the gateway to a reachable private IPv4 or Tailscale address. Restrict
+inbound access to trusted devices.
+
+- **Add Transport…** appends an address. Enter the host IPv4 address and
+  port for LAN or Tailscale, or the Relay URL and optional client token.
+  LAN sends credentials and session data over unencrypted WebSockets.
+  Use only trusted networks and verify the address belongs to this host.
+- Use the up and down arrows to change priority. New connections try
+  addresses from top to bottom until the handshake succeeds. Adding or
+  reordering addresses keeps open connections running. Multiple
+  addresses of the same type are allowed. Terminal input is never replayed.
+- Use the minus button to remove an address. Removing the last one leaves
+  the machine offline. Add a transport to reconnect. Port forwarding uses
+  the first Relay in the list.
+- The trash button removes the machine’s saved credentials and transports
+  from this Mac. Workspaces retain their machine identity. Pair the same
+  host again to reconnect.
 
 Pair only trusted machines. The device receives access to the host's mobile
 APIs, including shell access. Credentials stay in the private CLI target file
@@ -74,9 +84,9 @@ on Linux. Removing a Mac target alone does not revoke the device.
 
 ## Remote Workspaces
 
-If you have existing SSH or custom profiles, expand **Other Connections** in
-**Machines** to use them. These profiles are managed separately with `hc machine`.
-Their terminals run on the selected machine through the local core proxy.
+Existing workspaces created from SSH, custom connections or CLI Relay targets
+keep their original bindings. These profiles are separate from the desktop
+machine list. Removing a machine leaves independently managed profiles intact.
 Santty keeps the layout locally and continues using Ghostty, floating panes and
 Scroll Mode. Saved bindings use the permanent remote core ID, so renaming a
 machine alias does not replace its terminals. Remote cwd and process metadata

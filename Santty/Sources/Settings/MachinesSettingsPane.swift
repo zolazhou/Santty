@@ -2,150 +2,190 @@ import AppKit
 import SwiftUI
 
 struct MachinesSettingsPane: View {
-    let createWorkspace: ((HerdrRemote) -> Bool)?
     @State private var machines: [PairedMachine] = []
     @State private var adding = false
-    @State private var busyID: String?
+    @State private var editing: PairedMachine?
+    @State private var removing: PairedMachine?
+    @State private var busy = false
     @State private var error: String?
 
     var body: some View {
         Form {
-            Section {
-                HStack {
-                    Label("Remote Machines", systemImage: "desktopcomputer")
-                    Spacer()
-                    Button("Add Machine…", systemImage: "plus") { adding = true }
-                        .disabled(busyID != nil)
-                        .settingsTarget("Add Machine")
-                }
-                if machines.isEmpty {
-                    Text("Pair a Mac or Linux host to use Terminal and Agent Chat without SSH.")
-                        .foregroundStyle(.secondary)
-                }
-            } footer: {
-                if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            HStack(spacing: 12) {
+                Text(machines.isEmpty ? "Pair a Mac or Linux host for Terminal and Agent Chat." :
+                    "New connections try transports from top to bottom.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Add Machine…", systemImage: "plus") { adding = true }
             }
+            .settingsTarget("Add Machine")
             ForEach(machines) { machine in
                 Section {
-                    HStack {
-                        VStack(alignment: .leading) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(machine.name).font(.headline).lineLimit(1)
                             Text(String(machine.id.prefix(12))).font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if busyID == machine.id { ProgressView().controlSize(.small) }
-                        Button("Create Workspace") { open(machine) }
-                            .disabled(createWorkspace == nil)
-                            .accessibilityLabel("Create Workspace on \(machine.name)")
+                        Button("Add Transport…", systemImage: "plus") { editing = machine }
+                            .accessibilityLabel("Add transport to \(machine.name)")
+                        Button("Remove Machine", systemImage: "trash", role: .destructive) { removing = machine }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .help("Remove \(machine.name)").accessibilityLabel("Remove \(machine.name)")
                     }
-                    MachineTransportPicker(machine: machine, selection: Binding(
-                        get: { machine.transport }, set: { change(machine, to: $0) }
-                    ))
+                    if machine.transports.isEmpty {
+                        Text("No transports. Add one to connect.").foregroundStyle(.secondary)
+                    }
+                    TransportRows(routes: machine.transports) { routes in
+                        save { try await SanttyAgentServiceRegistry.shared.saveMachine(machine.replacingTransports(routes)) }
+                    }
                 }
-                .disabled(busyID != nil)
             }
-            OtherConnectionsSection(createWorkspace: createWorkspace)
         }
-        .onAppear { machines = PairedMachine.saved() }
-        .sheet(isPresented: $adding, onDismiss: {
-            machines = PairedMachine.saved()
-            error = nil
-        }) {
-            AddMachineSheet(existing: Set(machines.map(\.id)))
+        .disabled(busy)
+        .onAppear(perform: reload)
+        .sheet(isPresented: $adding, onDismiss: reload) { AddMachineSheet(existing: machines) }
+        .sheet(item: $editing, onDismiss: reload) { machine in AddTransportSheet(machine: machine) }
+        .confirmationDialog("Remove \(removing?.name ?? "machine") from this Mac?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { machine in
+            Button("Remove Machine", role: .destructive) {
+                save { try await SanttyAgentServiceRegistry.shared.removeMachine(machine) }
+            }
+        } message: { _ in
+            Text("This disconnects open sessions and removes the saved credentials and transports. Remote programs keep running. Pair again to reconnect.")
         }
+        .alert("Couldn’t update machine", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") {}
+        } message: { Text(error ?? "") }
     }
 
-    private func open(_ machine: PairedMachine) {
-        busyID = machine.id
-        error = nil
-        Task {
-            defer { busyID = nil }
-            do {
-                let remote = try await SanttyAgentServiceRegistry.shared.connectMachine(machine)
-                if createWorkspace?(remote) != true {
-                    error = "Finish closing panes or close another workspace and retry."
-                }
-            } catch {
-                self.error = (error as? HerdrCoreError)?.message ?? "Couldn’t connect to \(machine.name). Check its transport or pair again."
-            }
-        }
-    }
+    private func reload() { machines = PairedMachine.saved() }
 
-    private func change(_ machine: PairedMachine, to transport: MachineTransport) {
-        guard transport != machine.transport else { return }
-        busyID = machine.id
-        error = nil
+    private func save(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
         Task {
-            defer { busyID = nil }
-            do {
-                try await SanttyAgentServiceRegistry.shared.saveMachine(machine.selecting(transport))
-                machines = PairedMachine.saved()
-            } catch {
-                self.error = "Couldn’t update the transport. Check this machine’s profile."
-            }
+            defer { reload(); busy = false }
+            do { try await operation() }
+            catch { self.error = (error as? HerdrCoreError)?.message ?? "Check the machine’s file permissions." }
         }
     }
 }
 
-private struct OtherConnectionsSection: View {
-    let createWorkspace: ((HerdrRemote) -> Bool)?
-    @ObservedObject private var client = HerdrCoreClient.shared
-    @State private var failed = false
+private struct TransportRows: View {
+    let routes: [MachineTransport]
+    let change: ([MachineTransport]) -> Void
 
     var body: some View {
-        if !client.machines.isEmpty {
-            Section {
-                DisclosureGroup("Other Connections") {
-                    ForEach(client.machines, id: \.id) { machine in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(machine.name).lineLimit(1)
-                                Text((machine.via == true ? "Custom" : "SSH") + " · " + machine.status)
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Create Workspace") { failed = createWorkspace?(machine.reference) != true }
-                                .disabled(createWorkspace == nil || client.details == nil || client.isReconnecting)
-                                .accessibilityLabel("Create Workspace on \(machine.name)")
-                        }
-                    }
-                    if failed { Text("Finish closing panes or close another workspace and retry.").foregroundStyle(.red) }
+        ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
+            TransportRow(route: route, index: index, count: routes.count) { destination in
+                var updated = routes
+                if let destination {
+                    updated.swapAt(index, destination)
+                } else {
+                    updated.remove(at: index)
                 }
+                change(updated)
             }
         }
     }
 }
 
-private struct MachineTransportPicker: View {
+private struct TransportRow: View {
+    let route: MachineTransport
+    let index: Int
+    let count: Int
+    let moveOrRemove: (Int?) -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 18)
+            Text(route.kind.rawValue).fontWeight(.medium).frame(width: 70, alignment: .leading)
+            Text(route.address).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(route.address)
+            Spacer(minLength: 4)
+            Button("Move Up", systemImage: "chevron.up") { moveOrRemove(index - 1) }
+                .disabled(index == 0).help("Move Up")
+                .accessibilityLabel("Move \(route.address) up")
+            Button("Move Down", systemImage: "chevron.down") { moveOrRemove(index + 1) }
+                .disabled(index == count - 1).help("Move Down")
+                .accessibilityLabel("Move \(route.address) down")
+            Button("Remove Transport", systemImage: "minus.circle", role: .destructive) { confirming = true }
+                .help("Remove Transport").accessibilityLabel("Remove \(route.address)")
+                .confirmationDialog("Remove transport?", isPresented: $confirming, titleVisibility: .visible) {
+                    Button("Remove Transport", role: .destructive) { moveOrRemove(nil) }
+                } message: {
+                    Text(count == 1 ? "Removing \(route.address) leaves this machine offline until you add another transport." : route.address)
+                }
+        }
+        .labelStyle(.iconOnly).buttonStyle(.borderless)
+    }
+}
+
+private struct AddTransportSheet: View {
     let machine: PairedMachine
-    @Binding var selection: MachineTransport
+    @Environment(\.dismiss) private var dismiss
+    @State private var kind = MachineTransport.Kind.lan
+    @State private var host = ""
+    @State private var port = String(MobileEndpointKind.defaultPort)
+    @State private var relay = ""
+    @State private var token = ""
+    @State private var busy = false
+    @State private var error: String?
 
     var body: some View {
-        if machine.transports.count > 1 {
-            Picker("Transport", selection: $selection) {
-                ForEach([MachineTransport.automatic] + machine.transports, id: \.self) { kind in
-                    Text(kind.rawValue).tag(kind)
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Add Transport").font(.title2.bold())
+            LabeledContent("Machine", value: machine.name)
+            Picker("Transport", selection: $kind) {
+                ForEach(MachineTransport.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            if kind == .relay {
+                LabeledContent("Relay URL") { TextField("https://relay.example.com", text: $relay) }
+                LabeledContent("Client token") { SecureField("Optional", text: $token) }
+            } else {
+                LabeledContent("IPv4 address") { TextField(kind == .lan ? "192.168.1.10" : "100.64.0.10", text: $host) }
+                LabeledContent("Port") { TextField("Port", text: $port).frame(width: 90) }
+                Text(kind == .lan ? "LAN is unencrypted. Only use a trusted network and the paired machine’s address." :
+                    "Use the paired machine’s Tailscale IPv4 address.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        } else if let only = machine.transports.first {
-            LabeledContent("Transport", value: only.rawValue)
+            if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add Transport", action: add).keyboardShortcut(.defaultAction)
+            }
         }
-        if selection == .automatic && machine.transports.count > 1 {
-            Text("Tries " + machine.transports.map(\.rawValue).joined(separator: " → "))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if machine.transports.contains(.lan) && (selection == .lan || selection == .automatic) {
-            Text("LAN is unencrypted. Use it only on trusted networks.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        .padding(24).frame(width: 448)
+        .disabled(busy).interactiveDismissDisabled(busy)
+        .onChange(of: kind) { error = nil }
+    }
+
+    private func add() {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let route = try kind == .relay
+                    ? MachineTransport.relay(relay, token: token)
+                    : MachineTransport.direct(kind, host: host, port: UInt16(port) ?? 0)
+                let updated = try machine.replacingTransports(machine.transports + [route])
+                try await SanttyAgentServiceRegistry.shared.saveMachine(updated)
+                dismiss()
+            } catch {
+                self.error = (error as? HerdrCoreError)?.message ?? "Couldn’t save this transport."
+            }
         }
     }
 }
 
 private struct AddMachineSheet: View {
-    let existing: Set<String>
+    let existing: [PairedMachine]
     @Environment(\.dismiss) private var dismiss
     @State private var pairing: PairedMachine.Pairing?
-    @State private var transport = MachineTransport.automatic
+    @State private var routes: [MachineTransport] = []
     @State private var busy = false
     @State private var error: String?
 
@@ -161,9 +201,20 @@ private struct AddMachineSheet: View {
                 Divider()
                 LabeledContent("Machine", value: machine.name)
                 LabeledContent("Identity", value: String(machine.id.prefix(12)))
-                MachineTransportPicker(machine: machine, selection: $transport)
-                if existing.contains(machine.id) {
-                    Text("This machine is already paired. Pair again to refresh its credentials and transports.")
+                Text("Transport priority").font(.headline)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        TransportRows(routes: routes) { routes = $0 }
+                    }
+                }.frame(height: min(180, CGFloat(routes.count) * 34))
+                if routes.isEmpty {
+                    Text("Paste pairing JSON again to restore the addresses.").foregroundStyle(.secondary)
+                }
+                if routes.contains(where: { $0.kind == .lan }) {
+                    Text("LAN is unencrypted. Remove LAN addresses on untrusted networks.").foregroundStyle(.secondary)
+                }
+                if existing.contains(where: { $0.id == machine.id }) {
+                    Text("Pairing again replaces the saved credentials and transport list with the addresses above.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -173,12 +224,12 @@ private struct AddMachineSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if let pairing {
-                    Button(existing.contains(pairing.machine.id) ? "Pair Again" : "Add Machine") { add(pairing) }
-                        .keyboardShortcut(.defaultAction)
+                    Button(existing.contains(where: { $0.id == pairing.machine.id }) ? "Pair Again" : "Add Machine") { add(pairing) }
+                        .disabled(routes.isEmpty).keyboardShortcut(.defaultAction)
                 }
             }
         }
-        .padding(24).frame(width: 442)
+        .padding(24).frame(width: 480)
         .disabled(busy).interactiveDismissDisabled(busy)
     }
 
@@ -187,7 +238,7 @@ private struct AddMachineSheet: View {
         error = nil
         do {
             let parsed = try PairedMachine.Pairing(NSPasteboard.general.string(forType: .string) ?? "")
-            transport = parsed.machine.transport
+            routes = parsed.machine.transports
             pairing = parsed
         } catch {
             self.error = error.localizedDescription
@@ -200,7 +251,7 @@ private struct AddMachineSheet: View {
         Task {
             defer { busy = false }
             do {
-                let machine = try await pairing.pair(using: transport)
+                let machine = try await pairing.pair(using: routes)
                 try await SanttyAgentServiceRegistry.shared.saveMachine(machine)
                 dismiss()
             } catch {

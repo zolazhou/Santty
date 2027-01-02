@@ -167,6 +167,7 @@ public actor SanttyDaemonClient: AgentSessionService {
         isSubscribedToGlobalSummaries = false
         isSubscribedToHerdrEvents = false
         isSubscribedToWorkspaces = false
+        isSubscribedToModelCatalog = false
         conn?.close()
         let closedError = AgentTransportError("Disconnected from santtyd", kind: .closed)
         failAllPendingRequests(closedError)
@@ -174,18 +175,26 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     /// Keep existing session subscriptions when changing the routes of a paired host.
-    public func updateRoutes(_ routes: [SanttyDaemonConnector], hostID: String) async throws {
-        guard isRemoteTransport, expectedHostID == hostID, !routes.isEmpty,
+    public func updateRoutes(_ routes: [SanttyDaemonConnector], hostID: String, keepConnected: Bool = false) async throws {
+        guard isRemoteTransport, expectedHostID == hostID,
               routes.allSatisfy({ $0.isRemoteTransport && $0.sshTarget == nil }) else {
             throw AgentTransportError("Invalid machine routes", kind: .protocolError)
         }
         connectors = routes
+        if keepConnected && !routes.isEmpty { return }
+        if routes.isEmpty {
+            // Removing the last route must also disable clients already held by open panes.
+            await disconnect()
+            return
+        }
         connectionGeneration &+= 1
         connectTask?.cancel()
         connectTask = nil
         if let connection {
             connection.close()
             await handleConnectionClosed(connection)
+        } else {
+            reconnectIfObserved()
         }
     }
 
@@ -338,7 +347,10 @@ public actor SanttyDaemonClient: AgentSessionService {
         let closedError = AgentTransportError("Lost connection to santtyd", kind: .closed)
         failAllPendingRequests(closedError)
         failAllBinaryChannels(closedError)
+        reconnectIfObserved()
+    }
 
+    private func reconnectIfObserved() {
         if appRegistration != nil || !threadSubscriptions.isEmpty
             || !sessionSummarySubscribers.isEmpty
             || !herdrEventSubscribers.isEmpty
@@ -349,7 +361,7 @@ public actor SanttyDaemonClient: AgentSessionService {
     }
 
     private func scheduleReconnect() {
-        guard reconnectTask == nil else { return }
+        guard reconnectTask == nil, !connectors.isEmpty else { return }
         reconnectTask = Task { [weak self] in
             for attempt in 0..<20 {
                 if Task.isCancelled { break }

@@ -50,6 +50,16 @@ final class WorkspacePortsTests: XCTestCase {
         XCTAssertEqual(clicked, url)
     }
 
+    func testRemovingMachineOnlyStopsItsOwnForwards() {
+        let ports = WorkspacePorts(executable: URL(fileURLWithPath: "/missing/santty"))
+        defer { ports.stopAll() }
+        let owner = UUID()
+        ports.forward(5000, remote: HerdrRemote(id: "one", name: "first"), owner: owner, target: "machine-one")
+        ports.forward(5001, remote: HerdrRemote(id: "two", name: "second"), owner: owner, target: "machine-two")
+        ports.stop(target: "machine-one")
+        XCTAssertEqual(ports.forwards.map(\.target), ["machine-two"])
+    }
+
     func testManagedHelperSharesListenerAndOpensOnlyWhenReady() async throws {
         let remote = HerdrRemote(id: UUID().uuidString, name: "box")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(remote.id)
