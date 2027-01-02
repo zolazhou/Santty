@@ -20,7 +20,8 @@ protocol PaneControlling: AnyObject {
 }
 
 @MainActor
-protocol ScrollModePane: PaneControlling {
+protocol ScrollablePane: PaneControlling {
+    func scrollByLines(_ lines: Int)
     var canEnterScrollMode: Bool { get }
     var isScrollModeActive: Bool { get }
     func enterScrollMode()

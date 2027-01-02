@@ -33,6 +33,8 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
     case toggleFloatingPane
     case detachPane
     case attachDetachedPane
+    case scrollUp
+    case scrollDown
     case enterScrollMode
     case autoResizePane
     case closePane
@@ -115,6 +117,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "pane.detach"
         case .attachDetachedPane:
             "pane.detached.attach"
+        case .scrollUp:
+            "pane.scroll.up"
+        case .scrollDown:
+            "pane.scroll.down"
         case .enterScrollMode:
             "pane.scrollMode.enter"
         case .autoResizePane:
@@ -204,6 +210,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             "Detach Pane"
         case .attachDetachedPane:
             "Attach Detached Pane"
+        case .scrollUp:
+            "Scroll Up"
+        case .scrollDown:
+            "Scroll Down"
         case .enterScrollMode:
             "Enter Scroll Mode"
         case .autoResizePane:
@@ -240,7 +250,7 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .movePaneRight, .movePaneUp, .movePaneDown, .newAgentSessionPane,
             .openComposerPalette, .newBrowserPane, .focusBrowserLocation,
             .convertPaneToBrowser, .convertPaneToTerminal, .toggleFloatingPane, .detachPane,
-            .attachDetachedPane, .enterScrollMode, .autoResizePane, .closePane:
+            .attachDetachedPane, .scrollUp, .scrollDown, .enterScrollMode, .autoResizePane, .closePane:
             "Panes"
         case .newTab, .renameTab, .closeTab, .focusPreviousTab, .focusNextTab,
             .navigatePreviousTab, .navigateNextTab:
@@ -304,6 +314,10 @@ enum KeybindingAction: String, CaseIterable, Identifiable {
             .init(.f, modifiers: [.command, .shift])
         case .detachPane, .attachDetachedPane:
             nil
+        case .scrollUp:
+            .init(.k, modifiers: [.control, .command])
+        case .scrollDown:
+            .init(.j, modifiers: [.control, .command])
         case .enterScrollMode:
             .init(.s, modifiers: [.command, .shift])
         case .autoResizePane:

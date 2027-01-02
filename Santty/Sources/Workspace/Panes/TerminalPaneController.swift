@@ -2,7 +2,7 @@ import AppKit
 import GhosttyVt
 
 @MainActor
-final class TerminalPaneController: NSObject, ScrollModePane {
+final class TerminalPaneController: NSObject, ScrollablePane {
     let id: PaneID
     let session: NativeTerminalPaneSession?
     let terminalView: NativeTerminalScrollView?
@@ -252,6 +252,10 @@ final class TerminalPaneController: NSObject, ScrollModePane {
         else { accepted = try session.output.send(NativeTerminalNamedKey.event(CLIKey(request.key ?? ""))) }
         guard accepted else { throw CLIError("Terminal did not accept input.",code:"input_unavailable") }
     }
+    func scrollByLines(_ lines: Int) {
+        terminalView?.scrollByLines(lines)
+    }
+
     func enterScrollMode() {
         guard isLive, let terminalView else { return }
         if terminalView.scrollModeController.enter() { terminalView.window?.makeFirstResponder(terminalView.renderer) }

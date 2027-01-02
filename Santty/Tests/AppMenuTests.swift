@@ -25,6 +25,15 @@ final class AppMenuTests: XCTestCase {
             selector: #selector(WorkspaceViewController.openComposerPalette(_:)))
     }
 
+    func testScrollMenuAndPaletteUseConfigurableShortcuts() throws {
+        XCTAssertEqual(KeybindingAction.scrollUp.defaultShortcut, .init(.k, modifiers: [.control, .command]))
+        XCTAssertEqual(KeybindingAction.scrollDown.defaultShortcut, .init(.j, modifiers: [.control, .command]))
+        try assertConfigurableShortcut(.scrollUp, title: "Scroll Up",
+            selector: #selector(WorkspaceViewController.scrollPaneUp(_:)))
+        try assertConfigurableShortcut(.scrollDown, title: "Scroll Down",
+            selector: #selector(WorkspaceViewController.scrollPaneDown(_:)))
+    }
+
     func testNavigationHistoryMenuAndPaletteUseConfigurableShortcuts() throws {
         XCTAssertEqual(KeybindingAction.navigatePreviousPane.defaultShortcut, .init(.o, modifiers: [.command]))
         XCTAssertEqual(KeybindingAction.navigatePreviousPane.groupTitle, "Panes")

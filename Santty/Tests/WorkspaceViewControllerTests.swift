@@ -2367,6 +2367,8 @@ final class WorkspaceViewControllerTests: XCTestCase {
                         "pane.floating.toggle",
                         "pane.detach",
                         "pane.detached.attach",
+                        "pane.scroll.up",
+                        "pane.scroll.down",
                         "pane.scrollMode.enter",
                         "pane.close",
                         "tab.new",
@@ -2449,6 +2451,40 @@ final class WorkspaceViewControllerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testScrollShortcutsMoveOnlyTheTerminalViewport() throws {
+        let workspace = Self.makeController()
+        let id = try XCTUnwrap(workspace.debugFocusedPaneID)
+        let pane = try XCTUnwrap(workspace.debugPaneController(for: id) as? TerminalPaneController)
+        let view = try XCTUnwrap(pane.terminalView)
+        // Publish the fixture offscreen before restoring the production output binding.
+        let output = view.renderer.output
+        view.renderer.output = nil
+        view.refresh(resizeTerminal: true)
+        view.feed(String(repeating: "line\r\n", count: 200))
+        view.renderer.output = output
+        let bottom = view.contentView.bounds.minY
+        let height = view.renderer.cellSize.height
+        XCTAssertGreaterThan(bottom, 2 * height)
+        try view.driver.selectAll()
+        let selection = try XCTUnwrap(view.driver.selectedText())
+        try Self.withRestoredKeybindingUserDefaults {
+            KeybindingAction.allCases.forEach(KeybindingSettings.resetShortcut)
+            let up = try XCTUnwrap(Self.makeKeyEvent("k", modifiers: [.control, .command],
+                keyCode: UInt16(KeyboardShortcuts.Key.k.rawValue)))
+            let down = try XCTUnwrap(Self.makeKeyEvent("j", modifiers: [.control, .command],
+                keyCode: UInt16(KeyboardShortcuts.Key.j.rawValue)))
+            for (event, rows): (NSEvent, CGFloat) in [(up, 1), (up, 2), (down, 1), (down, 0), (down, 0)] {
+                let action = try XCTUnwrap(KeybindingSettings.action(matching: event))
+                XCTAssertTrue(workspace.performKeybindingAction(action))
+                XCTAssertEqual(view.contentView.bounds.minY, bottom - rows * height, accuracy: 0.01)
+                XCTAssertFalse(pane.isScrollModeActive)
+                XCTAssertEqual(try view.driver.selectedText(), selection)
+            }
+        }
+        XCTAssertTrue(view.isAtLiveBottom)
+    }
+
     func testScrollModeCommandEntersAndEscapeExitsMode() async throws {
         try await MainActor.run {
             let controller = Self.makeController()
@@ -2458,6 +2494,8 @@ final class WorkspaceViewControllerTests: XCTestCase {
             XCTAssertEqual(controller.debugScrollModeIndicatorIsVisible(for: paneID), false)
             XCTAssertTrue(controller.performKeybindingAction(.enterScrollMode))
             XCTAssertTrue(controller.debugFocusedPaneIsInScrollMode)
+            XCTAssertFalse(controller.performKeybindingAction(.scrollUp))
+            XCTAssertFalse(controller.performKeybindingAction(.scrollDown))
             XCTAssertEqual(controller.debugScrollModeIndicatorIsVisible(for: paneID), true)
             let indicatorFrames = try XCTUnwrap(
                 controller.debugScrollModeIndicatorFrames(for: paneID)
@@ -2512,6 +2550,13 @@ final class WorkspaceViewControllerTests: XCTestCase {
         pane.focusComposerInput()
         let bottom = scroll.contentView.bounds.minY
         XCTAssertGreaterThan(bottom, 0)
+        XCTAssertTrue(workspace.performKeybindingAction(.scrollUp))
+        XCTAssertLessThan(scroll.contentView.bounds.minY, bottom)
+        XCTAssertTrue(workspace.performKeybindingAction(.scrollDown))
+        XCTAssertEqual(scroll.contentView.bounds.minY, bottom, accuracy: 1)
+        XCTAssertNil(timeline.scrollMode)
+        XCTAssertTrue(window.firstResponder === composer)
+        XCTAssertEqual(composer.string, "unsent draft")
         XCTAssertTrue(workspace.performKeybindingAction(.enterScrollMode))
         let mode = try XCTUnwrap(timeline.scrollMode)
         XCTAssertTrue(window.firstResponder === timeline)

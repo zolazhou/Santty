@@ -367,10 +367,7 @@ final class NativeTerminalInteraction {
         let distance: CGFloat = p.y < 0 ? p.y : p.y > view.contentSize.height ? p.y - view.contentSize.height : 0
         guard distance != 0 else { return }
         let lines = min(10, max(1, Int(abs(distance) / h))) * (distance < 0 ? -1 : 1)
-        let maximum = max(0, (view.documentView?.frame.height ?? 0) - view.contentSize.height)
-        let offset = min(maximum, max(0, view.contentView.bounds.minY + CGFloat(lines) * h))
-        view.contentView.scroll(to: CGPoint(x: 0, y: offset))
-        view.reflectScrolledClipView(view.contentView)
+        view.scrollByLines(lines)
         updateSelection(selectionWindowPoint, time: selectionTime, step: .drag)
     }
 }

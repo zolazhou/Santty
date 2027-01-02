@@ -338,7 +338,7 @@ final class AgentSessionHostView: NSView, NSMenuItemValidation {
 /// Supports local session history (`/sessions`) and unified Agent/Model switching (`⌘/` / `/model`)
 /// with automatic portable context handoff.
 @MainActor
-final class AgentSessionPaneController: ScrollModePane {
+final class AgentSessionPaneController: ScrollablePane {
     let id: PaneID
     let remote: HerdrRemote?
     var isRemote: Bool { remote != nil }
@@ -469,6 +469,10 @@ final class AgentSessionPaneController: ScrollModePane {
         !isClosed && !isScrollModeActive && !hasPresentedFloatingPicker
             && !container.composerView.textView.hasMarkedText()
             && container.window?.attachedSheet == nil
+    }
+
+    func scrollByLines(_ lines: Int) {
+        container.timelineView.scrollTimeline(by: CGFloat(lines) * fontSize * 1.5)
     }
 
     func enterScrollMode() {

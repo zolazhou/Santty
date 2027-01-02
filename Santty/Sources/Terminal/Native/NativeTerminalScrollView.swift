@@ -275,6 +275,13 @@ final class NativeTerminalScrollView: NSScrollView {
         refresh()
     }
 
+    func scrollByLines(_ lines: Int) {
+        let bottom = max(0, virtualDocument.frame.height - contentSize.height)
+        let offset = contentView.bounds.minY + CGFloat(lines) * renderer.cellSize.height
+        contentView.scroll(to: NSPoint(x: 0, y: min(bottom, max(0, offset))))
+        reflectScrolledClipView(contentView)
+    }
+
     func scrollToLiveScreen() {
         let bottom = max(0, virtualDocument.frame.height - contentSize.height)
         contentView.scroll(to: NSPoint(x: 0, y: bottom))

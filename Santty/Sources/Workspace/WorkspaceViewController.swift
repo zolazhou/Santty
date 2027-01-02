@@ -323,8 +323,14 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         activePaneTab?.focusedPaneController
     }
 
-    private var focusedScrollModePane: (any ScrollModePane)? {
-        focusedPaneController as? any ScrollModePane
+    private var focusedScrollablePane: (any ScrollablePane)? {
+        focusedPaneController as? any ScrollablePane
+    }
+
+    private var viewportScrollTarget: (any ScrollablePane)? {
+        guard let pane = focusedScrollablePane, !pane.isScrollModeActive,
+              !hasActiveFloatingAgentPicker, view.window?.attachedSheet == nil else { return nil }
+        return pane
     }
 
     private var focusedTerminalPaneController: TerminalPaneController? {
@@ -598,8 +604,10 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             } else {
                 false
             }
+        case #selector(scrollPaneUp(_:)), #selector(scrollPaneDown(_:)):
+            viewportScrollTarget != nil
         case #selector(enterScrollMode(_:)):
-            focusedScrollModePane?.canEnterScrollMode == true
+            focusedScrollablePane?.canEnterScrollMode == true
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)):
             focusedPaneIsTiled && (activePaneTab?.tiledPaneIDsInTraversalOrder.count ?? 0) > 1
         case #selector(navigatePreviousPane(_:)):
@@ -1055,8 +1063,16 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         toggleDetachedPane(at: index, animated: true)
     }
 
+    @objc func scrollPaneUp(_: Any?) {
+        viewportScrollTarget?.scrollByLines(-1)
+    }
+
+    @objc func scrollPaneDown(_: Any?) {
+        viewportScrollTarget?.scrollByLines(1)
+    }
+
     @objc func enterScrollMode(_: Any?) {
-        guard let paneController = focusedScrollModePane, paneController.canEnterScrollMode else {
+        guard let paneController = focusedScrollablePane, paneController.canEnterScrollMode else {
             NSSound.beep()
             return
         }
@@ -1065,7 +1081,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     }
 
     func handleScrollModeKeyEvent(_ event: NSEvent) -> Bool {
-        focusedScrollModePane?.handleScrollModeKeyEvent(event) ?? false
+        focusedScrollablePane?.handleScrollModeKeyEvent(event) ?? false
     }
 
     func handleAgentPaneApprovalKeyEvent(_ event: NSEvent) -> Bool {
@@ -2280,7 +2296,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
-        (tabState.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
+        (tabState.focusedPaneController as? any ScrollablePane)?.exitScrollMode()
 
         if tabState.isPaneDetached(paneID) {
             if let index = tabState.detachedPaneIDs.firstIndex(of: paneID) {
@@ -2517,7 +2533,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             return
         }
 
-        (selectedTabState?.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
+        (selectedTabState?.focusedPaneController as? any ScrollablePane)?.exitScrollMode()
 
         if let currentTabState = selectedTabState {
             suspendActiveFloatingPresentation(in: currentTabState)
@@ -3832,10 +3848,24 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
                 perform: { [weak self] in self?.attachDetachedPane(nil) }
             ),
             AppCommand(
+                id: KeybindingAction.scrollUp.commandID,
+                title: KeybindingAction.scrollUp.title,
+                shortcut: KeybindingSettings.displayShortcut(for: .scrollUp),
+                isEnabled: viewportScrollTarget != nil,
+                perform: { [weak self] in self?.scrollPaneUp(nil) }
+            ),
+            AppCommand(
+                id: KeybindingAction.scrollDown.commandID,
+                title: KeybindingAction.scrollDown.title,
+                shortcut: KeybindingSettings.displayShortcut(for: .scrollDown),
+                isEnabled: viewportScrollTarget != nil,
+                perform: { [weak self] in self?.scrollPaneDown(nil) }
+            ),
+            AppCommand(
                 id: "pane.scrollMode.enter",
                 title: "Enter Scroll Mode",
                 shortcut: KeybindingSettings.displayShortcut(for: .enterScrollMode),
-                isEnabled: focusedScrollModePane?.canEnterScrollMode == true,
+                isEnabled: focusedScrollablePane?.canEnterScrollMode == true,
                 perform: { [weak self] in self?.enterScrollMode(nil) }
             ),
             AppCommand(
@@ -4042,6 +4072,9 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
 
     @discardableResult
     func performKeybindingAction(_ action: KeybindingAction) -> Bool {
+        if action == .scrollUp || action == .scrollDown, viewportScrollTarget == nil {
+            return false
+        }
         guard action != .focusBrowserLocation || focusedBrowserPaneController != nil else {
             return false
         }
@@ -4927,7 +4960,7 @@ extension WorkspaceViewController {
         focusedPaneController as? AgentSessionPaneController
     }
     var debugFocusedPaneIsInScrollMode: Bool {
-        focusedScrollModePane?.isScrollModeActive == true
+        focusedScrollablePane?.isScrollModeActive == true
     }
     var debugActiveAutoZoomState: ActiveAutoZoomState? { selectedTabState?.activeAutoZoomState }
     var debugActiveFloatingPaneState: ActiveFloatingPaneState? {
@@ -5478,7 +5511,7 @@ extension WorkspaceViewController {
         portsPopover = nil
         ports.cancelOpen(owner: localWorkspaceID)
         if let tab = selectedTabState {
-            (tab.focusedPaneController as? any ScrollModePane)?.exitScrollMode()
+            (tab.focusedPaneController as? any ScrollablePane)?.exitScrollMode()
             suspendActiveFloatingPresentation(in: tab)
             restoreActiveAutoZoom(in: tab, animated: false)
         }

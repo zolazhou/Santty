@@ -415,6 +415,20 @@ enum AppMenu {
 
         addKeybindingMenuItem(
             to: menu,
+            action: .scrollUp,
+            selector: #selector(WorkspaceViewController.scrollPaneUp(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
+            action: .scrollDown,
+            selector: #selector(WorkspaceViewController.scrollPaneDown(_:)),
+            target: target
+        )
+
+        addKeybindingMenuItem(
+            to: menu,
             action: .enterScrollMode,
             selector: #selector(WorkspaceViewController.enterScrollMode(_:)),
             target: target

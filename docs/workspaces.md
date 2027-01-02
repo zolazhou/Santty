@@ -7,7 +7,12 @@ and **Close Workspace** are available in menus and the command palette. Closing
 a workspace asks for confirmation and ends its local terminal processes. Closing
 the last workspace creates a fresh Default workspace.
 
+## Scrolling a pane
 
+Press **Control-Command-K** to scroll up or **Control-Command-J** to scroll down
+in the focused terminal or Native Agent chat. Each press moves the view by one
+line without entering [Scroll Mode](scroll-mode.md) or changing the text selection.
+Customize **Scroll Up** and **Scroll Down** in **Settings → Shortcuts → Panes**.
 
 ## Persistence
 
