@@ -82,7 +82,7 @@ final class WorkspacePorts {
     }
 
     func target(for remote: HerdrRemote) -> String {
-        if remote.relayHostID != nil { return remote.name }
+        if remote.pairedID != nil { return remote.pairedTarget }
         if let saved = UserDefaults.standard.string(forKey: "RelayTarget." + remote.id) { return saved }
         guard remote.name.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil,
               !["local", "daemon"].contains(remote.name) else { return "workspace-" + remote.id }
@@ -167,7 +167,7 @@ final class WorkspacePorts {
     }
 
     func approve(_ id: UUID, remote: HerdrRemote, owner: UUID) async {
-        guard remote.relayHostID == nil, !isAuthorizing, let mobile,
+        guard remote.pairedID == nil, !isAuthorizing, let mobile,
               let i = forwards.firstIndex(where: { $0.id == id && $0.core == remote.id && $0.owners.contains(owner) })
         else { return }
         let row = forwards[i]

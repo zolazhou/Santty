@@ -73,6 +73,7 @@ struct SettingsView: View {
         case .inputSources: InputSourceSettingsSections()
         case .keybindings: KeybindingSettingsPane()
         case .agents: AgentsSettingsPane(detail: $destination.detail)
+        case .machines: MachinesSettingsPane(createWorkspace: createHerdrWorkspace)
         case .herdr: HerdrSettingsPane(createWorkspace: createHerdrWorkspace, detail: $destination.detail)
         case .mobile: MobileSettingsPane()
         }

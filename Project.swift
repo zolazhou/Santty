@@ -18,7 +18,9 @@ var infoPlistEntries: [String: Plist.Value] = [
     "LSApplicationCategoryType": "public.app-category.productivity",
     "CFBundleShortVersionString": "$(MARKETING_VERSION)",
     "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+    "NSLocalNetworkUsageDescription": "Santty connects to paired machines on your local network for Terminal and Agent Chat.",
     "NSAppTransportSecurity": [
+        "NSAllowsLocalNetworking": true,
         "NSAllowsArbitraryLoadsInWebContent": true
     ],
 ]

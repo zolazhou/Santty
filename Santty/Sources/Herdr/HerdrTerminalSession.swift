@@ -24,7 +24,7 @@ final class HerdrTerminalSession {
     private var stopped = false
     private var task: Task<Void, Never>?
     private var connection: (any HerdrTerminalStream)?
-    private var relayEvents: Task<Void, Never>?
+    private var machineEvents: Task<Void, Never>?
     private var channel: UInt32?
     private var consumer: HerdrTerminalOutput?
     private var focused = false
@@ -66,7 +66,7 @@ final class HerdrTerminalSession {
     func start() {
         guard !requested else { return }
         requested = true
-        if remote?.relayHostID != nil {
+        if remote?.pairedID != nil {
             remoteReady = true
         } else if let remote {
             client.observeMachine(remote.id, token: observerID) { [weak self] in self?.machineChanged($0) }
@@ -114,8 +114,8 @@ final class HerdrTerminalSession {
             }
             do {
                 if viewerOnly, binding == nil { throw HerdrCoreError("An external viewer requires its original terminal binding", kind: "invalid_terminal") }
-                if let remote, remote.relayHostID != nil {
-                    try await connectRelay(remote)
+                if let remote, remote.pairedID != nil {
+                    try await connectMachine(remote)
                 } else {
                     try await connectCore()
                 }
@@ -123,7 +123,7 @@ final class HerdrTerminalSession {
             catch {
                 guard !stopped else { return }
                 let error = error as? HerdrCoreError ?? HerdrCoreError(error.localizedDescription)
-                if remote?.relayHostID == nil, binding == nil, !["connection", "unavailable", "protocol", "ambiguous_run", "timeout"].contains(error.kind) {
+                if remote?.pairedID == nil, binding == nil, !["connection", "unavailable", "protocol", "ambiguous_run", "timeout"].contains(error.kind) {
                     createResultUnknown = false
                 }
                 if error.kind == "connection", !createResultUnknown { state = .disconnected; onChange?(); scheduleReconnect() }
@@ -218,8 +218,8 @@ final class HerdrTerminalSession {
         install(attached, connection: connection)
     }
 
-    private func connectRelay(_ remote: HerdrRemote) async throws {
-        let daemon = try SanttyAgentServiceRegistry.shared.relayClient(for: remote)
+    private func connectMachine(_ remote: HerdrRemote) async throws {
+        let daemon = try SanttyAgentServiceRegistry.shared.machineClient(for: remote)
         try await resolveBinding {
             try await daemon.relayBindings(core: remote.id, paneID: paneID)
         } run: {
@@ -228,13 +228,13 @@ final class HerdrTerminalSession {
         }
         guard let binding, !stopped, surfaceReady, let viewport else { return }
         guard binding.coreID == remote.id, binding.remote == true else {
-            throw HerdrCoreError("Unexpected Relay binding.", kind: "identity_changed")
+            throw HerdrCoreError("Unexpected machine binding.", kind: "identity_changed")
         }
         let list = try await daemon.herdrTerminalList(includeFinished: true)
         guard list.coreID == remote.id,
               let current = list.terminals.first(where: { $0.address == binding.address && !$0.remote }),
               try current.relayBinding(core: remote.id) == binding else {
-            throw HerdrCoreError("The saved Relay terminal is unavailable.", kind: "identity_changed")
+            throw HerdrCoreError("The saved remote terminal is unavailable.", kind: "identity_changed")
         }
         apply(current.record)
         guard current.state == "live", !stopped, surfaceReady else { return }
@@ -244,12 +244,12 @@ final class HerdrTerminalSession {
         let attached = viewer.attachment
         guard (try? attached.terminal.relayBinding(core: remote.id)) == binding else {
             await daemon.detachHerdrViewer(viewer)
-            throw HerdrCoreError("Relay terminal identity changed.", kind: "identity_changed")
+            throw HerdrCoreError("Remote terminal identity changed.", kind: "identity_changed")
         }
         guard !stopped, surfaceReady else { await daemon.detachHerdrViewer(viewer); return }
-        let stream = HerdrRelayStream(client: daemon, viewer: viewer)
+        let stream = HerdrMachineStream(client: daemon, viewer: viewer)
         install(.init(channel: attached.channel, terminal: attached.terminal.record), connection: stream)
-        relayEvents = Task { [weak self, weak stream] in
+        machineEvents = Task { [weak self, weak stream] in
             for await event in await daemon.subscribeHerdrEvents() {
                 guard !Task.isCancelled, let self, let stream, self.connection === stream else { break }
                 if event.kind == .disconnected { self.streamEnded(nil); break }
@@ -355,7 +355,7 @@ final class HerdrTerminalSession {
         onChange?()
     }
     private func disconnectViewer() {
-        relayEvents?.cancel(); relayEvents = nil
+        machineEvents?.cancel(); machineEvents = nil
         inputSink.detach()
         consumer?.invalidate(); consumer = nil
         if let channel { connection?.detach(channel: channel) }
@@ -392,9 +392,9 @@ final class HerdrTerminalSession {
             return
         }
         do {
-            if let remote, remote.relayHostID != nil {
+            if let remote, remote.pairedID != nil {
                 if binding != nil || createResultUnknown {
-                    let daemon = try SanttyAgentServiceRegistry.shared.relayClient(for: remote)
+                    let daemon = try SanttyAgentServiceRegistry.shared.machineClient(for: remote)
                     if binding == nil {
                         let matches = try await daemon.relayBindings(core: remote.id, paneID: paneID)
                         guard matches.count == 1 else { throw HerdrCoreError("Cannot uniquely identify the pending shell.", kind: "ambiguous_run") }
@@ -402,7 +402,7 @@ final class HerdrTerminalSession {
                         createResultUnknown = false
                     }
                     guard let binding, binding.coreID == remote.id, binding.remote == true else {
-                        throw HerdrCoreError("Unexpected Relay binding.", kind: "identity_changed")
+                        throw HerdrCoreError("Unexpected machine binding.", kind: "identity_changed")
                     }
                     try await daemon.herdrTerminalKill(coreID: remote.id, address: binding.address, remote: false)
                 }
@@ -434,7 +434,7 @@ final class HerdrTerminalSession {
     deinit {
         MainActor.assumeIsolated {
             task?.cancel()
-            relayEvents?.cancel()
+            machineEvents?.cancel()
             inputSink.detach()
             consumer?.invalidate()
             if let channel { connection?.detach(channel: channel) }

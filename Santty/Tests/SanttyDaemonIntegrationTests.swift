@@ -431,16 +431,49 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         let pairing = try await local.mobileCreatePairing()
         try await WorkspacePorts.pair(target: "box", data: JSONEncoder().encode(pairing), environment: env)
         let registry = SanttyAgentServiceRegistry.shared
-        let remote = try await registry.connectRelay(name: "box", home: tempDir)
-        XCTAssertEqual(remote.relayHostID, pairing.payload.relayHostID)
-        XCTAssertThrowsError(try HerdrRelayTarget(name: "box", pinnedHostID: "different", home: tempDir))
-        XCTAssertFalse(HerdrRelayTarget.validName("../box"))
+        let legacy = try await registry.connectMachine(PairedMachine(name: "box", home: tempDir))
+        XCTAssertEqual(legacy.relayHostID, pairing.payload.relayHostID)
+        XCTAssertTrue(try registry.machineClient(for: legacy).socketPath.hasPrefix("relay://"))
+        await registry.disconnectRemote(coreID: legacy.id)
+
+        let fresh = try await local.mobileCreatePairing()
+        let json = try JSONEncoder().encode(fresh)
+        let preview = try PairedMachine.Pairing(String(decoding: json, as: UTF8.self))
+        XCTAssertEqual(preview.machine.name, fresh.payload.hostName)
+        XCTAssertEqual(preview.machine.transports, [.relay], "Never connect to the Mac's own loopback")
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        var payload = try XCTUnwrap(record["payload"] as? [String: Any])
+        var hints = try XCTUnwrap(payload["endpoints"] as? [[String: Any]])
+        for (kind, address) in [("lan", "192.168.1.4"), ("tailscale", "100.64.0.8")] {
+            hints.append(["kind": kind, "host": address, "port": 47821, "path": "/ws", "useTLS": false])
+        }
+        payload["endpoints"] = hints
+        record["payload"] = payload
+        let full = try PairedMachine.Pairing(String(decoding: JSONSerialization.data(withJSONObject: record), as: UTF8.self))
+        let machine = try await full.pair(using: .relay)
+        XCTAssertEqual(try machine.connectors().count, 1)
+        XCTAssertEqual(try machine.selecting(.automatic).connectors().count, 3)
+        for mode in [MachineTransport.lan, .tailscale, .automatic, .relay] {
+            try await registry.saveMachine(machine.selecting(mode), home: tempDir)
+            XCTAssertEqual(PairedMachine.saved(home: tempDir).first?.transport, mode)
+        }
+        let machines = PairedMachine.saved(home: tempDir)
+        XCTAssertEqual(machines.map(\.id), [machine.id], "Use one row even with an existing CLI target")
+        let remote = try await registry.connectMachine(XCTUnwrap(machines.first))
+        XCTAssertEqual(remote.machineID, fresh.payload.relayHostID)
+        XCTAssertEqual(remote.id, legacy.id)
+        XCTAssertNil(registry.sshTarget(for: remote))
+        await registry.disconnectRemote(coreID: remote.id)
+        XCTAssertThrowsError(try PairedMachine(name: "box", pinnedHostID: "different", home: tempDir))
+        XCTAssertFalse(PairedMachine.validName("../box"))
         let saved = try JSONEncoder().encode(remote)
         let restored = try JSONDecoder().decode(HerdrRemote.self, from: saved)
         let core = HerdrCoreClient(executable: URL(fileURLWithPath: "/nonexistent/hc"))
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("token"))
+        let client = try registry.machineClient(for: restored, home: tempDir)
         let service = await registry.resolveRemoteService(for: restored, using: core)
-        let client = try XCTUnwrap(service as? SanttyDaemonClient)
-        XCTAssertTrue(client.socketPath.hasPrefix("relay://"))
+        XCTAssertTrue((service as? SanttyDaemonClient) === client)
+        XCTAssertEqual(client.socketPath, "machine://" + machine.id)
         XCTAssertNil(core.details)
         let owner = try NativeTerminalPaneSession.herdr(paneID: UUID(), driver: GhosttyVTDriver(), client: core,
             workingDirectory: nil, binding: nil, remote: restored, beforeRun: {})
@@ -474,13 +507,34 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         try await service.sendTurn(.init(threadID: thread, displayText: "hello", wireText: "hello"))
         await fulfillment(of: [response], timeout: 6)
         await sub.unsubscribe()
-        try await service.stopSession(threadID: thread)
         XCTAssertTrue(try owner.driver.readScreenText().contains("RELAY-WORKS"))
-        await client.disconnect()
+        let target = tempDir.appendingPathComponent("targets/\(machine.target).json")
+        let attrs = try FileManager.default.attributesOfItem(atPath: target.path)
+        XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o600)
+        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: target)) as? [String: Any])
+        XCTAssertNil(file["pairingCode"])
+        let token = try XCTUnwrap(file["token"] as? String)
+        let ws = try XCTUnwrap(SanttyMobilePairingClient.webSocketURL(host: "127.0.0.1", port: fresh.payload.port))
+        let direct = SanttyDaemonConnector(socketPath: client.socketPath, isRemoteTransport: true) {
+            WebSocketDaemonConnection(url: ws, bearerToken: token)
+        }
+        let wrongHost = SanttyDaemonClient(connector: direct, expectedHostID: "wrong")
+        do { _ = try await wrongHost.herdrStatus(); XCTFail("Accepted the wrong machine") }
+        catch { XCTAssertEqual((error as? AgentTransportError)?.kind, .protocolError) }
+        let offline = SanttyDaemonConnector(socketPath: client.socketPath, isRemoteTransport: true) {
+            throw AgentTransportError("offline", kind: .closed)
+        }
+        try await client.updateRoutes([offline, direct], hostID: XCTUnwrap(machine.hostID))
         for _ in 0..<100 where session.state == .live { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(session.writeInput(Data("do not replay\r".utf8)))
         try await waitForLive()
         XCTAssertEqual(session.binding, binding)
+        let resumed = try await client.relayBindings(core: remote.id, paneID: owner.paneID)
+        XCTAssertEqual(resumed, [binding])
+        let chat = try await service.ensureSession(.init(threadID: thread, launchSpec: try XCTUnwrap(.builtIn(for: .opencode)),
+                                                        workingDirectory: "~"))
+        XCTAssertEqual(chat.epoch, initial.epoch)
+        try await service.stopSession(threadID: thread)
         try await session.closeTerminal()
         await registry.disconnectRemote(coreID: remote.id)
     }

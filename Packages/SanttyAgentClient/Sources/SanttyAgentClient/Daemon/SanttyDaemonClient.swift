@@ -9,7 +9,9 @@ public actor SanttyDaemonClient: AgentSessionService {
 
     public nonisolated let socketPath: String
     public nonisolated let isRemoteTransport: Bool
-    private let connector: SanttyDaemonConnector
+    private var connectors: [SanttyDaemonConnector]
+    private let expectedHostID: String?
+    private var connectionGeneration = 0
     private let autoDrainOnVersionMismatch: Bool
 
     private var connection: (any SanttyDaemonLineStream)?
@@ -51,8 +53,9 @@ public actor SanttyDaemonClient: AgentSessionService {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    public init(connector: SanttyDaemonConnector) {
-        self.connector = connector
+    public init(connector: SanttyDaemonConnector, fallbacks: [SanttyDaemonConnector] = [], expectedHostID: String? = nil) {
+        self.connectors = [connector] + fallbacks
+        self.expectedHostID = expectedHostID
         self.socketPath = connector.socketPath
         self.isRemoteTransport = connector.isRemoteTransport
         self.autoDrainOnVersionMismatch = connector.autoDrainOnVersionMismatch
@@ -152,6 +155,7 @@ public actor SanttyDaemonClient: AgentSessionService {
     public func disconnect() async {
         reconnectTask?.cancel()
         reconnectTask = nil
+        connectionGeneration &+= 1
         connectTask?.cancel()
         connectTask = nil
         readerTask?.cancel()
@@ -169,39 +173,57 @@ public actor SanttyDaemonClient: AgentSessionService {
         failAllBinaryChannels(closedError)
     }
 
-    private func ensureConnection() async throws -> any SanttyDaemonLineStream {
+    /// Keep existing session subscriptions when changing the routes of a paired host.
+    public func updateRoutes(_ routes: [SanttyDaemonConnector], hostID: String) async throws {
+        guard isRemoteTransport, expectedHostID == hostID, !routes.isEmpty,
+              routes.allSatisfy({ $0.isRemoteTransport && $0.sshTarget == nil }) else {
+            throw AgentTransportError("Invalid machine routes", kind: .protocolError)
+        }
+        connectors = routes
+        connectionGeneration &+= 1
+        connectTask?.cancel()
+        connectTask = nil
         if let connection {
-            return connection
-        }
-        if let connectTask {
-            return try await connectTask.value
-        }
-
-        let task = Task { [weak self] () throws -> any SanttyDaemonLineStream in
-            guard let self else {
-                throw AgentTransportError("Daemon client deallocated", kind: .closed)
-            }
-            return try await self.establishConnection()
-        }
-        connectTask = task
-        do {
-            let conn = try await task.value
-            connectTask = nil
-            return conn
-        } catch {
-            connectTask = nil
-            throw error
+            connection.close()
+            await handleConnectionClosed(connection)
         }
     }
 
+    private func ensureConnection() async throws -> any SanttyDaemonLineStream {
+        // Join the hello check before exposing a candidate to concurrent RPCs.
+        if let connectTask { return try await connectTask.value }
+        if let connection { return connection }
+        let generation = connectionGeneration
+        let task = Task { try await self.establishConnection() }
+        connectTask = task
+        defer {
+            if generation == connectionGeneration { connectTask = nil }
+        }
+        return try await task.value
+    }
+
     private func establishConnection() async throws -> any SanttyDaemonLineStream {
-        let conn = try await connector.connect()
-        return try await installAndVerifyConnection(
-            conn,
-            helloTimeout: connector.helloTimeout,
-            remoteLabel: connector.remoteLabel,
-            sshTarget: connector.sshTarget
-        )
+        // Only retry the handshake. Never replay a caller's request or terminal input.
+        for (index, connector) in connectors.enumerated() {
+            try Task.checkCancellation()
+            do {
+                let conn = try await connector.connect()
+                if Task.isCancelled {
+                    conn.close()
+                    throw CancellationError()
+                }
+                return try await installAndVerifyConnection(
+                    conn,
+                    helloTimeout: connector.helloTimeout,
+                    remoteLabel: connector.remoteLabel,
+                    sshTarget: connector.sshTarget
+                )
+            } catch {
+                try Task.checkCancellation()
+                if index == connectors.count - 1 { throw error }
+            }
+        }
+        throw AgentTransportError("No routes to host", kind: .closed)
     }
 
     private func installAndVerifyConnection(
@@ -242,6 +264,10 @@ public actor SanttyDaemonClient: AgentSessionService {
                 params: nil,
                 timeout: helloTimeout
             )
+            try Task.checkCancellation()
+            if let expectedHostID, hello.hostID != expectedHostID {
+                throw AgentTransportError("Connected to a different Santty host.", kind: .protocolError)
+            }
             guard hello.protocolVersion == SanttyDaemonVersion.protocolVersion else {
                 throw AgentTransportError(
                     "Incompatible santtyd protocol version \(hello.protocolVersion) (expected \(SanttyDaemonVersion.protocolVersion)).",

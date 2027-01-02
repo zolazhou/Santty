@@ -33,6 +33,38 @@ final class HerdrWorkspaceTests: XCTestCase {
         XCTAssertThrowsError(try invalid.validate())
     }
 
+    func testMachinePairingInfersNameAndTransportWithoutTargetField() throws {
+        let key = String(repeating: "A", count: 43)
+        let id = try XCTUnwrap(RelayHostIdentity.deriveRelayHostID(fromPublicKeyBase64URL: key))
+        let direct: [MobileEndpointHint] = [
+            .init(kind: .lan, host: "192.168.1.2", port: 47821),
+            .init(kind: .tailscale, host: "100.64.0.7", port: 47821),
+            .init(kind: .lan, host: "192.168.1.2@outside.example", port: 47821)
+        ]
+        let relay = MobileEndpointHint(kind: .relay, host: "relay.test", port: 443, relayURL: "https://relay.test",
+                                       relayHostID: id, hostPubKey: key)
+        func payload(_ hints: [MobileEndpointHint]) -> MobilePairingQRPayload {
+            .init(hostName: "ZPC Linux", daemonID: "daemon", hostID: "host", hostPubKey: key, relayHostID: id,
+                  hosts: [], port: 47821, pairingCode: "123-456", endpoints: hints)
+        }
+        func preview(_ hints: [MobileEndpointHint]) throws -> PairedMachine {
+            try PairedMachine.Pairing(String(decoding: JSONEncoder().encode(payload(hints)), as: UTF8.self)).machine
+        }
+        let machine = try preview(direct + [relay])
+        XCTAssertEqual(machine.name, "ZPC Linux")
+        XCTAssertEqual(machine.transports, [.lan, .tailscale, .relay])
+        XCTAssertEqual(machine.transport, .relay)
+        let local = try preview(direct)
+        XCTAssertEqual(local.id, machine.id)
+        XCTAssertEqual(local.transport, .automatic)
+        XCTAssertThrowsError(try local.selecting(.relay))
+        XCTAssertThrowsError(try preview([direct[2]]))
+        XCTAssertThrowsError(try PairedMachine.Pairing("not JSON"))
+        let expired = MobilePairCreateResult(payload: payload(direct), expiresAtMs: 1)
+        XCTAssertThrowsError(try PairedMachine.Pairing(String(decoding: JSONEncoder().encode(expired), as: UTF8.self)))
+        XCTAssertEqual(SettingsDestination.results(for: "Tailscale").first?.section, .machines)
+    }
+
     func testRelayWorkspacePinsHostWithoutFallingBackToMatchingSSHMachine() throws {
         let remote = HerdrRemote(id: "same-core", name: "relay-" + UUID().uuidString, relayHostID: String(repeating: "a", count: 32))
         let workspace = WorkspaceViewController()
@@ -48,6 +80,13 @@ final class HerdrWorkspaceTests: XCTestCase {
         XCTAssertNil(registry.sshTarget(for: remote, machines: [machine]))
         XCTAssertTrue(registry.service(for: remote, machines: [machine]) is UnavailableRemoteAgentSessionService)
         decoded.herdrRemote?.relayHostID = ""
+        XCTAssertThrowsError(try decoded.validate())
+        let paired = HerdrRemote(id: remote.id, name: "ZPC Linux", machineID: remote.relayHostID)
+        decoded.herdrRemote = paired
+        try decoded.validate()
+        XCTAssertNil(registry.sshTarget(for: paired, machines: [machine]))
+        XCTAssertTrue(registry.service(for: paired, machines: [machine]) is UnavailableRemoteAgentSessionService)
+        decoded.herdrRemote?.relayHostID = remote.relayHostID
         XCTAssertThrowsError(try decoded.validate())
     }
 
@@ -98,6 +137,8 @@ final class HerdrWorkspaceTests: XCTestCase {
             let directory = root.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("HC_") }
+            // Keep prompt hooks and shell startup files out of the OSC status fixture.
+            env["SHELL"] = "/bin/sh"
             env["HC_RECONNECT_MS"] = "250"
             env["HC_SESSION"] = "probe"; env["HC_SOCKET"] = directory.appendingPathComponent("core.sock").path
             env["XDG_STATE_HOME"] = directory.appendingPathComponent("state").path

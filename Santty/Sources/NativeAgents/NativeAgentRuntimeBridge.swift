@@ -228,8 +228,8 @@ final class SanttyAgentServiceRegistry {
         guard let remote else {
             return productionService
         }
-        if remote.relayHostID != nil {
-            do { return try relayClient(for: remote) }
+        if remote.pairedID != nil {
+            do { return try machineClient(for: remote) }
             catch { return UnavailableRemoteAgentSessionService(remoteName: remote.name, reason: error.localizedDescription) }
         }
         guard let machine = machines.first(where: { $0.id == remote.id }) else {
@@ -270,31 +270,48 @@ final class SanttyAgentServiceRegistry {
         return client
     }
 
-    private var relayClients: [HerdrRemote: SanttyDaemonClient] = [:]
+    private var machineClients: [HerdrRemote: SanttyDaemonClient] = [:]
 
-    func connectRelay(name: String, home: URL = SanttyHomePaths.homeDirectory()) async throws -> HerdrRemote {
-        let target = try HerdrRelayTarget(name: name, home: home)
+    func connectMachine(_ machine: PairedMachine) async throws -> HerdrRemote {
+        let client = try machine.makeClient()
         do {
-            let remote = try await target.remote(name: name)
-            if relayClients[remote] == nil { relayClients[remote] = target.client }
-            else { await target.client.disconnect() }
+            let core = try await client.machineCoreID()
+            let remote = HerdrRemote(id: core, name: machine.name,
+                relayHostID: machine.isManaged ? nil : machine.id, machineID: machine.isManaged ? machine.id : nil)
+            if cachedClient(for: remote) == nil { machineClients[remote] = client }
+            else { await client.disconnect() }
             return remote
         } catch {
-            await target.client.disconnect()
+            await client.disconnect()
             throw error
         }
     }
 
-    func relayClient(for remote: HerdrRemote) throws -> SanttyDaemonClient {
-        if let client = relayClients[remote] { return client }
-        let target = try HerdrRelayTarget(name: remote.name, pinnedHostID: remote.relayHostID)
-        relayClients[remote] = target.client
-        return target.client
+    private func cachedClient(for remote: HerdrRemote) -> SanttyDaemonClient? {
+        machineClients.first { key, _ in
+            key.id == remote.id && key.pairedID == remote.pairedID && key.pairedTarget == remote.pairedTarget
+        }?.value
+    }
+
+    func machineClient(for remote: HerdrRemote, home: URL = SanttyHomePaths.homeDirectory()) throws -> SanttyDaemonClient {
+        if let client = cachedClient(for: remote) { return client }
+        let machine = try PairedMachine(name: remote.pairedTarget, pinnedHostID: remote.pairedID, home: home)
+        let client = try machine.makeClient()
+        machineClients[remote] = client
+        return client
+    }
+
+    func saveMachine(_ machine: PairedMachine, home: URL = SanttyHomePaths.homeDirectory()) async throws {
+        try machine.save(home: home)
+        guard let host = machine.hostID else { return }
+        for (remote, client) in machineClients where remote.machineID == machine.id {
+            try await client.updateRoutes(machine.connectors(), hostID: host)
+        }
     }
 
     /// A restored pane can be created before Herdr has published its first machine list.
     func resolveRemoteService(for remote: HerdrRemote, using core: HerdrCoreClient) async -> any AgentSessionService {
-        if remote.relayHostID == nil, !core.machines.contains(where: { $0.id == remote.id }) {
+        if remote.pairedID == nil, !core.machines.contains(where: { $0.id == remote.id }) {
             // connection() shares the in-flight handshake and installs the initial machine list.
             if core.details == nil {
                 _ = try? await core.connection()
@@ -309,7 +326,7 @@ final class SanttyAgentServiceRegistry {
         for remote: HerdrRemote,
         machines: [HerdrMachine] = HerdrCoreClient.shared.machines
     ) -> String? {
-        guard remote.relayHostID == nil, let machine = machines.first(where: { $0.id == remote.id }),
+        guard remote.pairedID == nil, let machine = machines.first(where: { $0.id == remote.id }),
               machine.via != true,
               let target = (machine.target ?? machine.host)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty
@@ -320,8 +337,8 @@ final class SanttyAgentServiceRegistry {
     }
 
     func disconnectRemote(coreID: String) async {
-        for (remote, client) in relayClients where remote.id == coreID {
-            relayClients.removeValue(forKey: remote)
+        for (remote, client) in machineClients where remote.id == coreID {
+            machineClients.removeValue(forKey: remote)
             await client.disconnect()
         }
         if let existing = remoteClients.removeValue(forKey: coreID) {

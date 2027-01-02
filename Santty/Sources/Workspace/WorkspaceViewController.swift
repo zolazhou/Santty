@@ -5352,12 +5352,36 @@ extension WorkspaceViewController {
         Task { [weak self] in
             guard let self else { return }
             do {
+                let paired = PairedMachine.saved()
+                if !paired.isEmpty {
+                    let alert = NSAlert()
+                    alert.messageText = "New Remote Workspace"
+                    alert.informativeText = "Choose a machine from Settings → Machines."
+                    alert.addButton(withTitle: "Create Workspace")
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Herdr Profiles…")
+                    let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28), pullsDown: false)
+                    picker.setAccessibilityLabel("Machine")
+                    for machine in paired {
+                        picker.addItem(withTitle: "\(machine.name) · \(machine.id.prefix(12))")
+                    }
+                    alert.accessoryView = picker
+                    switch alert.runModal() {
+                    case .alertFirstButtonReturn:
+                        guard paired.indices.contains(picker.indexOfSelectedItem) else { return }
+                        let remote = try await SanttyAgentServiceRegistry.shared.connectMachine(paired[picker.indexOfSelectedItem])
+                        self.createRemoteHerdrWorkspace(remote)
+                        return
+                    case .alertThirdButtonReturn: break
+                    default: return
+                    }
+                }
                 let machines = try await self.herdrCoreClient.configuredMachines().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 guard self.canCreateLocalWorkspace else { return }
                 let alert = NSAlert()
                 alert.messageText = "New Remote Herdr Workspace"
                 guard !machines.isEmpty else {
-                    alert.informativeText = "No machines configured. Add one with hc machine add, then try again."
+                    alert.informativeText = "Add a machine in Settings → Machines or configure a profile with hc machine add."
                     alert.runModal()
                     return
                 }
@@ -5371,7 +5395,7 @@ extension WorkspaceViewController {
                 self.createRemoteHerdrWorkspace(machines[picker.indexOfSelectedItem].reference)
             } catch {
                 let alert = NSAlert()
-                alert.messageText = "Could Not Load Herdr Machines"
+                alert.messageText = "Could Not Connect to Machine"
                 alert.informativeText = error.localizedDescription
                 alert.runModal()
             }
@@ -5393,7 +5417,7 @@ extension WorkspaceViewController {
         otherLocalWorkspaces.append(.init(id: localWorkspaceID, name: localWorkspaceName, kind: workspaceKind, remote: workspaceRemote, tabs: tabs, selectedTabID: selectedTabID))
         let names = Set(otherLocalWorkspaces.map(\.name))
         var number = 1
-        let prefix = remote.map { ($0.relayHostID == nil ? "Herdr · " : "Relay · ") + $0.name } ?? (kind == .herdr ? "Herdr" : "Workspace")
+        let prefix = remote.map { ($0.pairedID == nil ? "Herdr · " : "") + $0.name } ?? (kind == .herdr ? "Herdr" : "Workspace")
         while names.contains("\(prefix) \(number)") { number += 1 }
         localWorkspaceID = UUID()
         localWorkspaceName = "\(prefix) \(number)"
@@ -5443,7 +5467,7 @@ extension WorkspaceViewController {
                 && tabs.map(ObjectIdentifier.init) == affectedTabs && panesAreCurrent()
         }
         var removeFromSantty = false
-        if let remote = workspaceRemote, remote.relayHostID == nil, let configured = try? await herdrCoreClient.configuredMachines() {
+        if let remote = workspaceRemote, remote.pairedID == nil, let configured = try? await herdrCoreClient.configuredMachines() {
             removeFromSantty = !configured.contains { $0.id == remote.id }
         }
         guard !Task.isCancelled, isCurrent(), confirm(closeWorkspaceAlert(removeFromSantty: removeFromSantty)), isCurrent() else { return }
@@ -6256,7 +6280,7 @@ extension WorkspaceViewController {
 extension WorkspaceViewController {
     var cliMachines: [String?: CLIMachineGrant] {
         // Paired clients cannot register a desktop control endpoint on the host.
-        Dictionary(grouping: localWorkspaceStates.filter { $0.remote?.relayHostID == nil }, by: { $0.remote?.id }).mapValues { states in
+        Dictionary(grouping: localWorkspaceStates.filter { $0.remote?.pairedID == nil }, by: { $0.remote?.id }).mapValues { states in
             CLIMachineGrant(remote: states.first?.remote, workspaceIDs: Set(states.map(\.id)))
         }
     }

@@ -1,6 +1,6 @@
 # Self-Hosting `santty-relay`
 
-`santty-relay` is a lightweight, zero-knowledge, stateless Rust WebSocket relay for connecting **[Santty macOS](herdr.md#relay-workspaces-without-ssh)** and **Santty iOS** to **`santtyd`** (macOS / Linux) through your own server—ideal for domestic China cloud servers (Aliyun, Tencent Cloud, Huawei Cloud) or low-latency APAC VPS nodes when Tailscale falls back to slow overseas DERP relays.
+`santty-relay` is a lightweight, zero-knowledge, stateless Rust WebSocket relay for connecting **[Santty macOS](herdr.md#machines-without-ssh)** and **Santty iOS** to **`santtyd`** (macOS / Linux) through your own server—ideal for domestic China cloud servers (Aliyun, Tencent Cloud, Huawei Cloud) or low-latency APAC VPS nodes when Tailscale falls back to slow overseas DERP relays.
 
 - **Single static binary** (~5 MB, `< 10 MB` idle RAM, zero database).
 - **Zero-Knowledge E2E**: all pairing codes, device Bearer tokens, JSON-RPC messages, and terminal streams are end-to-end encrypted (`Ed25519 + X25519 + ChaCha20-Poly1305`) between the Santty client and `santtyd`. The relay only multiplexes opaque binary frames.

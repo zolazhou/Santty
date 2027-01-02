@@ -20,12 +20,12 @@ reopen; hiding the sidebar leaves the programs running. Explicit pane close ends
 the terminal. Older local sidebar sessions restore as placeholders; starting one
 creates a new local Herdr terminal without replaying its previous command.
 
-## Relay workspaces without SSH
+## Machines without SSH
 
-Use **Settings → Herdr → Relay Workspace** to connect Terminal and Agent Chat
-to the same Linux host. Both ends connect outbound to your
-[self-hosted Relay](relay-self-hosting.md). No SSH account, Mac-side
-`hc machine` profile or inbound Linux port is required.
+**Settings → Machines** pairs this Mac with a host running `santtyd`.
+Terminal and Agent Chat share the machine's transport. A local `hc machine`
+profile and an SSH account are both optional. For Relay, both ends connect
+outbound to your [self-hosted Relay](relay-self-hosting.md).
 
 1. On Linux, install `santty` and `santtyd` 1.5.20 or later together. Make
    `hc` available on the daemon's PATH. Install and authenticate the desired
@@ -41,26 +41,38 @@ to the same Linux host. Both ends connect outbound to your
    santty server mobile status --json
    ```
 
-3. Once the Relay state is `connected`, run `santty server mobile pair --json`.
-   Transfer the full JSON privately. In the Mac settings above, choose a new
-   target name such as `linux`, paste the JSON and click **Pair and Create
-   Workspace**. If you already paired with `santty target add linux --relay`,
-   enter that target name and leave the JSON empty.
-4. In the new workspace, open **New Agent Pane** and use **⌘/** to select
-   a provider installed on Linux. Terminal splits and Agent Chat use the
-   paired host, including after reopening the workspace.
+3. Once Relay is connected, run `santty server mobile pair --json` on Linux.
+   Copy the complete JSON privately. It expires after five minutes.
+4. On the Mac, go to **Settings → Machines → Add Machine…**. Choose **Paste
+   Pairing JSON** (⌘V), verify the host, and click **Add Machine**. Existing
+   CLI Relay targets appear automatically. Pairing the same host again updates
+   its entry and refreshes its addresses.
+5. Click **Create Workspace** next to the machine. Open **New Agent Pane**
+   and use **⌘/** to select a provider installed on Linux.
+
+### Choosing a transport
+
+The loopback example above offers only Relay. For direct connections, bind
+the gateway to a reachable private IPv4 or Tailscale address and generate
+fresh pairing JSON. Restrict inbound access to trusted devices. A machine
+with several advertised transports offers a picker. Relay is selected first
+when available. **Automatic** tries LAN, Tailscale, then Relay on each new
+connection. Selecting one transport restricts retries to that transport.
+LAN uses unencrypted WebSockets, so use LAN and Automatic only on trusted
+networks. Changing transports reconnects open panes to the same host and
+does not replay terminal input. Port forwarding still requires Relay.
 
 Pair only trusted machines. The device receives access to the host's mobile
 APIs, including shell access. Credentials stay in the private CLI target file
 under `$SANTTY_HOME/targets` (default `~/.santty/targets`). The saved workspace
-pins the Relay host and Herdr core IDs. A missing or replaced target never
+pins the machine and Herdr core IDs. A missing or replaced target never
 falls back to SSH or local execution. To revoke access, use
 `santty server mobile devices` and `santty server mobile revoke <device-id>`
 on Linux. Removing a Mac target alone does not revoke the device.
 
 ## Remote Workspaces
 
-**New Remote Herdr Workspace…** selects a machine already configured with
+**New Remote Herdr Workspace…** also offers **Herdr Profiles…** for machines configured with
 `hc machine add`. Terminals run on that machine through the local core proxy;
 Santty keeps the layout locally and continues using Ghostty, floating panes and
 Scroll Mode. Saved bindings use the permanent remote core ID, so renaming a

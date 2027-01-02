@@ -115,9 +115,9 @@ private struct WorkspacePortRow: View {
                 }.help("Remove Port from This Workspace").disabled(row.state == .authorizing)
             }.buttonStyle(.borderless).labelStyle(.iconOnly)
             switch row.state {
-            case .needsPairing where remote.relayHostID != nil:
-                Text("Check your paired target in Settings → Herdr → Relay Workspace.")
-            case .needsGrant where remote.relayHostID != nil:
+            case .needsPairing where remote.pairedID != nil:
+                Text("Check the machine’s Relay connection in Settings → Machines.")
+            case .needsGrant where remote.pairedID != nil:
                 Text("Allow this port on the host with santty server mobile ports, then retry.")
             case .needsPairing:
                 Text("Pair this Mac with \(remote.name) using your workspace connection. Pairing grants access to the host’s mobile APIs. You’ll approve the port separately.")

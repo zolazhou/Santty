@@ -11,7 +11,10 @@ struct HerdrTerminalBinding: Codable, Sendable, Hashable {
 struct HerdrRemote: Codable, Sendable, Hashable {
     let id: String
     let name: String
-    var relayHostID: String? = nil
+    var relayHostID: String? = nil // Original CLI-backed Relay workspace.
+    var machineID: String? = nil
+    var pairedID: String? { machineID ?? relayHostID }
+    var pairedTarget: String { machineID.map(PairedMachine.targetName) ?? name }
 }
 
 struct HerdrMachine: Decodable, Sendable, Equatable {

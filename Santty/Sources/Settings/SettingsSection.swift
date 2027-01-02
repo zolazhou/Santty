@@ -7,6 +7,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case inputSources = "Input Sources"
     case keybindings = "Shortcuts"
     case agents = "Agents"
+    case machines = "Machines"
     case herdr = "Herdr"
     case mobile = "Mobile"
 
@@ -21,6 +22,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .inputSources: "globe"
         case .keybindings: "keyboard"
         case .agents: "sparkles"
+        case .machines: "desktopcomputer"
         case .herdr: "network"
         case .mobile: "iphone.radiowaves.left.and.right"
         }
@@ -42,7 +44,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .inputSources: return ["English input source", "Command Palette", "Switch by foreground program", "Program Rules"]
         case .keybindings: return KeybindingAction.allCases.map(\.title)
         case .agents: return ["Body font", "Code font", "Font size"]
-        case .herdr: return ["Lines to restore on attach", "Relay Workspace", "Remote Machines", "Diagnostics"]
+        case .machines: return ["Add Machine"]
+        case .herdr: return ["Lines to restore on attach", "Herdr Profiles", "Diagnostics"]
         case .mobile: return ["Allow Santty iOS Access", "Port", "Keep santtyd Running at Login"]
         }
     }
@@ -93,6 +96,7 @@ struct SettingsDestination: Hashable, Identifiable {
     private var keywords: String {
         if let detail { return detail.keywords }
         switch row {
+        case "Add Machine": return "Transport LAN Tailscale Relay Pairing JSON"
         case "Command Line": return "CLI install"
         case "Read terminal panes", "Manage panes and layout", "Send terminal input": return "CLI permissions"
         case "Command Palette": return "Switch to English when opened"
