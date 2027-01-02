@@ -118,6 +118,14 @@ impl Connection {
             rx.await.context("hc closed")
         })
         .await??;
+        if method == "terminal.kill"
+            && matches!(
+                result["error"]["data"]["kind"].as_str(),
+                Some("not_found" | "finished")
+            )
+        {
+            return Ok(json!({}));
+        }
         ensure!(result.get("error").is_none(), "hc rejected {method}");
         Ok(result["result"].clone())
     }
@@ -329,7 +337,12 @@ impl Peer {
     pub async fn forward(&mut self, bytes: &[u8]) -> Result<()> {
         let mut frame = Frame::decode(bytes).map_err(anyhow::Error::msg)?;
         let id = frame.channel;
-        frame.channel = *self.channels.get(&id).context("Invalid channel")?;
+        let Some(&channel) = self.channels.get(&id) else {
+            // A final parse credit can cross EOF or detach. Retired IDs are never reused.
+            ensure!(id > 0 && id <= self.next, "Invalid channel");
+            return Ok(());
+        };
+        frame.channel = channel;
         if frame.kind == 2 {
             self.channels.remove(&id);
         }
@@ -370,12 +383,17 @@ impl Peer {
                 let p: HerdrBridgeTerminalListParams = if v.is_null() {
                     HerdrBridgeTerminalListParams {
                         includeFinished: false,
+                        paneID: None,
                         coreID: None,
                     }
                 } else {
                     parse(v)?
                 };
                 let mut q = json!({"all":p.includeFinished});
+                if let Some(id) = p.paneID {
+                    ensure!(p.coreID.as_ref() == Some(&c.core), "Core identity changed");
+                    q["labels"] = json!({"santty-pane":id});
+                }
                 if let Some(id) = &p.coreID
                     && id != &c.core
                 {
@@ -383,11 +401,21 @@ impl Peer {
                 }
                 let mut list = self.list(&c.call("terminal.list", q, None).await?)?;
                 list.retain(|t| p.coreID.as_ref().is_none_or(|id| id == &t.coreID));
-                Ok(json!({"coreID":c.core,"terminals":list}))
+                Ok(json!(HerdrBridgeTerminalListResult {
+                    coreID: Some(c.core.clone()),
+                    paneID: p.paneID,
+                    terminals: list,
+                }))
             }
             "herdr.terminal.run" => {
                 let p: HerdrBridgeTerminalRunParams =
                     parse(if v.is_null() { json!({}) } else { v })?;
+                if let Some(expected) = p.expectedCoreID {
+                    ensure!(
+                        expected == c.core && p.remoteCoreID.is_none(),
+                        "Core identity changed"
+                    );
+                }
                 let mut q = json!({"keep":true,"no_parent":true,"env":{"TERM":"xterm-256color","COLORTERM":"truecolor","TERM_PROGRAM":"Santty"}});
                 if let Some(id) = p.paneID {
                     q["env"]["SANTTY_PANE_ID"] = json!(id);

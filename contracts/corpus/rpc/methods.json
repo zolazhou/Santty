@@ -94,7 +94,7 @@
     "daemon.hello" : {
       "result" : {
         "activeSessionCount" : 1,
-        "binaryVersion" : "1.5.19",
+        "binaryVersion" : "1.5.20",
         "daemonID" : "DEADBEEF-0000-4000-8000-000000000001",
         "hostID" : "CAFEBABE-0000-4000-8000-000000000002",
         "isDraining" : false,
@@ -418,10 +418,12 @@
     "herdr.terminal.list" : {
       "params" : {
         "coreID" : "local-core-01",
-        "includeFinished" : false
+        "includeFinished" : false,
+        "paneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA"
       },
       "result" : {
         "coreID" : "local-core-01",
+        "paneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
         "terminals" : [
           {
             "address" : "t1",
@@ -466,6 +468,7 @@
     },
     "herdr.terminal.run" : {
       "params" : {
+        "expectedCoreID" : "local-core-01",
         "paneID" : "66666666-7777-4888-8999-AAAAAAAAAAAA",
         "workingDirectory" : "/workspace/santty"
       },

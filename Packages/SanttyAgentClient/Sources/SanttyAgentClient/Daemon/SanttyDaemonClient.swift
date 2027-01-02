@@ -228,7 +228,7 @@ public actor SanttyDaemonClient: AgentSessionService {
             binaryReaderTask = Task { [weak self] in
                 for await payload in binaryConn.incomingBinaryFrames {
                     if Task.isCancelled { break }
-                    await self?.handleIncomingBinaryFrame(payload)
+                    await self?.handleIncomingBinaryFrame(payload, from: binaryConn)
                 }
             }
         } else {
@@ -1318,7 +1318,8 @@ public actor SanttyDaemonClient: AgentSessionService {
 
     // MARK: - Binary Multiplexed Herdr Terminal Channels
 
-    private func handleIncomingBinaryFrame(_ raw: Data) {
+    private func handleIncomingBinaryFrame(_ raw: Data, from stream: any SanttyDaemonBinaryStream) {
+        guard connection === stream else { return }
         guard let frame = try? HerdrBridgeFrame.decode(raw) else { return }
         if retiredBinaryChannels.contains(frame.channel) { return }
         if let handler = binaryChannels[frame.channel] {
@@ -1381,10 +1382,11 @@ public actor SanttyDaemonClient: AgentSessionService {
 
     public func herdrTerminalList(
         includeFinished: Bool = false,
-        coreID: String? = nil
+        coreID: String? = nil,
+        paneID: UUID? = nil
     ) async throws -> HerdrBridgeTerminalListResult {
         let params = try SanttyDaemonWireCodec.encodeValue(
-            HerdrBridgeTerminalListParams(includeFinished: includeFinished, coreID: coreID)
+            HerdrBridgeTerminalListParams(includeFinished: includeFinished, coreID: coreID, paneID: paneID)
         )
         return try await call(method: SanttyDaemonMethod.herdrTerminalList, params: params, timeout: .seconds(15))
     }
@@ -1392,13 +1394,15 @@ public actor SanttyDaemonClient: AgentSessionService {
     public func herdrTerminalRun(
         workingDirectory: String? = nil,
         remoteCoreID: String? = nil,
-        paneID: UUID? = nil
+        paneID: UUID? = nil,
+        expectedCoreID: String? = nil
     ) async throws -> HerdrBridgeTerminalRunResult {
         let params = try SanttyDaemonWireCodec.encodeValue(
             HerdrBridgeTerminalRunParams(
                 workingDirectory: workingDirectory,
                 remoteCoreID: remoteCoreID,
-                paneID: paneID
+                paneID: paneID,
+                expectedCoreID: expectedCoreID
             )
         )
         return try await call(method: SanttyDaemonMethod.herdrTerminalRun, params: params, timeout: .seconds(20))
@@ -1409,6 +1413,44 @@ public actor SanttyDaemonClient: AgentSessionService {
     ) async throws -> HerdrBridgeTerminalAttachResult {
         let params = try SanttyDaemonWireCodec.encodeValue(request)
         return try await call(method: SanttyDaemonMethod.herdrTerminalAttach, params: params, timeout: .seconds(20))
+    }
+
+    /// Channel numbers can repeat after reconnect. Bind the viewer to the socket that answered attach.
+    public struct HerdrViewer: Sendable {
+        public let attachment: HerdrBridgeTerminalAttachResult
+        public let frames: AsyncThrowingStream<HerdrBridgeFrame, Error>
+        fileprivate let stream: any SanttyDaemonBinaryStream
+
+        public func send(kind: UInt8, payload: Data) async throws {
+            let frame = HerdrBridgeFrame(channel: attachment.channel, kind: kind, payload: payload)
+            try await stream.sendBinaryFrame(frame.encoded())
+        }
+    }
+
+    public func openHerdrViewer(_ request: HerdrBridgeTerminalAttachParams) async throws -> HerdrViewer {
+        guard let stream = try await ensureConnection() as? any SanttyDaemonBinaryStream else {
+            throw AgentTransportError("Binary terminal transport required", kind: .unsupported)
+        }
+        let params = try SanttyDaemonWireCodec.encodeValue(request)
+        let attachment: HerdrBridgeTerminalAttachResult = try await callOnConnection(
+            stream, method: SanttyDaemonMethod.herdrTerminalAttach, params: params, timeout: .seconds(20))
+        guard connection === stream else { throw AgentTransportError("Connection changed", kind: .closed) }
+        let (frames, continuation) = AsyncThrowingStream<HerdrBridgeFrame, Error>.makeStream()
+        registerBinaryChannel(attachment.channel) { result in
+            switch result {
+            case .success(let frame): continuation.yield(frame)
+            case .failure(let error): continuation.finish(throwing: error)
+            }
+        }
+        return HerdrViewer(attachment: attachment, frames: frames, stream: stream)
+    }
+
+    public func detachHerdrViewer(_ viewer: HerdrViewer) async {
+        guard connection === viewer.stream else { return }
+        unregisterBinaryChannel(viewer.attachment.channel)
+        let params = try? SanttyDaemonWireCodec.encodeValue(HerdrBridgeTerminalDetachParams(channel: viewer.attachment.channel))
+        let _: DaemonEmptyResult? = try? await callOnConnection(
+            viewer.stream, method: SanttyDaemonMethod.herdrTerminalDetach, params: params, timeout: .seconds(5))
     }
 
     public func herdrTerminalDetach(channel: UInt32) async {

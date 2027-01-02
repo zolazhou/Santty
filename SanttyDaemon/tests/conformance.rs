@@ -415,6 +415,31 @@ async fn mobile_pair_auth_and_revoke() {
             assert_eq!(reply["result"]["hostID"], paired["hostID"])
         }
     }
+    let pane = "66666666-7777-4888-8999-AAAAAAAAAAAA";
+    for (method, params) in [
+        (
+            "herdr.terminal.list",
+            json!({"coreID":"local","includeFinished":true,"paneID":pane}),
+        ),
+        (
+            "herdr.terminal.run",
+            json!({"expectedCoreID":"replaced","paneID":pane}),
+        ),
+    ] {
+        ws.send(Message::text(
+            json!({"jsonrpc":"2.0","id":4,"method":method,"params":params}).to_string(),
+        ))
+        .await
+        .unwrap();
+        let reply: Value =
+            serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+        if method == "herdr.terminal.list" {
+            assert_eq!(reply["result"]["paneID"], pane);
+            assert_eq!(reply["result"]["terminals"][0]["address"], "t1");
+        } else {
+            assert!(reply["error"].is_object());
+        }
+    }
     use santty_daemon_proto::HerdrBridgeFrame;
     tokio::time::timeout(Duration::from_secs(6),async{
     ws.send(Message::text(json!({"jsonrpc":"2.0","id":4,"method":"herdr.terminal.attach","params":{"coreID":"local","address":"t1","remote":false,"cols":80,"rows":24,"historyLines":0,"observe":false}}).to_string())).await.unwrap();
@@ -429,6 +454,11 @@ async fn mobile_pair_auth_and_revoke() {
     ws.send(Message::binary(credit.encode().unwrap())).await.unwrap();
     let ack=HerdrBridgeFrame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
     assert_eq!(ack.payload,b"ack");
+    ws.send(Message::text(json!({"jsonrpc":"2.0","id":6,"method":"herdr.terminal.detach","params":{"channel":1}}).to_string())).await.unwrap();
+    let detached:Value=serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+    assert_eq!(detached["result"]["ok"],true);
+    // A late credit must not disconnect the other subscriptions on this socket.
+    ws.send(Message::binary(credit.encode().unwrap())).await.unwrap();
     ws.send(Message::text(json!({"jsonrpc":"2.0","id":5,"method":"herdr.events.subscribe"}).to_string())).await.unwrap();
     let snap:Value=serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
     assert_eq!(snap["result"]["kind"],"snapshot");

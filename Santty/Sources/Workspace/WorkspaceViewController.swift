@@ -5393,7 +5393,7 @@ extension WorkspaceViewController {
         otherLocalWorkspaces.append(.init(id: localWorkspaceID, name: localWorkspaceName, kind: workspaceKind, remote: workspaceRemote, tabs: tabs, selectedTabID: selectedTabID))
         let names = Set(otherLocalWorkspaces.map(\.name))
         var number = 1
-        let prefix = remote.map { "Herdr · " + $0.name } ?? (kind == .herdr ? "Herdr" : "Workspace")
+        let prefix = remote.map { ($0.relayHostID == nil ? "Herdr · " : "Relay · ") + $0.name } ?? (kind == .herdr ? "Herdr" : "Workspace")
         while names.contains("\(prefix) \(number)") { number += 1 }
         localWorkspaceID = UUID()
         localWorkspaceName = "\(prefix) \(number)"
@@ -5443,7 +5443,7 @@ extension WorkspaceViewController {
                 && tabs.map(ObjectIdentifier.init) == affectedTabs && panesAreCurrent()
         }
         var removeFromSantty = false
-        if let remote = workspaceRemote, let configured = try? await herdrCoreClient.configuredMachines() {
+        if let remote = workspaceRemote, remote.relayHostID == nil, let configured = try? await herdrCoreClient.configuredMachines() {
             removeFromSantty = !configured.contains { $0.id == remote.id }
         }
         guard !Task.isCancelled, isCurrent(), confirm(closeWorkspaceAlert(removeFromSantty: removeFromSantty)), isCurrent() else { return }
@@ -6255,7 +6255,8 @@ extension WorkspaceViewController {
 // Kept in this file so the controller's presentation and ownership stay private.
 extension WorkspaceViewController {
     var cliMachines: [String?: CLIMachineGrant] {
-        Dictionary(grouping: localWorkspaceStates, by: { $0.remote?.id }).mapValues { states in
+        // Paired clients cannot register a desktop control endpoint on the host.
+        Dictionary(grouping: localWorkspaceStates.filter { $0.remote?.relayHostID == nil }, by: { $0.remote?.id }).mapValues { states in
             CLIMachineGrant(remote: states.first?.remote, workspaceIDs: Set(states.map(\.id)))
         }
     }

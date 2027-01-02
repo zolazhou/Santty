@@ -42,7 +42,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .inputSources: return ["English input source", "Command Palette", "Switch by foreground program", "Program Rules"]
         case .keybindings: return KeybindingAction.allCases.map(\.title)
         case .agents: return ["Body font", "Code font", "Font size"]
-        case .herdr: return ["Lines to restore on attach", "Remote Machines", "Diagnostics"]
+        case .herdr: return ["Lines to restore on attach", "Relay Workspace", "Remote Machines", "Diagnostics"]
         case .mobile: return ["Allow Santty iOS Access", "Port", "Keep santtyd Running at Login"]
         }
     }

@@ -243,8 +243,10 @@ public struct HerdrBridgeStatusResult: Codable, Sendable, Equatable {
 public struct HerdrBridgeTerminalListParams: Codable, Sendable, Equatable {
     public let includeFinished: Bool
     public let coreID: String?
+    public let paneID: UUID?
 
-    public init(includeFinished: Bool = false, coreID: String? = nil) {
+    public init(includeFinished: Bool = false, coreID: String? = nil, paneID: UUID? = nil) {
+        self.paneID = paneID
         self.includeFinished = includeFinished
         self.coreID = coreID
     }
@@ -253,8 +255,10 @@ public struct HerdrBridgeTerminalListParams: Codable, Sendable, Equatable {
 public struct HerdrBridgeTerminalListResult: Codable, Sendable, Equatable {
     public let coreID: String?
     public let terminals: [HerdrBridgeTerminal]
+    public let paneID: UUID?
 
-    public init(coreID: String?, terminals: [HerdrBridgeTerminal]) {
+    public init(coreID: String?, terminals: [HerdrBridgeTerminal], paneID: UUID? = nil) {
+        self.paneID = paneID
         self.coreID = coreID
         self.terminals = terminals
     }
@@ -263,13 +267,16 @@ public struct HerdrBridgeTerminalListResult: Codable, Sendable, Equatable {
 public struct HerdrBridgeTerminalRunParams: Codable, Sendable, Equatable {
     public let workingDirectory: String?
     public let remoteCoreID: String?
+    public let expectedCoreID: String?
     public let paneID: UUID?
 
     public init(
         workingDirectory: String? = nil,
         remoteCoreID: String? = nil,
-        paneID: UUID? = nil
+        paneID: UUID? = nil,
+        expectedCoreID: String? = nil
     ) {
+        self.expectedCoreID = expectedCoreID
         self.workingDirectory = workingDirectory
         self.remoteCoreID = remoteCoreID
         self.paneID = paneID

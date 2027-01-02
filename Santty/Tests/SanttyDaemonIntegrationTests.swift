@@ -388,7 +388,7 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
         XCTAssertEqual(stopsAfterDetach, 0, "Detach close (window close / background) must keep backend running")
     }
 
-    func testMobileAgentSplitsBesideBackgroundPaneAndClosesOnlyNewPane() async throws {
+    private func installOfflineAgent() throws {
         let adapter = tempDir.appendingPathComponent("adapters/opencode")
         try FileManager.default.createDirectory(at: adapter, withIntermediateDirectories: true)
         let script = TestDaemon.repoRootURL().appendingPathComponent("SanttyDaemon/tests/interactive.py")
@@ -397,6 +397,96 @@ final class SanttyDaemonIntegrationTests: XCTestCase {
             "arguments": [script.path, "acp"]
         ]
         try JSONSerialization.data(withJSONObject: manifest).write(to: adapter.appendingPathComponent("manifest.json"))
+    }
+
+    func testRelayWorkspaceTerminalAndAgentWithoutSSH() async throws {
+        guard let hc = try? HerdrCoreTransport.executable() else { throw XCTSkip("hc required on the test host") }
+        try installOfflineAgent()
+        var env = ["HOME": tempDir.path, "SANTTY_HOME": tempDir.path, "SHELL": "/bin/sh",
+                   "PATH": tempDir.path + ":/usr/bin:/bin", "HC_SOCKET": tempDir.appendingPathComponent("core.sock").path,
+                   "HC_SESSION": "relaytest", "XDG_STATE_HOME": tempDir.path, "XDG_CONFIG_HOME": tempDir.path]
+        env["XDG_RUNTIME_DIR"] = tempDir.path
+        try FileManager.default.createSymbolicLink(at: tempDir.appendingPathComponent("hc"), withDestinationURL: hc)
+        defer {
+            let stop = Process()
+            stop.executableURL = hc
+            stop.arguments = ["server", "stop"]
+            stop.environment = env
+            stop.standardError = FileHandle.nullDevice
+            if (try? stop.run()) != nil { stop.waitUntilExit() }
+        }
+        let relayPort = try TestDaemon.pickUnusedLocalPort()
+        let relay = try await TestDaemon.startRelay(port: relayPort, hostToken: "host-test", clientToken: "client-test")
+        defer { relay.stopTestProcess() }
+        let daemon = try await TestDaemon(home: tempDir, environment: env)
+        defer { daemon.stop() }
+        let local = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false)
+        defer { Task { await local.disconnect() } }
+        _ = try await local.mobileConfigure(.init(enabled: true, bindHost: "127.0.0.1", port: TestDaemon.pickUnusedLocalPort(),
+            relayEnabled: true, relayURL: "http://127.0.0.1:\(relayPort)", relayHostToken: "host-test", relayClientToken: "client-test"))
+        for _ in 0..<100 {
+            if try await local.mobileStatus().relay?.state == "connected" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let pairing = try await local.mobileCreatePairing()
+        try await WorkspacePorts.pair(target: "box", data: JSONEncoder().encode(pairing), environment: env)
+        let registry = SanttyAgentServiceRegistry.shared
+        let remote = try await registry.connectRelay(name: "box", home: tempDir)
+        XCTAssertEqual(remote.relayHostID, pairing.payload.relayHostID)
+        XCTAssertThrowsError(try HerdrRelayTarget(name: "box", pinnedHostID: "different", home: tempDir))
+        XCTAssertFalse(HerdrRelayTarget.validName("../box"))
+        let saved = try JSONEncoder().encode(remote)
+        let restored = try JSONDecoder().decode(HerdrRemote.self, from: saved)
+        let core = HerdrCoreClient(executable: URL(fileURLWithPath: "/nonexistent/hc"))
+        let service = await registry.resolveRemoteService(for: restored, using: core)
+        let client = try XCTUnwrap(service as? SanttyDaemonClient)
+        XCTAssertTrue(client.socketPath.hasPrefix("relay://"))
+        XCTAssertNil(core.details)
+        let owner = try NativeTerminalPaneSession.herdr(paneID: UUID(), driver: GhosttyVTDriver(), client: core,
+            workingDirectory: nil, binding: nil, remote: restored, beforeRun: {})
+        let session = try XCTUnwrap(owner.herdrSession)
+        try owner.startIfNeeded(viewport: .init(columns: 80, rows: 24))
+        func waitForLive() async throws {
+            for _ in 0..<160 {
+                if session.state == .live { return }
+                if case .failed = session.state { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTFail("Relay terminal did not connect: \(session.state)")
+            throw CancellationError()
+        }
+        try await waitForLive()
+        let binding = try XCTUnwrap(session.binding)
+        let matches = try await client.relayBindings(core: remote.id, paneID: owner.paneID)
+        XCTAssertEqual(matches, [binding])
+        XCTAssertTrue(session.writeInput(Data("printf 'RELAY-%s\\n' WORKS\r".utf8)))
+        let thread = UUID()
+        let initial = try await service.ensureSession(.init(threadID: thread, launchSpec: try XCTUnwrap(.builtIn(for: .opencode)),
+                                                           workingDirectory: "~"))
+        let sub = try await service.subscribeSession(threadID: thread, epoch: initial.epoch, afterSeq: initial.latestSeq)
+        let response = expectation(description: "Agent response through Relay")
+        let reader = Task {
+            for await entry in sub.events {
+                if case .textDelta(_, _, "done") = entry.event { response.fulfill(); break }
+            }
+        }
+        defer { reader.cancel() }
+        try await service.sendTurn(.init(threadID: thread, displayText: "hello", wireText: "hello"))
+        await fulfillment(of: [response], timeout: 6)
+        await sub.unsubscribe()
+        try await service.stopSession(threadID: thread)
+        XCTAssertTrue(try owner.driver.readScreenText().contains("RELAY-WORKS"))
+        await client.disconnect()
+        for _ in 0..<100 where session.state == .live { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(session.writeInput(Data("do not replay\r".utf8)))
+        try await waitForLive()
+        XCTAssertEqual(session.binding, binding)
+        try await session.closeTerminal()
+        await registry.disconnectRemote(coreID: remote.id)
+    }
+
+    func testMobileAgentSplitsBesideBackgroundPaneAndClosesOnlyNewPane() async throws {
+        try installOfflineAgent()
         let daemon = try await TestDaemon(home: tempDir)
         defer { daemon.stop() }
         let desktop = SanttyDaemonClient(socketPath: daemon.socketPath, autoLaunch: false)

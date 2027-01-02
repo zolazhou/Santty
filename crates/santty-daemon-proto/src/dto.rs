@@ -421,6 +421,8 @@ pub struct HerdrBridgeStatusResult {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HerdrBridgeTerminalListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paneID: Option<SwiftUuid>,
     pub includeFinished: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coreID: Option<String>,
@@ -428,11 +430,15 @@ pub struct HerdrBridgeTerminalListParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HerdrBridgeTerminalListResult {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub paneID: Option<SwiftUuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub coreID: Option<String>,
     pub terminals: Vec<HerdrBridgeTerminal>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HerdrBridgeTerminalRunParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expectedCoreID: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workingDirectory: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

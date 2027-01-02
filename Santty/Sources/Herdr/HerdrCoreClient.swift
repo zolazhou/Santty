@@ -8,9 +8,10 @@ struct HerdrTerminalBinding: Codable, Sendable, Hashable {
     var routedAddress: String { remote == true ? coreID + "/" + address : address }
 }
 
-struct HerdrRemote: Codable, Sendable, Equatable {
+struct HerdrRemote: Codable, Sendable, Hashable {
     let id: String
     let name: String
+    var relayHostID: String? = nil
 }
 
 struct HerdrMachine: Decodable, Sendable, Equatable {

@@ -105,6 +105,11 @@ struct SavedWorkspace: Codable, Sendable, Equatable {
         }
         func validateKind(_ tabs: [Tab], _ kind: WorkspaceKind?, _ remote: HerdrRemote?) throws {
             if let remote {
+                if let hostID = remote.relayHostID {
+                    guard hostID.wholeMatch(of: /[a-f0-9]{32}/) != nil, HerdrRelayTarget.validName(remote.name) else {
+                        throw CLIError("Invalid Relay workspace identity")
+                    }
+                }
                 guard kind == .herdr, validCoreID(remote.id), !remote.name.isEmpty,
                       remote.name.utf8.count <= 1024, remote.name.rangeOfCharacter(from: .controlCharacters) == nil else {
                     throw CLIError("Invalid remote workspace identity")

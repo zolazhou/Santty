@@ -12,6 +12,10 @@ struct HerdrSettingsPane: View {
     @State private var isBusy = false
     @State private var message: String?
     @State private var copiedDiagnostics = false
+    @State private var relayName = ""
+    @State private var pairingJSON = ""
+    @State private var relayMessage: String?
+    @State private var openingRelay = false
 
     private var normalizedPath: String? {
         guard useCustomPath else { return nil }
@@ -130,6 +134,23 @@ struct HerdrSettingsPane: View {
             }
         }
         Section {
+            TextField("Relay target", text: $relayName, prompt: Text("linux"))
+            SecureField("Pairing JSON", text: $pairingJSON, prompt: Text("Leave empty for an existing target"))
+            HStack {
+                if openingRelay { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(pairingJSON.isEmpty ? "Create Relay Workspace" : "Pair and Create Workspace", action: openRelay)
+                    .disabled(createWorkspace == nil || !HerdrRelayTarget.validName(relayName))
+            }
+            if let relayMessage { Text(relayMessage).foregroundStyle(.red).textSelection(.enabled) }
+        } header: {
+            Text("Relay Workspace")
+        } footer: {
+            Text("Use a paired target or paste the output of santty server mobile pair --json from a trusted host. Terminal and Agent Chat connect over Relay without SSH.")
+        }
+        .disabled(openingRelay)
+        .settingsTarget("Relay Workspace")
+        Section {
             if client.machines.isEmpty {
                 Text(client.details == nil ? "Check the connection to load machines." : "No machines configured. Add one with hc machine add.")
                     .foregroundStyle(.secondary)
@@ -181,6 +202,34 @@ struct HerdrSettingsPane: View {
     private func connectionValue(_ label: String, _ value: String) -> some View {
         LabeledContent(label) {
             Text(value).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+        }
+    }
+
+    private func openRelay() {
+        let name = relayName
+        let payload = Data(pairingJSON.utf8)
+        pairingJSON = ""
+        relayMessage = nil
+        openingRelay = true
+        Task {
+            defer { openingRelay = false }
+            if !payload.isEmpty {
+                do {
+                    guard payload.count <= 65536 else { throw CocoaError(.fileReadTooLarge) }
+                    try await WorkspacePorts.pair(target: name, data: payload)
+                } catch {
+                    relayMessage = "Pairing failed. Use a new target name and fresh pairing JSON."
+                    return
+                }
+            }
+            do {
+                let remote = try await SanttyAgentServiceRegistry.shared.connectRelay(name: name)
+                if createWorkspace?(remote) != true {
+                    relayMessage = "Workspace unavailable. Finish closing panes or close another workspace and retry."
+                }
+            } catch {
+                relayMessage = (error as? HerdrCoreError)?.message ?? "Could not reach the paired host. Check Relay and retry with the saved target."
+            }
         }
     }
 

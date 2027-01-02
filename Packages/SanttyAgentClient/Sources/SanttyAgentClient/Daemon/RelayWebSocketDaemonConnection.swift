@@ -77,15 +77,11 @@ public final class RelayWebSocketDaemonConnection: SanttyDaemonBinaryStream, @un
     }
 
     public func sendLine(_ data: Data) async throws {
-        let activeCipher = try await waitForReadyCipher()
-        let sealed = try activeCipher.seal(RelayE2EInnerFrame(kind: .appText, payload: data))
-        try await sendRawBinary(sealed)
+        try await send(.init(kind: .appText, payload: data))
     }
 
     public func sendBinaryFrame(_ data: Data) async throws {
-        let activeCipher = try await waitForReadyCipher()
-        let sealed = try activeCipher.seal(RelayE2EInnerFrame(kind: .appBinary, payload: data))
-        try await sendRawBinary(sealed)
+        try await send(.init(kind: .appBinary, payload: data))
     }
 
     public func close() {
@@ -233,12 +229,26 @@ public final class RelayWebSocketDaemonConnection: SanttyDaemonBinaryStream, @un
         }
     }
 
-    private func sendRawBinary(_ data: Data) async throws {
+    private let sendLock = NSLock()
+
+    private func send(_ frame: RelayE2EInnerFrame) async throws {
+        let cipher = try await waitForReadyCipher()
         guard !isClosedSnapshot() else {
             throw AgentTransportError("Relay WebSocket connection is closed", kind: .closed)
         }
         do {
-            try await task.send(.data(data))
+            // RPC, terminal and heartbeat writers must enqueue in cipher counter order.
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                do {
+                    try sendLock.withLock {
+                        let data = try cipher.seal(frame)
+                        task.send(.data(data)) { error in
+                            if let error { continuation.resume(throwing: error) }
+                            else { continuation.resume() }
+                        }
+                    }
+                } catch { continuation.resume(throwing: error) }
+            }
         } catch {
             recordError(error)
             close()
@@ -334,7 +344,7 @@ public final class RelayWebSocketDaemonConnection: SanttyDaemonBinaryStream, @un
                 }
 
                 self.resolveHandshake(success: activeCipher)
-                self.startPingLoop(cipher: activeCipher)
+                self.startPingLoop()
 
                 // Step 3: Encrypted App Frame Receive Loop
                 while !Task.isCancelled, !self.isClosedSnapshot() {
@@ -351,9 +361,7 @@ public final class RelayWebSocketDaemonConnection: SanttyDaemonBinaryStream, @un
                             self.binaryContinuation.yield(inner.payload)
                         }
                     case .appPing:
-                        if let pong = try? activeCipher.seal(RelayE2EInnerFrame(kind: .appPong, payload: inner.payload)) {
-                            try? await self.task.send(.data(pong))
-                        }
+                        try await self.send(.init(kind: .appPong, payload: inner.payload))
                     case .appPong:
                         break
                     default:
@@ -377,7 +385,7 @@ public final class RelayWebSocketDaemonConnection: SanttyDaemonBinaryStream, @un
         }
     }
 
-    private func startPingLoop(cipher: RelayE2ECipherState) {
+    private func startPingLoop() {
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
@@ -392,9 +400,7 @@ public final class RelayWebSocketDaemonConnection: SanttyDaemonBinaryStream, @un
                     self.close()
                     return
                 }
-                if let ping = try? cipher.seal(RelayE2EInnerFrame(kind: .appPing)) {
-                    try? await self.task.send(.data(ping))
-                }
+                try? await self.send(.init(kind: .appPing))
             }
         }
     }

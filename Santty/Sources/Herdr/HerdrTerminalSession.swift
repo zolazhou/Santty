@@ -1,4 +1,5 @@
 import Foundation
+import SanttyAgentClient
 
 @MainActor
 final class HerdrTerminalSession {
@@ -22,7 +23,8 @@ final class HerdrTerminalSession {
     private var requested = false
     private var stopped = false
     private var task: Task<Void, Never>?
-    private var connection: HerdrCoreTransport?
+    private var connection: (any HerdrTerminalStream)?
+    private var relayEvents: Task<Void, Never>?
     private var channel: UInt32?
     private var consumer: HerdrTerminalOutput?
     private var focused = false
@@ -64,7 +66,9 @@ final class HerdrTerminalSession {
     func start() {
         guard !requested else { return }
         requested = true
-        if let remote {
+        if remote?.relayHostID != nil {
+            remoteReady = true
+        } else if let remote {
             client.observeMachine(remote.id, token: observerID) { [weak self] in self?.machineChanged($0) }
         }
         connectIfNeeded()
@@ -109,111 +113,177 @@ final class HerdrTerminalSession {
                 if self.state == .connecting, self.channel == nil { self.connectIfNeeded() }
             }
             do {
-                let connection = try await client.connection()
-                try Task.checkCancellation()
-                guard !stopped, surfaceReady, remote == nil || remoteReady else { return }
                 if viewerOnly, binding == nil { throw HerdrCoreError("An external viewer requires its original terminal binding", kind: "invalid_terminal") }
-                if binding == nil {
-                    // Reconcile a previous ambiguous run by the stable pane label before creating.
-                    struct List: Decodable, Sendable { let terminals: [HerdrCoreTerminal] }
-                    let existing: List = try await HerdrCoreClient.request(connection, "terminal.list",
-                        ["all": true, "labels": ["santty-pane": paneID.uuidString]])
-                    let matches = existing.terminals.filter { client.binding(for: $0, remote: remote, connection: connection) != nil }
-                    guard matches.count <= 1 else { throw HerdrCoreError("Multiple terminals have this pane label; resolve them with hc before retrying.", kind: "ambiguous_run") }
-                    if let record = matches.first {
-                        binding = client.binding(for: record, remote: remote, connection: connection)
-                        createResultUnknown = false
-                    } else {
-                        guard !createResultUnknown else {
-                            throw HerdrCoreError("The previous run result is unknown. Retry checks for its pane label; it will not start a duplicate shell.", kind: "ambiguous_run")
-                        }
-                        var environment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Santty",
-                                           "SANTTY_PANE_ID": paneID.uuidString]
-                        if remote != nil { environment["SANTTY_TARGET"] = "app:" + CLIControlServer.appID.uuidString }
-                        if remote == nil, let controlSocketPath { environment["SANTTY_CONTROL_SOCKET"] = controlSocketPath }
-                        if remote == nil, let navigatorSocketPath {
-                            environment["SANTTY_NAV_SOCK"] = navigatorSocketPath
-                        }
-                        var params: [String: Any] = ["keep": true, "no_parent": true,
-                            "labels": ["santty-pane": paneID.uuidString], "env": environment]
-                        if let remote {
-                            params["on"] = remote.id
-                            if let cwd { params["cwd"] = cwd }
-                        } else { params["cwd"] = cwd ?? FileManager.default.homeDirectoryForCurrentUser.path }
-                        createResultUnknown = true
-                        onChange?()
-                        do { try await beforeRun?() }
-                        catch { createResultUnknown = false; onChange?(); throw error }
-                        guard !stopped, surfaceReady, remote == nil || remoteReady else {
-                            createResultUnknown = false
-                            onChange?()
-                            return
-                        }
-                        let created: HerdrCoreTerminal = try await HerdrCoreClient.request(connection, "terminal.run", params)
-                        guard let createdBinding = client.binding(for: created, remote: remote, connection: connection) else {
-                            throw HerdrCoreError("Core returned a terminal on an unexpected machine", kind: "protocol")
-                        }
-                        binding = createdBinding
-                        createResultUnknown = false
-                    }
-                    onChange?()
+                if let remote, remote.relayHostID != nil {
+                    try await connectRelay(remote)
+                } else {
+                    try await connectCore()
                 }
-                guard let binding else { return }
-                // A close racing a run still ends exactly the terminal that run created.
-                if stopped { return }
-                try client.check(binding, connection: connection)
-                client.observe(binding, id: observerID) { [weak self] record, error in
-                    guard let self, !self.stopped else { return }
-                    if let error { self.streamEnded(error) }
-                    else if let record {
-                        self.apply(record)
-                        if record.state == "live", record.reason == nil, self.channel == nil { self.connectIfNeeded() }
-                    } else if self.remote != nil { self.streamEnded(nil) }
-                    else { self.fail(HerdrCoreError("This terminal was removed from herdr-core", kind: "not_found")) }
-                }
-                let current = try await client.terminal(binding)
-                apply(current)
-                guard current.state == "live", !stopped, surfaceReady, let viewport else { return }
-                struct Attached: Decodable, Sendable { let channel: UInt32; let terminal: HerdrCoreTerminal }
-                let attached: Attached = try await HerdrCoreClient.request(connection, "terminal.attach",
-                    ["terminal": binding.routedAddress, "cols": viewport.columns, "rows": viewport.rows,
-                     "history": client.settings.historyLines, "resumed": true, "display": displayFacts()])
-                guard !stopped, surfaceReady, remote == nil || remoteReady else { connection.detach(channel: attached.channel); return }
-                guard client.binding(for: attached.terminal, remote: remote, connection: connection) == binding else {
-                    connection.detach(channel: attached.channel)
-                    throw HerdrCoreError("Core attached a different terminal identity", kind: "identity_changed")
-                }
-                onReset?()
-                output.reset()
-                self.connection = connection
-                channel = attached.channel
-                let consumer = HerdrTerminalOutput(output: output, connection: connection, channel: attached.channel) { [weak self] error in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.connection === connection, self.channel == attached.channel else { return }
-                        self.streamEnded(error)
-                    }
-                }
-                self.consumer = consumer
-                // Restore data may already contain queries. Bind replies before
-                // registering the stream, not after its first frames can parse.
-                inputSink.attach(connection: connection, channel: attached.channel)
-                connection.register(channel: attached.channel) { result in consumer.receive(result) }
-                apply(attached.terminal)
-                state = .live
-                if let latest = self.viewport { updateViewport(latest) }
-                setFocused(focused)
-                onChange?()
             } catch is CancellationError { }
             catch {
                 guard !stopped else { return }
                 let error = error as? HerdrCoreError ?? HerdrCoreError(error.localizedDescription)
-                if binding == nil, !["connection", "unavailable", "protocol", "ambiguous_run"].contains(error.kind) {
+                if remote?.relayHostID == nil, binding == nil, !["connection", "unavailable", "protocol", "ambiguous_run", "timeout"].contains(error.kind) {
                     createResultUnknown = false
                 }
                 if error.kind == "connection", !createResultUnknown { state = .disconnected; onChange?(); scheduleReconnect() }
                 else { fail(error) }
             }
         }
+    }
+
+    private func resolveBinding(
+        lookup: () async throws -> [HerdrTerminalBinding],
+        run: () async throws -> HerdrTerminalBinding
+    ) async throws {
+        guard binding == nil else { return }
+        let matches = try await lookup()
+        guard matches.count <= 1 else { throw HerdrCoreError("Multiple terminals have this pane label.", kind: "ambiguous_run") }
+        if let match = matches.first {
+            binding = match
+        } else {
+            guard !createResultUnknown else {
+                throw HerdrCoreError("The previous run result is unknown. Retry checks for its pane label; it will not start a duplicate shell.", kind: "ambiguous_run")
+            }
+            guard !stopped, surfaceReady, remote == nil || remoteReady else { return }
+            createResultUnknown = true
+            onChange?()
+            do { try await beforeRun?() }
+            catch { createResultUnknown = false; onChange?(); throw error }
+            guard !stopped, surfaceReady, remote == nil || remoteReady else {
+                createResultUnknown = false
+                onChange?()
+                return
+            }
+            // Keep a successful binding even when close raced the run.
+            binding = try await run()
+        }
+        createResultUnknown = false
+        onChange?()
+    }
+
+    private struct Attached: Decodable, Sendable { let channel: UInt32; let terminal: HerdrCoreTerminal }
+
+    private func connectCore() async throws {
+        let connection = try await client.connection()
+        try Task.checkCancellation()
+        guard !stopped, surfaceReady, remote == nil || remoteReady else { return }
+        try await resolveBinding {
+            struct List: Decodable, Sendable { let terminals: [HerdrCoreTerminal] }
+            let existing: List = try await HerdrCoreClient.request(connection, "terminal.list",
+                ["all": true, "labels": ["santty-pane": paneID.uuidString]])
+            return existing.terminals.compactMap { client.binding(for: $0, remote: remote, connection: connection) }
+        } run: {
+            var environment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Santty",
+                               "SANTTY_PANE_ID": paneID.uuidString]
+            if remote != nil { environment["SANTTY_TARGET"] = "app:" + CLIControlServer.appID.uuidString }
+            if remote == nil, let controlSocketPath { environment["SANTTY_CONTROL_SOCKET"] = controlSocketPath }
+            if remote == nil, let navigatorSocketPath {
+                environment["SANTTY_NAV_SOCK"] = navigatorSocketPath
+            }
+            var params: [String: Any] = ["keep": true, "no_parent": true,
+                "labels": ["santty-pane": paneID.uuidString], "env": environment]
+            if let remote {
+                params["on"] = remote.id
+                if let cwd { params["cwd"] = cwd }
+            } else { params["cwd"] = cwd ?? FileManager.default.homeDirectoryForCurrentUser.path }
+            let created: HerdrCoreTerminal = try await HerdrCoreClient.request(connection, "terminal.run", params)
+            guard let createdBinding = client.binding(for: created, remote: remote, connection: connection) else {
+                throw HerdrCoreError("Core returned a terminal on an unexpected machine", kind: "protocol")
+            }
+            return createdBinding
+        }
+        guard let binding, !stopped else { return }
+        try client.check(binding, connection: connection)
+        client.observe(binding, id: observerID) { [weak self] record, error in
+            guard let self, !self.stopped else { return }
+            if let error { self.streamEnded(error) }
+            else if let record {
+                self.apply(record)
+                if record.state == "live", record.reason == nil, self.channel == nil { self.connectIfNeeded() }
+            } else if self.remote != nil { self.streamEnded(nil) }
+            else { self.fail(HerdrCoreError("This terminal was removed from herdr-core", kind: "not_found")) }
+        }
+        let current = try await client.terminal(binding)
+        apply(current)
+        guard current.state == "live", !stopped, surfaceReady, let viewport else { return }
+        let attached: Attached = try await HerdrCoreClient.request(connection, "terminal.attach",
+            ["terminal": binding.routedAddress, "cols": viewport.columns, "rows": viewport.rows,
+             "history": client.settings.historyLines, "resumed": true, "display": displayFacts()])
+        guard !stopped, surfaceReady, remote == nil || remoteReady else { connection.detach(channel: attached.channel); return }
+        guard client.binding(for: attached.terminal, remote: remote, connection: connection) == binding else {
+            connection.detach(channel: attached.channel)
+            throw HerdrCoreError("Core attached a different terminal identity", kind: "identity_changed")
+        }
+        install(attached, connection: connection)
+    }
+
+    private func connectRelay(_ remote: HerdrRemote) async throws {
+        let daemon = try SanttyAgentServiceRegistry.shared.relayClient(for: remote)
+        try await resolveBinding {
+            try await daemon.relayBindings(core: remote.id, paneID: paneID)
+        } run: {
+            let result = try await daemon.herdrTerminalRun(workingDirectory: cwd, paneID: paneID, expectedCoreID: remote.id)
+            return try result.terminal.relayBinding(core: remote.id)
+        }
+        guard let binding, !stopped, surfaceReady, let viewport else { return }
+        guard binding.coreID == remote.id, binding.remote == true else {
+            throw HerdrCoreError("Unexpected Relay binding.", kind: "identity_changed")
+        }
+        let list = try await daemon.herdrTerminalList(includeFinished: true)
+        guard list.coreID == remote.id,
+              let current = list.terminals.first(where: { $0.address == binding.address && !$0.remote }),
+              try current.relayBinding(core: remote.id) == binding else {
+            throw HerdrCoreError("The saved Relay terminal is unavailable.", kind: "identity_changed")
+        }
+        apply(current.record)
+        guard current.state == "live", !stopped, surfaceReady else { return }
+        let display = try JSONDecoder().decode([String: AgentJSONValue].self, from: JSONSerialization.data(withJSONObject: displayFacts()))
+        let viewer = try await daemon.openHerdrViewer(.init(coreID: remote.id, address: binding.address,
+            remote: false, cols: viewport.columns, rows: viewport.rows, historyLines: client.settings.historyLines, display: display))
+        let attached = viewer.attachment
+        guard (try? attached.terminal.relayBinding(core: remote.id)) == binding else {
+            await daemon.detachHerdrViewer(viewer)
+            throw HerdrCoreError("Relay terminal identity changed.", kind: "identity_changed")
+        }
+        guard !stopped, surfaceReady else { await daemon.detachHerdrViewer(viewer); return }
+        let stream = HerdrRelayStream(client: daemon, viewer: viewer)
+        install(.init(channel: attached.channel, terminal: attached.terminal.record), connection: stream)
+        relayEvents = Task { [weak self, weak stream] in
+            for await event in await daemon.subscribeHerdrEvents() {
+                guard !Task.isCancelled, let self, let stream, self.connection === stream else { break }
+                if event.kind == .disconnected { self.streamEnded(nil); break }
+                guard event.coreID == remote.id else { continue }
+                if event.removedRoutedAddress == binding.address { self.streamEnded(nil); break }
+                if let item = event.terminal ?? event.terminals?.first(where: { !$0.remote && $0.address == binding.address }),
+                   (try? item.relayBinding(core: remote.id)) == binding {
+                    self.apply(item.record)
+                }
+            }
+        }
+    }
+
+    private func install(_ attached: Attached, connection: any HerdrTerminalStream) {
+        onReset?()
+        output.reset()
+        self.connection = connection
+        channel = attached.channel
+        let consumer = HerdrTerminalOutput(output: output, connection: connection, channel: attached.channel) { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, self.connection === connection, self.channel == attached.channel else { return }
+                self.streamEnded(error)
+            }
+        }
+        self.consumer = consumer
+        // Restore data may already contain queries. Bind replies before
+        // registering the stream, not after its first frames can parse.
+        inputSink.attach(connection: connection, channel: attached.channel)
+        connection.register(channel: attached.channel) { result in consumer.receive(result) }
+        state = .live
+        apply(attached.terminal)
+        if let latest = self.viewport { updateViewport(latest) }
+        setFocused(focused)
+        onChange?()
     }
 
     private func apply(_ record: HerdrCoreTerminal) {
@@ -285,6 +355,7 @@ final class HerdrTerminalSession {
         onChange?()
     }
     private func disconnectViewer() {
+        relayEvents?.cancel(); relayEvents = nil
         inputSink.detach()
         consumer?.invalidate(); consumer = nil
         if let channel { connection?.detach(channel: channel) }
@@ -321,7 +392,21 @@ final class HerdrTerminalSession {
             return
         }
         do {
-            if let binding { try await client.kill(binding) }
+            if let remote, remote.relayHostID != nil {
+                if binding != nil || createResultUnknown {
+                    let daemon = try SanttyAgentServiceRegistry.shared.relayClient(for: remote)
+                    if binding == nil {
+                        let matches = try await daemon.relayBindings(core: remote.id, paneID: paneID)
+                        guard matches.count == 1 else { throw HerdrCoreError("Cannot uniquely identify the pending shell.", kind: "ambiguous_run") }
+                        binding = matches[0]
+                        createResultUnknown = false
+                    }
+                    guard let binding, binding.coreID == remote.id, binding.remote == true else {
+                        throw HerdrCoreError("Unexpected Relay binding.", kind: "identity_changed")
+                    }
+                    try await daemon.herdrTerminalKill(coreID: remote.id, address: binding.address, remote: false)
+                }
+            } else if let binding { try await client.kill(binding) }
             else if createResultUnknown {
                 struct List: Decodable, Sendable { let terminals: [HerdrCoreTerminal] }
                 let connection = try await client.connection()
@@ -349,6 +434,7 @@ final class HerdrTerminalSession {
     deinit {
         MainActor.assumeIsolated {
             task?.cancel()
+            relayEvents?.cancel()
             inputSink.detach()
             consumer?.invalidate()
             if let channel { connection?.detach(channel: channel) }
@@ -362,9 +448,9 @@ final class HerdrTerminalSession {
 /// task. A queued key must never cross a disconnect and land on a new stream.
 private final class HerdrTerminalInput: @unchecked Sendable {
     private let lock = NSLock()
-    private var target: (HerdrCoreTransport, UInt32)?
+    private var target: (any HerdrTerminalStream, UInt32)?
 
-    func attach(connection: HerdrCoreTransport, channel: UInt32) {
+    func attach(connection: any HerdrTerminalStream, channel: UInt32) {
         lock.withLock { target = (connection, channel) }
     }
     func detach() { lock.withLock { target = nil } }
@@ -387,10 +473,10 @@ private final class HerdrTerminalOutput: @unchecked Sendable {
     private let lock = NSLock()
     private var active = true
     private let output: any TerminalStreamEndpoint
-    private let connection: HerdrCoreTransport
+    private let connection: any HerdrTerminalStream
     private let channel: UInt32
     private let ended: @Sendable (HerdrCoreError?) -> Void
-    init(output: any TerminalStreamEndpoint, connection: HerdrCoreTransport, channel: UInt32,
+    init(output: any TerminalStreamEndpoint, connection: any HerdrTerminalStream, channel: UInt32,
          ended: @escaping @Sendable (HerdrCoreError?) -> Void) {
         self.output = output; self.connection = connection; self.channel = channel; self.ended = ended
     }

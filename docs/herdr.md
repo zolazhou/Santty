@@ -20,6 +20,44 @@ reopen; hiding the sidebar leaves the programs running. Explicit pane close ends
 the terminal. Older local sidebar sessions restore as placeholders; starting one
 creates a new local Herdr terminal without replaying its previous command.
 
+## Relay workspaces without SSH
+
+Use **Settings → Herdr → Relay Workspace** to connect Terminal and Agent Chat
+to the same Linux host. Both ends connect outbound to your
+[self-hosted Relay](relay-self-hosting.md). No SSH account, Mac-side
+`hc machine` profile or inbound Linux port is required.
+
+1. On Linux, install `santty` and `santtyd` 1.5.20 or later together. Make
+   `hc` available on the daemon's PATH. Install and authenticate the desired
+   [agent](agents.md) under that Linux account.
+2. From a trusted host console, start the server and enable its gateway on
+   loopback. Use your Relay URL and registration token. Add
+   `--client-token "$RELAY_CLIENT_TOKEN"` to the relay command if required.
+
+   ```sh
+   santty server start
+   santty server mobile enable --host 127.0.0.1
+   santty server mobile relay --url https://relay.example.com --token "$RELAY_HOST_TOKEN"
+   santty server mobile status --json
+   ```
+
+3. Once the Relay state is `connected`, run `santty server mobile pair --json`.
+   Transfer the full JSON privately. In the Mac settings above, choose a new
+   target name such as `linux`, paste the JSON and click **Pair and Create
+   Workspace**. If you already paired with `santty target add linux --relay`,
+   enter that target name and leave the JSON empty.
+4. In the new workspace, open **New Agent Pane** and use **⌘/** to select
+   a provider installed on Linux. Terminal splits and Agent Chat use the
+   paired host, including after reopening the workspace.
+
+Pair only trusted machines. The device receives access to the host's mobile
+APIs, including shell access. Credentials stay in the private CLI target file
+under `$SANTTY_HOME/targets` (default `~/.santty/targets`). The saved workspace
+pins the Relay host and Herdr core IDs. A missing or replaced target never
+falls back to SSH or local execution. To revoke access, use
+`santty server mobile devices` and `santty server mobile revoke <device-id>`
+on Linux. Removing a Mac target alone does not revoke the device.
+
 ## Remote Workspaces
 
 **New Remote Herdr Workspace…** selects a machine already configured with

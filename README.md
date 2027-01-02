@@ -40,6 +40,7 @@ To build from source, see the [Development Guide](docs/development.md).
 
 - **[Workspaces & Split Panes](docs/workspaces.md)** — Organize projects into independent workspaces with tabs, tiled splits, floating panes, and saved layouts.
 - **[Persistent Local & Remote Terminals](docs/herdr.md)** — Keep sessions running between launches or connect to remote hosts with Herdr workspaces.
+- **[Relay Workspaces](docs/herdr.md#relay-workspaces-without-ssh)** — Use Terminal and Agent Chat on Linux over a self-hosted Relay without SSH.
 - **[Agents](docs/agents.md)** — Chat with built-in coding agents right in a pane, track agent status across local and remote machines, and jump straight to active terminals from completion notifications.
 - **[Window Sidebar](docs/window-sidebar.md)** — Keep persistent terminals, workspaces, agents, or a browser docked beside your main workspace.
 - **[Command Palette](docs/command-palette.md) & [Pane Names](docs/pane-names.md)** — Search commands, workspaces, tabs, panes, and agents from one place, and hold `⌘` to peek at named panes.

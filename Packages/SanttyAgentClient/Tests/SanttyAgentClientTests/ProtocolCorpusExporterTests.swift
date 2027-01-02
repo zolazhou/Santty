@@ -942,11 +942,11 @@ final class ProtocolCorpusExporterTests: XCTestCase {
                 ))
             ),
             SanttyDaemonMethod.herdrTerminalList: .init(
-                params: try enc(HerdrBridgeTerminalListParams(includeFinished: false, coreID: "local-core-01")),
-                result: try enc(HerdrBridgeTerminalListResult(coreID: "local-core-01", terminals: [herdrTerminal]))
+                params: try enc(HerdrBridgeTerminalListParams(includeFinished: false, coreID: "local-core-01", paneID: Self.fixedPaneID1)),
+                result: try enc(HerdrBridgeTerminalListResult(coreID: "local-core-01", terminals: [herdrTerminal], paneID: Self.fixedPaneID1))
             ),
             SanttyDaemonMethod.herdrTerminalRun: .init(
-                params: try enc(HerdrBridgeTerminalRunParams(workingDirectory: "/workspace/santty", remoteCoreID: nil, paneID: Self.fixedPaneID1)),
+                params: try enc(HerdrBridgeTerminalRunParams(workingDirectory: "/workspace/santty", remoteCoreID: nil, paneID: Self.fixedPaneID1, expectedCoreID: "local-core-01")),
                 result: try enc(HerdrBridgeTerminalRunResult(terminal: herdrTerminal))
             ),
             SanttyDaemonMethod.herdrTerminalAttach: .init(

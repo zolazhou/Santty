@@ -82,6 +82,7 @@ final class WorkspacePorts {
     }
 
     func target(for remote: HerdrRemote) -> String {
+        if remote.relayHostID != nil { return remote.name }
         if let saved = UserDefaults.standard.string(forKey: "RelayTarget." + remote.id) { return saved }
         guard remote.name.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil,
               !["local", "daemon"].contains(remote.name) else { return "workspace-" + remote.id }
@@ -166,7 +167,7 @@ final class WorkspacePorts {
     }
 
     func approve(_ id: UUID, remote: HerdrRemote, owner: UUID) async {
-        guard !isAuthorizing, let mobile,
+        guard remote.relayHostID == nil, !isAuthorizing, let mobile,
               let i = forwards.firstIndex(where: { $0.id == id && $0.core == remote.id && $0.owners.contains(owner) })
         else { return }
         let row = forwards[i]
@@ -249,10 +250,12 @@ final class WorkspacePorts {
 
     private struct SetupError: Error {}
 
-    private static func pair(executable: URL, target: String, data: Data) async throws {
+    static func pair(executable: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/santty"), target: String, data: Data,
+                     environment: [String: String] = ProcessInfo.processInfo.environment) async throws {
         try await Task.detached {
             let task = Process()
             let input = Pipe()
+            task.environment = environment
             task.executableURL = executable
             task.arguments = ["target", "add", "--relay", "--", target]
             task.standardInput = input

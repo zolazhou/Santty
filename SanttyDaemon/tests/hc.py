@@ -24,6 +24,8 @@ while header := source.read(9):
     channel, kind, size = struct.unpack("<IBI", header)
     data = source.read(size)
     if channel == 91:
+        if kind == 2:
+            continue
         assert kind == 1 and data == struct.pack("<I", 5)
         send(91, 0, b"ack")
         continue
@@ -35,6 +37,9 @@ while header := source.read(9):
     method = request["method"]
     if method == "machine.list":
         result = dict(machines=[])
+    elif method == "terminal.list":
+        assert request["params"] == dict(all=True, labels={"santty-pane": "66666666-7777-4888-8999-AAAAAAAAAAAA"})
+        result = dict(terminals=[terminal])
     elif method == "terminal.attach":
         assert request["params"]["terminal"] == "t1"
         result = dict(channel=91, terminal=terminal)

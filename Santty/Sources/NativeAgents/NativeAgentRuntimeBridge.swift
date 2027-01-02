@@ -129,8 +129,7 @@ extension NativeAgentSettingsStore {
     }
 }
 
-/// Fail-closed placeholder service returned when a remote workspace's `HerdrMachine` SSH target
-/// is unavailable or uses a custom transport unsupported by direct SSH stdio bridging.
+/// Keeps an unavailable remote workspace isolated from local sessions and files.
 final class UnavailableRemoteAgentSessionService: AgentSessionService, Sendable {
     private let remoteName: String
     private let reason: String
@@ -190,7 +189,7 @@ final class UnavailableRemoteAgentSessionService: AgentSessionService, Sendable 
     func gitCancelAction(actionID: String) async throws {}
 }
 
-/// Application-wide registry owning the local `SanttyDaemonClient` as well as per-remote-machine SSH-bridged `SanttyDaemonClient` instances keyed by
+/// Application-wide registry owning the local `SanttyDaemonClient` as well as per-remote-machine SSH or Relay `SanttyDaemonClient` instances keyed by
 /// permanent `HerdrRemote.id` (`coreID`).
 @MainActor
 final class SanttyAgentServiceRegistry {
@@ -228,6 +227,10 @@ final class SanttyAgentServiceRegistry {
     ) -> any AgentSessionService {
         guard let remote else {
             return productionService
+        }
+        if remote.relayHostID != nil {
+            do { return try relayClient(for: remote) }
+            catch { return UnavailableRemoteAgentSessionService(remoteName: remote.name, reason: error.localizedDescription) }
         }
         guard let machine = machines.first(where: { $0.id == remote.id }) else {
             return UnavailableRemoteAgentSessionService(
@@ -267,9 +270,31 @@ final class SanttyAgentServiceRegistry {
         return client
     }
 
+    private var relayClients: [HerdrRemote: SanttyDaemonClient] = [:]
+
+    func connectRelay(name: String, home: URL = SanttyHomePaths.homeDirectory()) async throws -> HerdrRemote {
+        let target = try HerdrRelayTarget(name: name, home: home)
+        do {
+            let remote = try await target.remote(name: name)
+            if relayClients[remote] == nil { relayClients[remote] = target.client }
+            else { await target.client.disconnect() }
+            return remote
+        } catch {
+            await target.client.disconnect()
+            throw error
+        }
+    }
+
+    func relayClient(for remote: HerdrRemote) throws -> SanttyDaemonClient {
+        if let client = relayClients[remote] { return client }
+        let target = try HerdrRelayTarget(name: remote.name, pinnedHostID: remote.relayHostID)
+        relayClients[remote] = target.client
+        return target.client
+    }
+
     /// A restored pane can be created before Herdr has published its first machine list.
     func resolveRemoteService(for remote: HerdrRemote, using core: HerdrCoreClient) async -> any AgentSessionService {
-        if !core.machines.contains(where: { $0.id == remote.id }) {
+        if remote.relayHostID == nil, !core.machines.contains(where: { $0.id == remote.id }) {
             // connection() shares the in-flight handshake and installs the initial machine list.
             if core.details == nil {
                 _ = try? await core.connection()
@@ -284,7 +309,7 @@ final class SanttyAgentServiceRegistry {
         for remote: HerdrRemote,
         machines: [HerdrMachine] = HerdrCoreClient.shared.machines
     ) -> String? {
-        guard let machine = machines.first(where: { $0.id == remote.id }),
+        guard remote.relayHostID == nil, let machine = machines.first(where: { $0.id == remote.id }),
               machine.via != true,
               let target = (machine.target ?? machine.host)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty
@@ -295,6 +320,10 @@ final class SanttyAgentServiceRegistry {
     }
 
     func disconnectRemote(coreID: String) async {
+        for (remote, client) in relayClients where remote.id == coreID {
+            relayClients.removeValue(forKey: remote)
+            await client.disconnect()
+        }
         if let existing = remoteClients.removeValue(forKey: coreID) {
             await existing.client.disconnect()
         }

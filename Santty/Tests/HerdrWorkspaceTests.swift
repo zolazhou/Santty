@@ -33,6 +33,24 @@ final class HerdrWorkspaceTests: XCTestCase {
         XCTAssertThrowsError(try invalid.validate())
     }
 
+    func testRelayWorkspacePinsHostWithoutFallingBackToMatchingSSHMachine() throws {
+        let remote = HerdrRemote(id: "same-core", name: "relay-" + UUID().uuidString, relayHostID: String(repeating: "a", count: 32))
+        let workspace = WorkspaceViewController()
+        workspace.debugLoadForTesting()
+        XCTAssertTrue(workspace.createRemoteHerdrWorkspace(remote))
+        let saved = workspace.savedWorkspace()
+        var decoded = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(saved))
+        try decoded.validate()
+        XCTAssertEqual(decoded.herdrRemote, remote)
+        XCTAssertNil(workspace.cliMachines[remote.id])
+        let machine = HerdrMachine(id: remote.id, name: remote.name, state: "connected", why: nil, target: "ssh-host")
+        let registry = SanttyAgentServiceRegistry.shared
+        XCTAssertNil(registry.sshTarget(for: remote, machines: [machine]))
+        XCTAssertTrue(registry.service(for: remote, machines: [machine]) is UnavailableRemoteAgentSessionService)
+        decoded.herdrRemote?.relayHostID = ""
+        XCTAssertThrowsError(try decoded.validate())
+    }
+
     func testRemoteWorkspaceIdentityPersistsAndRejectsOtherMachines() throws {
         let remote = HerdrRemote(id: "remote-core-123", name: "box")
         let workspace = WorkspaceViewController()
