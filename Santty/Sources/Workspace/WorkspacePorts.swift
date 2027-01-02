@@ -57,7 +57,7 @@ final class WorkspacePorts {
             case "Invalid target name", "Forwarding requires a paired Relay target":
                 "Choose a different Relay target in Connection settings."
             case "Relay target does not match the workspace core":
-                "Could not verify this workspace. Check the target and remote Herdr core."
+                "Could not verify this workspace. Check the target and remote machine."
             case "Host does not support port forwarding":
                 "Update santtyd on the remote machine."
             case let error? where error.hasPrefix("Relay device or port denied"):

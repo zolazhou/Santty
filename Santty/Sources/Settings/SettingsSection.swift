@@ -8,7 +8,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case keybindings = "Shortcuts"
     case agents = "Agents"
     case machines = "Machines"
-    case herdr = "Herdr"
     case mobile = "Mobile"
 
     var id: Self { self }
@@ -23,7 +22,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keybindings: "keyboard"
         case .agents: "sparkles"
         case .machines: "desktopcomputer"
-        case .herdr: "network"
         case .mobile: "iphone.radiowaves.left.and.right"
         }
     }
@@ -40,12 +38,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                          "Edge padding", "Divider thickness", "Hide window frame", "Window corner radius"]
             if #available(macOS 26, *) { items.insert("Interface style", at: 0) }
             return items
-        case .terminal: return ["Theme", "Font", "Font size", "Padding", "Padding fill", "Rendering engine"]
+        case .terminal: return ["Theme", "Font", "Font size", "Padding", "Padding fill", "Rendering engine", "History lines to restore"]
         case .inputSources: return ["English input source", "Command Palette", "Switch by foreground program", "Program Rules"]
         case .keybindings: return KeybindingAction.allCases.map(\.title)
         case .agents: return ["Body font", "Code font", "Font size"]
         case .machines: return ["Add Machine"]
-        case .herdr: return ["Lines to restore on attach", "Herdr Profiles", "Diagnostics"]
         case .mobile: return ["Allow Santty iOS Access", "Port", "Keep santtyd Running at Login"]
         }
     }
@@ -60,12 +57,10 @@ enum SettingsDetail: String, CaseIterable {
     case composer = "Composer"
     case git = "Git Writing"
     case daemon = "Background Daemon"
-    case connection = "Connection Details"
 
     var section: SettingsSection {
         switch self {
         case .shell: .general
-        case .connection: .herdr
         default: .agents
         }
     }
@@ -80,7 +75,6 @@ enum SettingsDetail: String, CaseIterable {
         case .composer: "accessory button palette slash command shortcut grammar spelling inline completions writing suggestions Ollama LM Studio"
         case .git: "commit messages model writer CLI templates pull requests"
         case .daemon: "santtyd sessions remote machines"
-        case .connection: "hc executable path core session reconnect"
         }
     }
 }
@@ -100,7 +94,7 @@ struct SettingsDestination: Hashable, Identifiable {
         case "Command Line": return "CLI install"
         case "Read terminal panes", "Manage panes and layout", "Send terminal input": return "CLI permissions"
         case "Command Palette": return "Switch to English when opened"
-        case "Lines to restore on attach": return "Terminal history"
+        case "History lines to restore": return "Terminal history reconnect persistent"
         default: return ""
         }
     }

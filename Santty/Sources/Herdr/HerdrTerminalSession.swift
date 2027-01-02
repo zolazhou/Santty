@@ -80,7 +80,7 @@ final class HerdrTerminalSession {
         self.machine = machine
         remoteReady = machine?.state == "connected"
         if !remoteReady {
-            let nextState = State.failed(machine?.status ?? "Remote core is unavailable. Check hc machine ls.")
+            let nextState = State.failed(machine?.status ?? "Remote machine unavailable. Check Settings → Machines.")
             guard state != nextState else { return }
             onReset?()
             disconnectViewer()
@@ -202,7 +202,7 @@ final class HerdrTerminalSession {
                 self.apply(record)
                 if record.state == "live", record.reason == nil, self.channel == nil { self.connectIfNeeded() }
             } else if self.remote != nil { self.streamEnded(nil) }
-            else { self.fail(HerdrCoreError("This terminal was removed from herdr-core", kind: "not_found")) }
+            else { self.fail(HerdrCoreError("This terminal is no longer available.", kind: "not_found")) }
         }
         let current = try await client.terminal(binding)
         apply(current)

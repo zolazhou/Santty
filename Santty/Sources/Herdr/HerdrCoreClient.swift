@@ -32,8 +32,8 @@ struct HerdrMachine: Decodable, Sendable, Equatable {
         switch state {
         case "connected": return "Connected"
         case "connecting": return "Connecting"
-        case "needs_login": return "Login required — use hc machine login"
-        case "needs_update": return "Remote hc update required"
+        case "needs_login": return "Login required"
+        case "needs_update": return "Remote update required"
         default: return why ?? "Unreachable"
         }
     }
@@ -243,7 +243,7 @@ final class HerdrCoreClient: ObservableObject {
                 connecting?.cancel(); connecting = nil
                 eventTask?.cancel()
                 transport = nil
-                for (_, observer) in Array(observers.values) { observer(nil, HerdrCoreError("Reconnecting to herdr-core")) }
+                for (_, observer) in Array(observers.values) { observer(nil, HerdrCoreError("Reconnecting to the terminal service")) }
                 configuredExecutablePath = path
                 install(candidate, snapshot: snapshot, machines: machines)
                 old?.close()
@@ -256,7 +256,7 @@ final class HerdrCoreClient: ObservableObject {
     }
 
     var diagnosticText: String {
-        var lines = ["Santty Herdr diagnostics", "Status: \(details == nil ? "Disconnected" : "Connected")",
+        var lines = ["Santty terminal diagnostics", "Status: \(details == nil ? "Disconnected" : "Connected")",
                      "Executable: \(details?.executablePath ?? configuredExecutablePath ?? "Automatic detection")",
                      "Core version: \(details?.version ?? "Unknown")", "Core ID: \(details?.coreID ?? "Unknown")",
                      "Session: \(details?.session ?? environment["HC_SESSION"] ?? "default")",
@@ -287,13 +287,13 @@ final class HerdrCoreClient: ObservableObject {
 
     func check(_ binding: HerdrTerminalBinding, connection: HerdrCoreTransport) throws {
         guard binding.remote == true || binding.coreID == connection.hello.core.id else {
-            throw HerdrCoreError("The herdr-core state has changed. The saved terminal will not be replaced automatically.", kind: "identity_changed")
+            throw HerdrCoreError("The terminal service identity changed. The saved terminal will not be replaced automatically.", kind: "identity_changed")
         }
         guard binding.address.range(of: "^t[0-9a-z]+$", options: .regularExpression) != nil else {
-            throw HerdrCoreError("Invalid herdr-core terminal address", kind: "invalid_terminal")
+            throw HerdrCoreError("Invalid terminal address", kind: "invalid_terminal")
         }
         if binding.remote == true, !machines.contains(where: { $0.id == binding.coreID }) {
-            throw HerdrCoreError("The saved remote core is no longer configured. Add the same machine with hc machine add.", kind: "identity_changed")
+            throw HerdrCoreError("This saved connection is unavailable. Check Settings → Machines.", kind: "identity_changed")
         }
     }
 

@@ -83,8 +83,7 @@ final class WorkspaceToolbarView: NSView {
             for entry in entries {
                 workspaceSwitcher.addItem(withTitle: entry.name)
                 workspaceSwitcher.lastItem?.representedObject = entry.id
-                workspaceSwitcher.lastItem?.image = entry.brandIcon?.image(size: 16)
-                    ?? NSImage(systemSymbolName: entry.symbol, accessibilityDescription: entry.detail)
+                workspaceSwitcher.lastItem?.image = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: entry.detail)
                 workspaceSwitcher.lastItem?.toolTip = entry.detail
             }
         }

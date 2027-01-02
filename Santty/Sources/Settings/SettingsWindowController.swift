@@ -3,7 +3,8 @@ import SwiftUI
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
-    private let settingsViewController = SettingsHostingController()
+    private let navigation = SettingsNavigation()
+    private lazy var settingsViewController = NSHostingController(rootView: SettingsView(navigation: navigation))
 
     init() {
         let window = NSWindow(
@@ -16,9 +17,9 @@ final class SettingsWindowController: NSWindowController {
         window.titleVisibility = .visible
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 720, height: 460)
-        window.contentViewController = settingsViewController
         window.isReleasedWhenClosed = true
         super.init(window: window)
+        window.contentViewController = settingsViewController
     }
 
     @available(*, unavailable)
@@ -26,8 +27,13 @@ final class SettingsWindowController: NSWindowController {
         nil
     }
 
-    func show(relativeTo parentWindow: NSWindow?, createHerdrWorkspace: @escaping (HerdrRemote) -> Bool) {
-        settingsViewController.reload(createHerdrWorkspace: createHerdrWorkspace)
+    func show(relativeTo parentWindow: NSWindow?, section: SettingsSection? = nil,
+              createWorkspace: @escaping (HerdrRemote) -> Bool) {
+        if let section {
+            navigation.search = ""
+            navigation.destination = SettingsDestination(section: section)
+        }
+        settingsViewController.rootView = SettingsView(navigation: navigation, createWorkspace: createWorkspace)
 
         if let parentWindow, window?.isVisible == false {
             window?.center(relativeTo: parentWindow)
@@ -48,22 +54,5 @@ extension NSWindow {
             y: parentFrame.midY - frame.height / 2
         )
         setFrameOrigin(origin)
-    }
-}
-
-@MainActor
-private final class SettingsHostingController: NSHostingController<SettingsView> {
-    init() {
-        super.init(rootView: SettingsView())
-    }
-
-    @available(*, unavailable)
-    @MainActor
-    dynamic required init?(coder _: NSCoder) {
-        nil
-    }
-
-    func reload(createHerdrWorkspace: @escaping (HerdrRemote) -> Bool) {
-        rootView = SettingsView(createHerdrWorkspace: createHerdrWorkspace)
     }
 }

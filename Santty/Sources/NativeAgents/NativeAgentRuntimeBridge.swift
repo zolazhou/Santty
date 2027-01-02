@@ -199,8 +199,6 @@ final class SanttyAgentServiceRegistry {
     private var remoteClients: [String: (target: String, client: SanttyDaemonClient)] = [:]
     private(set) var lastDaemonInfo: AgentDaemonInfo?
     private(set) var lastDaemonError: String?
-    private(set) var remoteDaemonInfos: [String: AgentDaemonInfo] = [:]
-    private(set) var remoteDaemonErrors: [String: String] = [:]
     private(set) var remoteProvidersByCoreID: [String: [AgentProviderAvailability]] = [:]
 
     private init() {
@@ -235,13 +233,13 @@ final class SanttyAgentServiceRegistry {
         guard let machine = machines.first(where: { $0.id == remote.id }) else {
             return UnavailableRemoteAgentSessionService(
                 remoteName: remote.name,
-                reason: "Could not find the saved machine profile '\(remote.name)'. Check Settings → Herdr or run `hc machine ls`."
+                reason: "Could not find the saved machine profile '\(remote.name)'. Check Settings → Machines."
             )
         }
         if machine.via == true {
             return UnavailableRemoteAgentSessionService(
                 remoteName: remote.name,
-                reason: "Custom `hc machine` transport (`via`) is not directly supported by SSH santtyd bridging yet."
+                reason: "Agent Chat is unavailable for this custom connection. Pair the host in Settings → Machines."
             )
         }
         guard let sshTarget = (machine.target ?? machine.host)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -344,8 +342,6 @@ final class SanttyAgentServiceRegistry {
         if let existing = remoteClients.removeValue(forKey: coreID) {
             await existing.client.disconnect()
         }
-        remoteDaemonInfos.removeValue(forKey: coreID)
-        remoteDaemonErrors.removeValue(forKey: coreID)
         remoteProvidersByCoreID.removeValue(forKey: coreID)
     }
 
@@ -384,23 +380,6 @@ final class SanttyAgentServiceRegistry {
             return info
         } catch {
             lastDaemonError = error.localizedDescription
-            return nil
-        }
-    }
-
-    func refreshRemoteDaemonStatus(for machine: HerdrMachine) async -> AgentDaemonInfo? {
-        let svc = service(for: machine.reference, machines: [machine])
-        do {
-            let info = try await svc.daemonInfo()
-            remoteDaemonInfos[machine.id] = info
-            remoteDaemonErrors.removeValue(forKey: machine.id)
-            if let providers = try? await svc.listAvailableProviders() {
-                remoteProvidersByCoreID[machine.id] = providers
-            }
-            return info
-        } catch {
-            remoteDaemonInfos.removeValue(forKey: machine.id)
-            remoteDaemonErrors[machine.id] = error.localizedDescription
             return nil
         }
     }

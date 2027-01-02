@@ -3825,7 +3825,7 @@ extension WorkspaceViewControllerTests {
         let table = try XCTUnwrap(descendants(pane.hostView).compactMap { $0 as? NSTableView }.first)
         func cell(_ row: Int) throws -> NSView { try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true)) }
         XCTAssertEqual(try cell(0).accessibilityLabel(), "Local, Local Workspace, Current")
-        XCTAssertEqual(try cell(1).accessibilityLabel(), "Remote, Herdr · Server")
+        XCTAssertEqual(try cell(1).accessibilityLabel(), "Remote, Server")
         let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
         pane.focusTargetView.keyDown(with: down)
@@ -3833,7 +3833,7 @@ extension WorkspaceViewControllerTests {
         XCTAssertEqual(try cell(0).accessibilityLabel(), "Local, Local Workspace, Current")
         pane.update(entries: [second, first], selected: second.reference)
         XCTAssertEqual(table.selectedRow, 0)
-        XCTAssertEqual(try cell(0).accessibilityLabel(), "Remote, Herdr · Server, Current")
+        XCTAssertEqual(try cell(0).accessibilityLabel(), "Remote, Server, Current")
         XCTAssertEqual(try cell(1).accessibilityLabel(), "Local, Local Workspace")
     }
 

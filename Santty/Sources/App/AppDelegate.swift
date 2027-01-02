@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !restorationTest { NSApp.activate(ignoringOtherApps: true) }
         self.window = window
         self.workspaceViewController = workspaceViewController
+        workspaceViewController.onShowMachines = { [weak self] in self?.openSettings(section: .machines) }
         workspaceViewController.onShowCommandPalettePage = { [weak self] page, presentation, initialQuery in
             guard let self, let window = self.window else { return }
             self.commandPaletteWindowController.showPage(
@@ -314,8 +315,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppUpdater.shared.checkForUpdates()
     }
 
-    @objc private func showSettings(_: Any?) {
-        settingsWindowController.show(relativeTo: window) { [weak self] remote in
+    @objc private func showSettings(_: Any?) { openSettings() }
+
+    private func openSettings(section: SettingsSection? = nil) {
+        settingsWindowController.show(relativeTo: window, section: section) { [weak self] remote in
             guard let self, self.workspaceViewController?.createRemoteHerdrWorkspace(remote) == true else { return false }
             self.settingsWindowController.window?.orderOut(nil)
             self.window?.makeKeyAndOrderFront(nil)

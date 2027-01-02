@@ -8,6 +8,7 @@ struct TerminalSettingsPane: View {
     @State private var padding = TerminalSettings.padding
     @State private var fill = TerminalSettings.paddingFill
     @State private var engine = TerminalSettings.renderingEngine
+    @State private var historyLines = HerdrSettings.shared.historyLines
     private static let names = TerminalDefaults.availableThemeNames
 
     var body: some View {
@@ -74,6 +75,18 @@ struct TerminalSettingsPane: View {
                 .contextMenu { Button("Reset to Default") { TerminalSettings.resetRenderingEngine() } }
                 .settingsTarget("Rendering engine")
             }
+            Section {
+                LabeledContent("History lines to restore") {
+                    Stepper("\(historyLines)", value: $historyLines, in: HerdrSettings.historyRange, step: 500)
+                        .monospacedDigit()
+                        .accessibilityLabel("History lines to restore")
+                        .onChange(of: historyLines) { HerdrSettings.shared.historyLines = historyLines }
+                }
+                .contextMenu { Button("Reset to Default") { historyLines = HerdrSettings.defaultHistoryLines } }
+                .settingsTarget("History lines to restore")
+            } footer: {
+                Text("Applies when reconnecting to persistent or remote terminals. Set to 0 to restore only the current screen.")
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: TerminalSettings.didChangeNotification)) { _ in
             themeName = TerminalSettings.themeName
@@ -90,6 +103,7 @@ struct TerminalSettingsPane: View {
             TerminalSettings.resetPadding()
             TerminalSettings.resetPaddingFill()
             TerminalSettings.resetRenderingEngine()
+            historyLines = HerdrSettings.defaultHistoryLines
         }
     }
 

@@ -4,6 +4,19 @@ import XCTest
 
 @MainActor
 final class HerdrWorkspaceTests: XCTestCase {
+    func testNewRemoteWorkspaceOpensMachinesWithoutConnecting() {
+        let workspace = WorkspaceViewController()
+        workspace.herdrCoreClient = HerdrCoreClient(executable: URL(fileURLWithPath: "/missing/hc"))
+        workspace.debugLoadForTesting()
+        let selected = workspace.debugSelectedWorkspace
+        var opened = false
+        workspace.onShowMachines = { opened = true }
+        workspace.newRemoteHerdrWorkspace(nil)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(workspace.debugSelectedWorkspace, selected)
+        XCTAssertNil(workspace.herdrCoreClient.details)
+    }
+
     func testWorkspaceKindsPersistAndRejectCrossBackendBindings() throws {
         let workspace = WorkspaceViewController()
         workspace.debugLoadForTesting()
@@ -12,7 +25,7 @@ final class HerdrWorkspaceTests: XCTestCase {
         let herdr = workspace.debugSelectedWorkspace
         XCTAssertNotEqual(local, herdr)
         XCTAssertEqual(workspace.debugWorkspaceEntries.first { $0.reference == herdr }?.kind, .herdr)
-        XCTAssertTrue(workspace.paletteNavigationItems.contains { $0.kind == .workspace && $0.subtitle == "Herdr Workspace" })
+        XCTAssertTrue(workspace.paletteNavigationItems.contains { $0.kind == .workspace && $0.subtitle == "Persistent Workspace" })
         let saved = workspace.savedWorkspace()
         XCTAssertEqual(saved.workspaceKind, .herdr)
         XCTAssertEqual(saved.tabs.first?.panes.first?.kind, .herdrTerminal)
@@ -198,11 +211,11 @@ final class HerdrWorkspaceTests: XCTestCase {
         let registry = SanttyAgentServiceRegistry.shared
         let service = await registry.resolveRemoteService(for: machine, using: client)
         let unsupported = try XCTUnwrap(service as? UnavailableRemoteAgentSessionService)
-        XCTAssertTrue(unsupported.unavailableError().message.contains("via"))
+        XCTAssertTrue(unsupported.unavailableError().message.contains("custom connection"))
         let other = HerdrRemote(id: UUID().uuidString, name: machine.name)
         let missing = await registry.resolveRemoteService(for: other, using: client)
         let unavailable = try XCTUnwrap(missing as? UnavailableRemoteAgentSessionService)
-        XCTAssertTrue(unavailable.unavailableError().message.contains("hc machine ls"))
+        XCTAssertTrue(unavailable.unavailableError().message.contains("Settings → Machines"))
         client.startAgentMonitoring()
         defer { client.stopAgentMonitoring() }
         var workspace: WorkspaceViewController? = WorkspaceViewController()

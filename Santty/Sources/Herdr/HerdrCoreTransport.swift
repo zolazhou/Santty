@@ -26,7 +26,7 @@ struct HerdrCoreReply<Value: Decodable & Sendable>: Decodable, Sendable {
     let error: Failure?
     func get() throws -> Value {
         if let error { throw HerdrCoreError(error.message, kind: error.data?.kind ?? "rpc") }
-        guard let result else { throw HerdrCoreError("herdr-core returned no result", kind: "protocol") }
+        guard let result else { throw HerdrCoreError("The terminal service returned no result", kind: "protocol") }
         return result
     }
 }
@@ -86,7 +86,7 @@ final class HerdrCoreTransport: @unchecked Sendable {
             let url = URL(fileURLWithPath: directory).appendingPathComponent("hc")
             if FileManager.default.isExecutableFile(atPath: url.path) { return url }
         }
-        throw HerdrCoreError("Cannot find hc. Install herdr-core and make hc available on PATH.", kind: "not_installed")
+        throw HerdrCoreError("Persistent terminals require the hc executable. Install it on this Mac or add it to PATH.", kind: "not_installed")
     }
 
     /// Call off the main thread: process launch and the initial line handshake block.
@@ -115,7 +115,7 @@ final class HerdrCoreTransport: @unchecked Sendable {
             let hello = try JSONDecoder().decode(HerdrCoreReply<HerdrCoreHello>.self, from: line).get()
             let required = ["terminal.run", "terminal.attach", "terminal.get", "terminal.kill", "events.subscribe"]
             guard hello.generation == 1, hello.framed, required.allSatisfy(hello.methods.contains) else {
-                throw HerdrCoreError("This version of herdr-core is incompatible. Update hc.", kind: "needs_update")
+                throw HerdrCoreError("The terminal service is incompatible. Update the hc executable.", kind: "needs_update")
             }
             let connection = HerdrCoreTransport(process: process, input: input.fileHandleForWriting,
                 output: output.fileHandleForReading, hello: hello)
@@ -146,7 +146,7 @@ final class HerdrCoreTransport: @unchecked Sendable {
                     + name + Data(",\"params\":".utf8) + params + Data("}".utf8)
                 send(channel: 0, kind: 0, payload: payload)
                 DispatchQueue.global().asyncAfter(deadline: .now() + 30) { [weak self] in
-                    self?.failRequest(id, error: HerdrCoreError("herdr-core request timed out; its result is unknown", kind: "timeout"))
+                    self?.failRequest(id, error: HerdrCoreError("The terminal service timed out. The result is unknown.", kind: "timeout"))
                 }
             } catch { failRequest(id, error: error) }
         }
@@ -179,7 +179,7 @@ final class HerdrCoreTransport: @unchecked Sendable {
         writer.async { [self] in
             guard lock.withLock({ closed == nil }) else { return }
             do { try input.write(contentsOf: frame) }
-            catch { fail(HerdrCoreError("Lost herdr-core connection: \(error.localizedDescription)")) }
+            catch { fail(HerdrCoreError("Lost terminal connection: \(error.localizedDescription)")) }
         }
     }
 
@@ -216,7 +216,7 @@ final class HerdrCoreTransport: @unchecked Sendable {
                     }
                 }
             }
-        } catch { fail(HerdrCoreError("Lost herdr-core connection: \(error.localizedDescription)")) }
+        } catch { fail(HerdrCoreError("Lost terminal connection: \(error.localizedDescription)")) }
     }
 
     private static func read(_ handle: FileHandle, count: Int) throws -> Data {

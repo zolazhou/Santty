@@ -67,7 +67,7 @@ and Escape in the panel.
 Existing Santty panes retain their workspace, tab and floating presentation.
 External terminals get a saved viewer: closing that viewer, its tab or workspace
 only detaches and never kills a program started by another client. Ordinary
-Santty-owned Herdr panes keep their existing close-to-end behavior. Messages and
+Santty-owned persistent terminals keep their existing close-to-end behavior. Messages and
 unread state are local to this app, kept in memory with a 256-message limit.
 
 Use **Pane → New Agents Pane** for an Agents list beside your terminals, or
@@ -75,16 +75,15 @@ Use **Pane → New Agents Pane** for an Agents list beside your terminals, or
 with per-agent message popovers, share live updates and navigation, and restore
 with the saved layout. Codex, Claude Code, pi, OpenCode, Freehand, GitHub Copilot and
 Antigravity use local brand icons; status dots remain separate from agent identity. Unknown
-agent types retain their reported names and a generic icon. Herdr workspaces
-also use their brand icon in the Workspaces list, picker and command palette.
+agent types retain their reported names and a generic icon. Remote workspaces show the machine name and a network icon in the Workspaces list, picker and command palette.
 Original SVGs, source references and license notices are bundled in
 `Santty/Resources/BrandIcons/`.
 
-Herdr agent notifications are enabled for all agent types. Santty requests macOS
+Terminal agent notifications are enabled for all agent types. Santty requests macOS
 notification permission when the first banner is needed; notification delivery
 can be controlled in macOS System Settings. Watching the target tab suppresses
 its system banner. The directory and Messages continue updating independently.
 
 
 
-Agent tracking requires [Herdr](herdr.md). To let an agent read pane logs, see the [CLI](cli.md) and [Agent Skill](agent-skill.md).
+See [persistent terminals](herdr.md) for terminal agent tracking requirements. To let an agent read pane logs, see the [CLI](cli.md) and [Agent Skill](agent-skill.md).

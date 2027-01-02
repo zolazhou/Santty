@@ -1,6 +1,7 @@
-# Herdr Workspaces
+# Persistent and Remote Workspaces
 
-**New Herdr Workspace** creates terminals in the installed local `hc` (herdr-core).
+**New Persistent Workspace** keeps terminal sessions running on this Mac across launches.
+Local persistent terminals require the `hc` executable from herdr-core.
 Santty saves tabs, splits and terminal bindings locally on this Mac. Layout edits
 in other Herdr clients do not change this window. Switching workspaces or quitting
 Santty leaves the programs running in herdr-core. On reopen, Santty checks the
@@ -14,15 +15,16 @@ loss recovery (`keep`) starts a fresh shell, never reruns a lost command. `hc` i
 found on PATH, in `~/.local/bin`, or in the standard Homebrew binary directories;
 Santty does not install or update it.
 
-The window sidebar also uses local Herdr terminals, independently of the selected
+The window sidebar also uses persistent local terminals, independently of the selected
 workspace or its remote machine. Its terminal bindings persist and reattach on
 reopen; hiding the sidebar leaves the programs running. Explicit pane close ends
 the terminal. Older local sidebar sessions restore as placeholders; starting one
-creates a new local Herdr terminal without replaying its previous command.
+creates a new persistent terminal without replaying its previous command.
 
 ## Machines without SSH
 
-**Settings → Machines** pairs this Mac with a host running `santtyd`.
+**New Remote Workspace…** opens **Settings → Machines**. Select a paired
+machine or use **Add Machine…** to pair this Mac with a host running `santtyd`.
 Terminal and Agent Chat share the machine's transport. A local `hc machine`
 profile and an SSH account are both optional. For Relay, both ends connect
 outbound to your [self-hosted Relay](relay-self-hosting.md).
@@ -72,8 +74,9 @@ on Linux. Removing a Mac target alone does not revoke the device.
 
 ## Remote Workspaces
 
-**New Remote Herdr Workspace…** also offers **Herdr Profiles…** for machines configured with
-`hc machine add`. Terminals run on that machine through the local core proxy;
+If you have existing SSH or custom profiles, expand **Other Connections** in
+**Machines** to use them. These profiles are managed separately with `hc machine`.
+Their terminals run on the selected machine through the local core proxy.
 Santty keeps the layout locally and continues using Ghostty, floating panes and
 Scroll Mode. Saved bindings use the permanent remote core ID, so renaming a
 machine alias does not replace its terminals. Remote cwd and process metadata
@@ -88,17 +91,11 @@ retains them for retry. Closing Santty only detaches viewers. None of these acti
 remove the shared machine connection. Machine setup, SSH login, hc updates and
 core settings remain managed through `hc machine`.
 
-## Settings and Diagnostics
+## Terminal history
 
-**Settings → Herdr → Connection Details** configures the `hc` executable.
-**Herdr → Terminal History** sets the history loaded when a
-terminal attaches (default 2000 lines, 0 for the current screen only). Paths are
-validated before applying; a failed check leaves the current connection intact.
-Check Connection and Reconnect show the active core identity and version without
-restarting core or ending terminal processes. The panel lists configured remote
-machines and can create a workspace on one. Copy Diagnostics includes connection
-identity, versions, machine states and the recent error category, excluding
-terminal text, environment variables, custom connection commands and raw errors.
-Set fonts and themes under **Terminal** and keyboard rules under **Input Sources**.
+**Settings → Terminal → History lines to restore** sets how many lines load
+when reconnecting to persistent or remote terminals. The default is 2,000.
+Choose 0 to restore only the current screen. Existing history preferences
+and custom executable paths are preserved.
 
 See [Workspaces](workspaces.md) for layouts and persistence, and [Agents](agents.md) for status tracking and notifications.

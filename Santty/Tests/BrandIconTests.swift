@@ -55,20 +55,22 @@ final class BrandIconTests: XCTestCase {
         let local = WorkspaceEntry(reference: UUID(), name: "Local")
         let remote = WorkspaceEntry(reference: UUID(), name: "Server", kind: .herdr,
                                     remote: .init(id: "core-server", name: "Production"))
-        XCTAssertNil(local.brandIcon)
-        XCTAssertEqual(remote.brandIcon, .herdr)
+        XCTAssertEqual(local.symbol, "desktopcomputer")
+        XCTAssertEqual(remote.detail, "Production")
         XCTAssertEqual(remote.symbol, "network")
         let toolbar = WorkspaceToolbarView()
         toolbar.updateWorkspaceEntries([local, remote], selectedID: remote.id)
-        XCTAssertEqual(toolbar.workspaceSwitcher.selectedItem?.image?.tiffRepresentation, BrandIcon.herdr.image(size: 16)?.tiffRepresentation)
+        XCTAssertEqual(toolbar.workspaceSwitcher.selectedItem?.image?.tiffRepresentation, NSImage(systemSymbolName: "network", accessibilityDescription: remote.detail)?.tiffRepresentation)
         XCTAssertTrue(toolbar.workspaceSwitcher.toolTip?.contains("Production") == true)
 
         let workspace = WorkspaceViewController()
         workspace.debugLoadForTesting()
         workspace.createRemoteHerdrWorkspace(.init(id: "core-server", name: "Production"))
         let item = try XCTUnwrap(workspace.paletteNavigationItems.first { $0.kind == .workspace && $0.isCurrent })
-        XCTAssertEqual(item.brandIcon, .herdr)
-        XCTAssertEqual(item.paletteSnapshot.brandIcon, .herdr)
+        XCTAssertNil(item.brandIcon)
+        XCTAssertNil(item.paletteSnapshot.brandIcon)
+        XCTAssertEqual(item.symbol, remote.symbol)
+        XCTAssertEqual(item.subtitle, remote.detail)
         XCTAssertTrue(item.subtitle?.contains("Production") == true)
     }
 }

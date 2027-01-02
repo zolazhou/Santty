@@ -24,7 +24,7 @@ Santty is a native macOS terminal built for organizing workspaces, tiled panes, 
 
 - **Native macOS** — Written in Swift and AppKit for macOS 14+, with switchable Core Graphics or Metal rendering.
 - **Terminals & agents together** — Run shells, built-in agent chat panes (Claude Code, Codex, Antigravity, OpenCode, pi), and browsers in the same tiled layout.
-- **Persistent local & remote sessions** — Keep terminals running across app restarts or on remote machines with [Herdr](docs/herdr.md).
+- **Persistent local & remote sessions** — Keep terminals running across app restarts or on [remote machines](docs/herdr.md).
 - **Open source & local-first** — MIT licensed, with signed automatic updates via Sparkle.
 
 ## Install
@@ -39,7 +39,7 @@ To build from source, see the [Development Guide](docs/development.md).
 ## Features
 
 - **[Workspaces & Split Panes](docs/workspaces.md)** — Organize projects into independent workspaces with tabs, tiled splits, floating panes, and saved layouts.
-- **[Persistent Local & Remote Terminals](docs/herdr.md)** — Keep sessions running between launches or connect to remote hosts with Herdr workspaces.
+- **[Persistent Local & Remote Terminals](docs/herdr.md)** — Create persistent sessions on this Mac or open a workspace on a paired machine.
 - **[Machines](docs/herdr.md#machines-without-ssh)** — Use Terminal and Agent Chat on Linux over Relay, LAN or Tailscale without SSH.
 - **[Agents](docs/agents.md)** — Chat with built-in coding agents right in a pane, track agent status across local and remote machines, and jump straight to active terminals from completion notifications.
 - **[Window Sidebar](docs/window-sidebar.md)** — Keep persistent terminals, workspaces, agents, or a browser docked beside your main workspace.

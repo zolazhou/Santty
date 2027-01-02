@@ -44,6 +44,7 @@ struct MachinesSettingsPane: View {
                 }
                 .disabled(busyID != nil)
             }
+            OtherConnectionsSection(createWorkspace: createWorkspace)
         }
         .onAppear { machines = PairedMachine.saved() }
         .sheet(isPresented: $adding, onDismiss: {
@@ -81,6 +82,35 @@ struct MachinesSettingsPane: View {
                 machines = PairedMachine.saved()
             } catch {
                 self.error = "Couldn’t update the transport. Check this machine’s profile."
+            }
+        }
+    }
+}
+
+private struct OtherConnectionsSection: View {
+    let createWorkspace: ((HerdrRemote) -> Bool)?
+    @ObservedObject private var client = HerdrCoreClient.shared
+    @State private var failed = false
+
+    var body: some View {
+        if !client.machines.isEmpty {
+            Section {
+                DisclosureGroup("Other Connections") {
+                    ForEach(client.machines, id: \.id) { machine in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(machine.name).lineLimit(1)
+                                Text((machine.via == true ? "Custom" : "SSH") + " · " + machine.status)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Create Workspace") { failed = createWorkspace?(machine.reference) != true }
+                                .disabled(createWorkspace == nil || client.details == nil || client.isReconnecting)
+                                .accessibilityLabel("Create Workspace on \(machine.name)")
+                        }
+                    }
+                    if failed { Text("Finish closing panes or close another workspace and retry.").foregroundStyle(.red) }
+                }
             }
         }
     }

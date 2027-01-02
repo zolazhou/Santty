@@ -189,6 +189,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
     private var agentPopover: AgentManagerPopoverController?
     let ports = WorkspacePorts()
     private var portsPopover: NSPopover?
+    var onShowMachines: (() -> Void)?
     var onShowCommandPalettePage: ((CommandPalettePage, CommandPalettePresentation, String) -> Void)?
 
     private var agentNavigationTask: Task<Void, Never>?
@@ -202,7 +203,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         var remote: HerdrRemote? = nil
         var tabs: [WorkspaceTabState]
         var selectedTabID: UUID?
-        var pickerID: String { kind.rawValue + "." + id.uuidString }
+        var entry: WorkspaceEntry { .init(reference: id, name: name, kind: kind, remote: remote) }
     }
     private var localWorkspaceID = UUID()
     private var localWorkspaceName = "Default"
@@ -3589,8 +3590,8 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
             AppCommand(id: "agents.show", title: KeybindingAction.showAgents.title, shortcut: KeybindingSettings.displayShortcut(for: .showAgents), isEnabled: !isClosingWindow, perform: { [weak self] in self?.showAgentManager(nil) }),
             AppCommand(id: "workspace.new", title: "New Local Workspace", shortcut: KeybindingSettings.displayShortcut(for: .newWorkspace), isEnabled: canCreateLocalWorkspace, perform: { [weak self] in self?.newWorkspace(nil) }),
             AppCommand(id: "workspace.rename", title: "Rename Workspace", shortcut: KeybindingSettings.displayShortcut(for: .renameWorkspace), isEnabled: canCloseWorkspace, perform: { [weak self] in self?.renameWorkspace(nil) }),
-            AppCommand(id: "workspace.new.herdr.remote", title: "New Remote Herdr Workspace…", shortcut: nil, isEnabled: canCreateLocalWorkspace, perform: { [weak self] in self?.newRemoteHerdrWorkspace(nil) }),
-            AppCommand(id: "workspace.new.herdr", title: "New Herdr Workspace", shortcut: nil, isEnabled: canCreateLocalWorkspace, perform: { [weak self] in self?.newHerdrWorkspace(nil) }),
+            AppCommand(id: "workspace.new.herdr.remote", title: "New Remote Workspace…", shortcut: nil, isEnabled: canCreateLocalWorkspace, perform: { [weak self] in self?.newRemoteHerdrWorkspace(nil) }),
+            AppCommand(id: "workspace.new.herdr", title: "New Persistent Workspace", shortcut: nil, isEnabled: canCreateLocalWorkspace, perform: { [weak self] in self?.newHerdrWorkspace(nil) }),
             AppCommand(id: "workspace.close", title: "Close Workspace", shortcut: KeybindingSettings.displayShortcut(for: .closeWorkspace), isEnabled: canCloseWorkspace, perform: { [weak self] in self?.closeWorkspace(nil) }),
 
             AppCommand(
@@ -4135,7 +4136,7 @@ final class WorkspaceViewController: NSViewController, NSMenuItemValidation, NSM
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Close Window?"
-        alert.informativeText = "Local terminal processes will close. Herdr terminals will keep running."
+        alert.informativeText = "Local terminals will close. Persistent and remote terminals will keep running."
         alert.addButton(withTitle: "Close Window")
         alert.addButton(withTitle: "Cancel")
 
@@ -4441,7 +4442,7 @@ extension WorkspaceViewController {
                     location: [workspace.name, tab.displayTitle].joined(separator: " › ")
                 )
             }
-            let machine = binding.remote == true ? herdrCoreClient.machines.first { $0.id == binding.coreID }?.name ?? "Remote" : "Local herdr-core"
+            let machine = binding.remote == true ? herdrCoreClient.machines.first { $0.id == binding.coreID }?.name ?? "Remote" : "This Mac"
             return AgentTerminalContext(paneName: nil, location: machine + " › " + binding.address)
 
         case let .nativePane(paneID):
@@ -4463,8 +4464,8 @@ extension WorkspaceViewController {
             return AgentTerminalContext(paneName: nil, location: "Background · santtyd")
 
         case let .remoteDaemonThread(coreID, threadID):
-            let machineName = herdrCoreClient.machines.first(where: { $0.id == coreID })?.name
-                ?? localWorkspaceStates.first(where: { $0.remote?.id == coreID })?.remote?.name
+            let machineName = localWorkspaceStates.first(where: { $0.remote?.id == coreID })?.remote?.name
+                ?? herdrCoreClient.machines.first(where: { $0.id == coreID })?.name
                 ?? "Remote"
             if let summary = latestRemoteDaemonSessionSummaries[coreID]?.first(where: { $0.threadID == threadID }) {
                 let folder = (summary.workingDirectory as NSString).lastPathComponent
@@ -4637,7 +4638,7 @@ extension WorkspaceViewController {
                     guard terminal.state == "live" else { throw CLIError("This agent terminal has ended") }
                     let remote: HerdrRemote?
                     if binding.remote == true {
-                        guard let machine = herdrCoreClient.machines.first(where: { $0.id == binding.coreID }) else { throw CLIError("This agent's remote core is not configured") }
+                        guard let machine = herdrCoreClient.machines.first(where: { $0.id == binding.coreID }) else { throw CLIError("This agent’s remote machine is unavailable") }
                         remote = machine.reference
                     } else { remote = nil }
                     if let workspace = localWorkspaceStates.first(where: { $0.kind == .herdr && $0.remote?.id == remote?.id }) {
@@ -5310,7 +5311,7 @@ extension WorkspaceViewController {
 
     private func refreshWorkspacePicker() {
         if CLIControlServer.shared.workspace === self { CLIControlServer.shared.refreshAppControl() }
-        workspaceEntries = localWorkspaceStates.map { .init(reference: $0.id, name: $0.name, kind: $0.kind, remote: $0.remote) }
+        workspaceEntries = localWorkspaceStates.map(\.entry)
         rootView.toolbarView.updateWorkspaceEntries(workspaceEntries, selectedID: workspaceKind.rawValue + "." + localWorkspaceID.uuidString)
         updateWorkspaceLists()
     }
@@ -5349,57 +5350,7 @@ extension WorkspaceViewController {
 
     @objc func newRemoteHerdrWorkspace(_: Any?) {
         guard canCreateLocalWorkspace else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let paired = PairedMachine.saved()
-                if !paired.isEmpty {
-                    let alert = NSAlert()
-                    alert.messageText = "New Remote Workspace"
-                    alert.informativeText = "Choose a machine from Settings → Machines."
-                    alert.addButton(withTitle: "Create Workspace")
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Herdr Profiles…")
-                    let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28), pullsDown: false)
-                    picker.setAccessibilityLabel("Machine")
-                    for machine in paired {
-                        picker.addItem(withTitle: "\(machine.name) · \(machine.id.prefix(12))")
-                    }
-                    alert.accessoryView = picker
-                    switch alert.runModal() {
-                    case .alertFirstButtonReturn:
-                        guard paired.indices.contains(picker.indexOfSelectedItem) else { return }
-                        let remote = try await SanttyAgentServiceRegistry.shared.connectMachine(paired[picker.indexOfSelectedItem])
-                        self.createRemoteHerdrWorkspace(remote)
-                        return
-                    case .alertThirdButtonReturn: break
-                    default: return
-                    }
-                }
-                let machines = try await self.herdrCoreClient.configuredMachines().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                guard self.canCreateLocalWorkspace else { return }
-                let alert = NSAlert()
-                alert.messageText = "New Remote Herdr Workspace"
-                guard !machines.isEmpty else {
-                    alert.informativeText = "Add a machine in Settings → Machines or configure a profile with hc machine add."
-                    alert.runModal()
-                    return
-                }
-                alert.informativeText = "Choose a machine configured in herdr-core. Manage connections with hc machine."
-                alert.addButton(withTitle: "Create Workspace"); alert.addButton(withTitle: "Cancel")
-                let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28), pullsDown: false)
-                picker.setAccessibilityLabel("Remote Machine")
-                for machine in machines { picker.addItem(withTitle: machine.name + " — " + machine.status) }
-                alert.accessoryView = picker
-                guard alert.runModal() == .alertFirstButtonReturn, machines.indices.contains(picker.indexOfSelectedItem) else { return }
-                self.createRemoteHerdrWorkspace(machines[picker.indexOfSelectedItem].reference)
-            } catch {
-                let alert = NSAlert()
-                alert.messageText = "Could Not Connect to Machine"
-                alert.informativeText = error.localizedDescription
-                alert.runModal()
-            }
-        }
+        onShowMachines?()
     }
 
     @discardableResult
@@ -5417,7 +5368,7 @@ extension WorkspaceViewController {
         otherLocalWorkspaces.append(.init(id: localWorkspaceID, name: localWorkspaceName, kind: workspaceKind, remote: workspaceRemote, tabs: tabs, selectedTabID: selectedTabID))
         let names = Set(otherLocalWorkspaces.map(\.name))
         var number = 1
-        let prefix = remote.map { ($0.pairedID == nil ? "Herdr · " : "") + $0.name } ?? (kind == .herdr ? "Herdr" : "Workspace")
+        let prefix = remote?.name ?? (kind == .herdr ? "Persistent" : "Workspace")
         while names.contains("\(prefix) \(number)") { number += 1 }
         localWorkspaceID = UUID()
         localWorkspaceName = "\(prefix) \(number)"
@@ -5879,15 +5830,16 @@ extension WorkspaceViewController {
             )
         }
         func item(_ id: String, _ title: String, _ kind: PaletteItemKind, _ subtitle: String,
-                  _ symbol: String, brandIcon: BrandIcon? = nil, current: Bool, inWorkspace: Bool, workspaceID: UUID, tabID: UUID? = nil, paneID: PaneID? = nil) {
+                  _ symbol: String, current: Bool, inWorkspace: Bool, workspaceID: UUID, tabID: UUID? = nil, paneID: PaneID? = nil) {
             items.append(AppCommand(id: "navigate." + kind.rawValue + "." + id, title: title, shortcut: nil, isEnabled: !isClosingWindow,
-                kind: kind, subtitle: subtitle, symbol: symbol, brandIcon: brandIcon, isCurrent: current, isInCurrentWorkspace: inWorkspace,
+                kind: kind, subtitle: subtitle, symbol: symbol, isCurrent: current, isInCurrentWorkspace: inWorkspace,
                 perform: { [weak self] in self?.navigateFromPalette(workspaceID: workspaceID, tabID: tabID, paneID: paneID) }))
         }
         for workspace in localWorkspaceStates {
             let isSelected = workspace.id == localWorkspaceID
-            item(workspace.pickerID, workspace.name, .workspace, workspace.remote.map { "Herdr · " + $0.name } ?? workspace.kind.title, workspace.remote == nil ? workspace.kind.symbol : "network",
-                 brandIcon: workspace.kind.brandIcon, current: isSelected, inWorkspace: isSelected, workspaceID: workspace.id)
+            let entry = workspace.entry
+            item(entry.id, entry.name, .workspace, entry.detail, entry.symbol,
+                 current: isSelected, inWorkspace: isSelected, workspaceID: workspace.id)
             for (index, tab) in workspace.tabs.enumerated() {
                 item(tab.id.uuidString, tab.displayTitle, .tab, "\(workspace.name) › Tab \(index + 1)", "rectangle.on.rectangle",
                      current: isSelected && tab.id == selectedTabID, inWorkspace: isSelected,

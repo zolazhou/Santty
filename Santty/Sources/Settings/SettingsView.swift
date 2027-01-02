@@ -1,13 +1,18 @@
 import SwiftUI
 
+@MainActor @Observable
+final class SettingsNavigation {
+    var destination = SettingsDestination(section: .appearance)
+    var search = ""
+}
+
 struct SettingsView: View {
-    var createHerdrWorkspace: ((HerdrRemote) -> Bool)?
-    @State private var destination = SettingsDestination(section: .appearance)
-    @State private var search = ""
+    @Bindable var navigation: SettingsNavigation
+    var createWorkspace: ((HerdrRemote) -> Bool)?
 
     var body: some View {
         NavigationSplitView {
-            let results = SettingsDestination.results(for: search)
+            let results = SettingsDestination.results(for: navigation.search)
             List(results, selection: selection) { result in
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
@@ -25,27 +30,27 @@ struct SettingsView: View {
             .overlay {
                 if results.isEmpty { Text("No results").foregroundStyle(.secondary) }
             }
-            .searchable(text: $search, placement: .sidebar)
-            .onChange(of: search) { destination.row = nil }
+            .searchable(text: $navigation.search, placement: .sidebar)
+            .onChange(of: navigation.search) { navigation.destination.row = nil }
             .navigationSplitViewColumnWidth(min: 170, ideal: 208, max: 260)
         } detail: {
             ScrollViewReader { proxy in
                 pane
                     .formStyle(.grouped)
                     .toggleStyle(.switch)
-                    .environment(\.settingsHighlight, destination.row)
-                    .task(id: destination) {
-                        guard let row = destination.row else { return }
+                    .environment(\.settingsHighlight, navigation.destination.row)
+                    .task(id: navigation.destination) {
+                        guard let row = navigation.destination.row else { return }
                         await Task.yield()
                         if !Task.isCancelled { proxy.scrollTo(row, anchor: .center) }
                     }
             }
-            .navigationTitle(destination.detail?.rawValue ?? destination.section.title)
+            .navigationTitle(navigation.destination.detail?.rawValue ?? navigation.destination.section.title)
             .toolbar {
-                if destination.detail != nil {
+                if navigation.destination.detail != nil {
                     ToolbarItem(placement: .navigation) {
                         Button("Back", systemImage: "chevron.left") {
-                            destination.detail = nil
+                            navigation.destination.detail = nil
                         }
                         .keyboardShortcut("[", modifiers: .command)
                     }
@@ -58,23 +63,22 @@ struct SettingsView: View {
 
     private var selection: Binding<SettingsDestination?> {
         Binding {
-            search.isEmpty ? SettingsDestination(section: destination.section) : destination
+            navigation.search.isEmpty ? SettingsDestination(section: navigation.destination.section) : navigation.destination
         } set: { value in
-            if let value { destination = value }
+            if let value { navigation.destination = value }
         }
     }
 
     @ViewBuilder
     private var pane: some View {
-        switch destination.section {
-        case .general: GeneralSettingsPane(detail: $destination.detail)
+        switch navigation.destination.section {
+        case .general: GeneralSettingsPane(detail: $navigation.destination.detail)
         case .appearance: AppearanceSettingsPane()
         case .terminal: TerminalSettingsPane()
         case .inputSources: InputSourceSettingsSections()
         case .keybindings: KeybindingSettingsPane()
-        case .agents: AgentsSettingsPane(detail: $destination.detail)
-        case .machines: MachinesSettingsPane(createWorkspace: createHerdrWorkspace)
-        case .herdr: HerdrSettingsPane(createWorkspace: createHerdrWorkspace, detail: $destination.detail)
+        case .agents: AgentsSettingsPane(detail: $navigation.destination.detail)
+        case .machines: MachinesSettingsPane(createWorkspace: createWorkspace)
         case .mobile: MobileSettingsPane()
         }
     }

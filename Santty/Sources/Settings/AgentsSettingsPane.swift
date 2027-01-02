@@ -5,7 +5,7 @@ import SwiftUI
 struct AgentsSettingsPane: View {
     @ObservedObject var store: NativeAgentSettingsStore = .shared
     @ObservedObject var gitStore: GitWritingSettingsStore = .shared
-    @ObservedObject var herdrClient: HerdrCoreClient = .shared
+    @State private var machines: [PairedMachine] = []
     @Binding var detail: SettingsDetail?
     @State private var removingAdapter: InstalledManagedAdapter?
     @State private var removingCommand: CustomACPAgentConfig?
@@ -57,6 +57,9 @@ struct AgentsSettingsPane: View {
             }
         }
         .id(detail)
+        .task(id: detail) {
+            if detail == .daemon { machines = PairedMachine.saved() }
+        }
         .onAppear {
             syncFontSettings()
             for descriptor in NativeAgentProviderDescriptor.builtInDefaults {
@@ -243,12 +246,12 @@ struct AgentsSettingsPane: View {
                 .disabled(isCheckingDaemon)
             }
         }
-        if !herdrClient.machines.isEmpty {
+        if !machines.isEmpty {
             Section("Remote Machines") {
-                ForEach(herdrClient.machines, id: \.id) { machine in
+                ForEach(machines, id: \.id) { machine in
                     HStack(alignment: .center) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(machine.name) (\(machine.destination))")
+                            Text(machine.name)
                                 .fontWeight(.medium)
                             if let info = remoteDaemonInfos[machine.id] {
                                 Text("Running (PID \(info.pid)) · \(info.activeSessionCount) sessions (\(info.runningTurnCount) running) · v\(info.binaryVersion)")
@@ -545,20 +548,18 @@ struct AgentsSettingsPane: View {
         }
     }
 
-    private func refreshRemoteDaemonStatus(for machine: HerdrMachine) async {
-        guard !checkingRemoteIDs.contains(machine.id) else { return }
-        checkingRemoteIDs.insert(machine.id)
+    private func refreshRemoteDaemonStatus(for machine: PairedMachine) async {
+        guard checkingRemoteIDs.insert(machine.id).inserted else { return }
         defer { checkingRemoteIDs.remove(machine.id) }
-        let registry = SanttyAgentServiceRegistry.shared
-        if let info = await registry.refreshRemoteDaemonStatus(for: machine) {
-            remoteDaemonInfos[machine.id] = info
+        do {
+            let client = try machine.makeClient()
+            defer { Task { await client.disconnect() } }
+            remoteDaemonInfos[machine.id] = try await client.daemonInfo()
             remoteDaemonErrors.removeValue(forKey: machine.id)
-            if let providers = registry.cachedRemoteProviders(for: machine.id) {
-                remoteProvidersByID[machine.id] = providers
-            }
-        } else {
+            remoteProvidersByID[machine.id] = try? await client.listAvailableProviders()
+        } catch {
             remoteDaemonInfos.removeValue(forKey: machine.id)
-            remoteDaemonErrors[machine.id] = registry.remoteDaemonErrors[machine.id] ?? "Remote daemon unavailable"
+            remoteDaemonErrors[machine.id] = "Couldn’t connect. Check the transport in Settings → Machines."
         }
     }
 }

@@ -1,9 +1,22 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Santty
 
 @MainActor
 final class HerdrSettingsTests: XCTestCase {
+    func testRemoteWorkspaceShortcutResetsSettingsSearchAndOpensMachines() throws {
+        let controller = SettingsWindowController()
+        defer { controller.close() }
+        let host = try XCTUnwrap(controller.window?.contentViewController as? NSHostingController<SettingsView>)
+        host.rootView.navigation.search = "font"
+        host.rootView.navigation.destination = SettingsDestination(section: .agents, detail: .daemon)
+        controller.show(relativeTo: nil, section: .machines) { _ in false }
+        XCTAssertEqual(host.rootView.navigation.destination, SettingsDestination(section: .machines))
+        XCTAssertTrue(host.rootView.navigation.search.isEmpty)
+        XCTAssertNotNil(host.rootView.createWorkspace)
+    }
+
     func testPreferencesValidateAndPersistWithoutChangingOtherSettings() throws {
         let suite = "HerdrSettingsTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -31,8 +44,9 @@ final class HerdrSettingsTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/bin/sh"))
         defer { try? FileManager.default.removeItem(at: link) }
         XCTAssertEqual(try HerdrSettings.executableURL(for: link.path), link)
-        XCTAssertEqual(SettingsDetail.connection.section, .herdr)
-        XCTAssertEqual(SettingsSection.herdr.title, "Herdr")
+        XCTAssertTrue(SettingsDestination.results(for: "Herdr").isEmpty)
+        XCTAssertTrue(SettingsDestination.results(for: "hc executable").isEmpty)
+        XCTAssertEqual(SettingsDestination.results(for: "Terminal history").map(\.section), [.terminal])
     }
 
     func testExecutableApplyIsTransactionalReconnectKeepsProgramsAndRejectsOtherCore() async throws {

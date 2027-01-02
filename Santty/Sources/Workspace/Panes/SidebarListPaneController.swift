@@ -221,7 +221,7 @@ private final class WorkspaceListCellView: NSView {
             label.lineBreakMode = .byTruncatingTail
             addSubview(label)
         }
-        iconView.image = entry.brandIcon?.image() ?? NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil)
+        iconView.image = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil)
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.setAccessibilityElement(false)
         updateAppearance()

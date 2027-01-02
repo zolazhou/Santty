@@ -215,10 +215,10 @@ enum AppMenu {
         menu.addItem(.separator())
         addKeybindingMenuItem(to: menu, action: .newWorkspace, selector: #selector(WorkspaceViewController.newWorkspace(_:)), target: target)
         menu.items.last?.title = "New Local Workspace"
-        let herdrWorkspace = NSMenuItem(title: "New Herdr Workspace", action: #selector(WorkspaceViewController.newHerdrWorkspace(_:)), keyEquivalent: "")
+        let herdrWorkspace = NSMenuItem(title: "New Persistent Workspace", action: #selector(WorkspaceViewController.newHerdrWorkspace(_:)), keyEquivalent: "")
         herdrWorkspace.target = target
         menu.addItem(herdrWorkspace)
-        let remoteWorkspace = NSMenuItem(title: "New Remote Herdr Workspace…", action: #selector(WorkspaceViewController.newRemoteHerdrWorkspace(_:)), keyEquivalent: "")
+        let remoteWorkspace = NSMenuItem(title: "New Remote Workspace…", action: #selector(WorkspaceViewController.newRemoteHerdrWorkspace(_:)), keyEquivalent: "")
         remoteWorkspace.target = target
         menu.addItem(remoteWorkspace)
         addKeybindingMenuItem(to: menu, action: .showAgents, selector: #selector(WorkspaceViewController.showAgentManager(_:)), target: target)

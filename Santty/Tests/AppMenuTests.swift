@@ -138,9 +138,9 @@ final class AppMenuTests: XCTestCase {
             #selector(WorkspaceViewController.newTerminalPane(_:)))
         XCTAssertEqual(paneMenu.item(withTitle: "New Local Workspace")?.action,
             #selector(WorkspaceViewController.newWorkspace(_:)))
-        XCTAssertEqual(paneMenu.item(withTitle: "New Remote Herdr Workspace…")?.action,
+        XCTAssertEqual(paneMenu.item(withTitle: "New Remote Workspace…")?.action,
             #selector(WorkspaceViewController.newRemoteHerdrWorkspace(_:)))
-        XCTAssertEqual(paneMenu.item(withTitle: "New Herdr Workspace")?.action,
+        XCTAssertEqual(paneMenu.item(withTitle: "New Persistent Workspace")?.action,
             #selector(WorkspaceViewController.newHerdrWorkspace(_:)))
         XCTAssertNil(KeybindingAction.newWorkspace.defaultShortcut)
         XCTAssertEqual(paneMenu.item(withTitle: "Close Workspace")?.action,

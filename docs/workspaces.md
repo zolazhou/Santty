@@ -1,6 +1,8 @@
 # Workspaces
 
-Use the workspace picker or command palette to switch between Local and Herdr workspaces.
+Use the workspace picker or command palette to switch between local, persistent and remote workspaces.
+**New Persistent Workspace** keeps terminals running on this Mac when Santty quits.
+**New Remote Workspace…** opens **Machines** so you can pair or select a host.
 **New Local Workspace** creates a Local Workspace with an independent set of tabs and pane layouts; terminal
 sessions keep running when you switch away. **Rename Workspace**, **Rename Tab**
 and **Close Workspace** are available in menus and the command palette. Closing
@@ -27,4 +29,4 @@ Only the current v10 workspace format is supported. Earlier development snapshot
 are not migrated. Unsupported or unreadable files are preserved; remove local
 workspace snapshots manually when starting fresh.
 
-See [Herdr Workspaces](herdr.md) for persistent local and remote terminals.
+See [Persistent and Remote Workspaces](herdr.md) for persistent local and remote terminals.
