@@ -51,6 +51,10 @@ pub enum Action {
         /// App-managed forwarding verifies the workspace core and follows stdin lifetime.
         #[arg(long, hide = true)]
         workspace_core: Option<String>,
+        #[arg(long, hide = true, requires = "workspace_core")]
+        workspace_host: Option<String>,
+        #[arg(long, hide = true, requires = "workspace_host")]
+        allow_device: Option<String>,
         #[arg(required = true, value_name = "[LOCAL:]REMOTE")]
         ports: Vec<String>,
     },

@@ -1018,7 +1018,7 @@ final class ProtocolCorpusExporterTests: XCTestCase {
             ),
             SanttyDaemonMethod.mobilePorts: .init(
                 params: try enc(MobileDevicePorts(deviceID: "DEV-0001", ports: [5173])),
-                result: try enc(MobileDevicePorts(deviceID: "DEV-0001", ports: [5173]))
+                result: try enc(MobileDevicePorts(deviceID: "DEV-0001", ports: [5173], selfService: false))
             ),
             SanttyDaemonMethod.mobileDeviceRevoke: .init(
                 params: try enc(MobileRevokeDeviceParams(deviceID: "DEV-0001")),

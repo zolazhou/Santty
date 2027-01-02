@@ -223,8 +223,19 @@ pub async fn forward(
     specs: &[String],
     json: bool,
     core: Option<&str>,
+    host: Option<&str>,
+    allow_device: Option<&str>,
 ) -> Result<()> {
-    let run = run_forward(config, specs, json, core);
+    if let Some(host) = host {
+        let key: [u8; 32] = decode_base64url(config["key"].as_str().context("Missing host key")?)?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("Invalid key"))?;
+        ensure!(
+            derive_relay_host_id(&key) == host,
+            "Relay target does not match the workspace core"
+        );
+    }
+    let run = run_forward(config, specs, json, core, allow_device);
     if core.is_none() {
         return run.await;
     }
@@ -259,6 +270,7 @@ async fn run_forward(
     specs: &[String],
     json: bool,
     core: Option<&str>,
+    mut allow_device: Option<&str>,
 ) -> Result<()> {
     ensure!((1..=64).contains(&specs.len()), "Choose 1 to 64 ports");
     let mut listeners = Vec::new();
@@ -269,7 +281,7 @@ async fn run_forward(
         ports.push(l.remote);
         listeners.push(l);
     }
-    let auth = json!({"token":config["token"],"forwardPorts":ports});
+    let mut auth = json!({"token":config["token"],"forwardPorts":ports});
     let mut first = true;
     let mut delay = 1;
     loop {
@@ -288,6 +300,8 @@ async fn run_forward(
                 continue;
             }
         };
+        // Never repeat an approval on reconnect, including after a host revocation.
+        auth["allowDevice"] = Value::Null;
         let denied = kind == 3 && response["status"] == 403;
         if let Some(core) = core.filter(|_| kind == 2 || (denied && json)) {
             // The control RPC and the data stream use the same in-memory pinned host key.
@@ -310,9 +324,25 @@ async fn run_forward(
                     .as_str()
                     .context("Missing paired device")?;
                 Uuid::parse_str(device)?;
+                ensure!(
+                    response["portUnavailable"] != true,
+                    "Port excluded or grant limit reached"
+                );
+                if first
+                    && response["selfService"] == true
+                    && let Some(expected) = allow_device.take()
+                {
+                    ensure!(
+                        ports.len() == 1 && device == expected,
+                        "Paired device changed"
+                    );
+                    auth["allowDevice"] = json!(device);
+                    continue;
+                }
                 println!(
                     "{}",
-                    json!({"status":"needsGrant","deviceID":device,"hostPubKey":config["key"]})
+                    json!({"status":"needsGrant","deviceID":device,"hostPubKey":config["key"],
+                        "selfService":response["selfService"]})
                 );
                 return Ok(());
             }

@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-const VERSION: &str = "1.5.20";
+const VERSION: &str = "1.5.21";
 #[derive(Parser)]
 #[command(name="santtyd",version=VERSION,disable_version_flag=true)]
 struct Cli {
@@ -93,6 +93,9 @@ enum Mobile {
         ports: Vec<u16>,
         #[arg(long, conflicts_with = "ports")]
         clear: bool,
+        /// Let this device add individual loopback ports over Relay. Off by default.
+        #[arg(long, value_parser = ["on", "off"], conflicts_with_all = ["ports", "clear"])]
+        self_service: Option<String>,
     },
     Revoke {
         device_id: String,
@@ -484,10 +487,12 @@ async fn main() -> Result<ExitCode> {
                     device_id,
                     ports,
                     clear,
+                    self_service,
                 } => (
                     "mobile.ports",
                     Some(
-                        json!({"deviceID":device_id,"ports":(*clear || !ports.is_empty()).then_some(ports)}),
+                        json!({"deviceID":device_id,"ports":(*clear || !ports.is_empty()).then_some(ports),
+                            "selfService":self_service.as_deref().map(|value| value == "on")}),
                     ),
                 ),
                 Mobile::Revoke { device_id } => {

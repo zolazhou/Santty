@@ -210,6 +210,8 @@ async fn run(args: Args) -> Value {
     if let Action::Forward {
         ports,
         workspace_core,
+        workspace_host,
+        allow_device,
     } = args.cmd
     {
         let result = async {
@@ -221,7 +223,15 @@ async fn run(args: Args) -> Value {
             else {
                 bail!("Forwarding requires a paired Relay target")
             };
-            relay::forward(&config, &ports, args.json, workspace_core.as_deref()).await
+            relay::forward(
+                &config,
+                &ports,
+                args.json,
+                workspace_core.as_deref(),
+                workspace_host.as_deref(),
+                allow_device.as_deref(),
+            )
+            .await
         }
         .await;
         return result

@@ -108,33 +108,46 @@ def forwarding(app):
         remote = server.getsockname()[1]
         args = ("--target", "paired", "forward", str(remote))
         assert cli(*args, status=1)["errorCode"] == "forward_failed"
-        def denied(core):
-            with subprocess.Popen([BIN / "santty", *args, "--workspace-core", core, "--json"],
+        def denied(core, *extra):
+            with subprocess.Popen([BIN / "santty", *args, "--workspace-core", core, "--json", *extra],
                                   env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 child.wait(timeout=10)
                 return json.loads(child.stdout.read())
         assert "does not match" in denied("wrong")["error"]
-        assert denied("local") == dict(status="needsGrant", deviceID=device, hostPubKey=status["hostPubKey"])
+        host = "--workspace-host=" + status["relayHostID"]
+        approve = "--allow-device=" + device
+        pending = dict(status="needsGrant", deviceID=device, hostPubKey=status["hostPubKey"], selfService=False)
+        assert denied("local") == denied("local", host, approve) == pending
         assert cli(*grant)["ports"] == []
-        assert cli(*grant, str(remote))["ports"] == [remote]
-        assert cli(*grant)["ports"] == [remote]
+        assert cli(*grant, "3000")["ports"] == [3000]
+        assert cli(*grant, "--self-service", "on")["selfService"]
+        assert denied("local", host) == dict(pending, selfService=True)
+        assert "does not match" in denied("wrong", host, approve)["error"]
+        assert "does not match" in denied("local", "--workspace-host=wrong", approve)["error"]
+        assert "changed" in denied("local", host, "--allow-device=wrong")["error"]
+        assert cli(*grant)["ports"] == [3000]
         assert cli("--target", "paired", "forward", f"{remote}:{remote}", status=1)["errorCode"] == "forward_failed"
         managed = [BIN / "santty", "--target=paired", "forward", str(remote), "--json"]
         wrong = subprocess.Popen([*managed, "--workspace-core=different"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         assert wrong.wait(timeout=10) == 1
         assert "does not match" in json.loads(wrong.stdout.readline())["error"]
-        managed_proc = subprocess.Popen([*managed, "--workspace-core=local"], env=env, stdin=subprocess.PIPE,
+        managed_proc = subprocess.Popen([*managed, "--workspace-core=local", host, approve], env=env, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, bufsize=0)
         try:
             assert select.select([managed_proc.stdout], [], [], 10)[0]
             mapping = json.loads(managed_proc.stdout.readline())
             assert mapping["status"] == "forwarding"
+            assert cli(*grant)["ports"] == [3000, remote]
             rpc(app, "mobile.configure", enabled=True)
             for expected in [{"status": "reconnecting"}, mapping]:
                 assert select.select([managed_proc.stdout], [], [], 10)[0]
                 assert json.loads(managed_proc.stdout.readline()) == expected
-            managed_proc.stdin.close()
+            # Revocation must not replay the original approval on reconnect.
+            assert cli(*grant, "--clear")["selfService"] is False
+            assert json.loads(managed_proc.stdout.readline()) == {"status": "reconnecting"}
+            assert json.loads(managed_proc.stdout.readline()) == pending
             assert managed_proc.wait(timeout=5) == 0
+            assert cli(*grant, str(remote))["ports"] == [remote]
         finally:
             if managed_proc.poll() is None:
                 managed_proc.kill()

@@ -921,8 +921,9 @@ public struct MobilePairCreateResult: Codable, Sendable, Equatable {
 
 struct MobileDevicePorts: Codable, Sendable, Equatable {
     let deviceID: String
-    /// Omitted to query, empty to clear. Only the local daemon socket can grant ports.
+    /// Omitted to query. Replacing or clearing the list also revokes self-service.
     let ports: [UInt16]?
+    var selfService: Bool? = nil
 }
 
 public struct MobileRevokeDeviceParams: Codable, Sendable, Equatable {

@@ -553,6 +553,8 @@ pub struct MobileDevicePorts {
     pub deviceID: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ports: Option<Vec<u16>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selfService: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileRevokeDeviceParams {

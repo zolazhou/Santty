@@ -313,10 +313,12 @@ impl Stream {
             .transpose()?;
         let mut ok = json!({"deviceID":id,"hostID":s.info.hostID,"protocolVersion":2});
         if let Some(ports) = &ports {
-            if !s.mobile.lock().await.permits(&id, ports) {
+            let approve = auth["allowDevice"].as_str() == Some(id.as_str());
+            let denial = s.mobile.lock().await.request_forward(&id, ports, approve)?;
+            if let Some(denial) = denial {
                 self.send(
                     cipher
-                        .seal(3, br#"{"status":403,"message":"Port forwarding denied"}"#)
+                        .seal(3, &serde_json::to_vec(&denial)?)
                         .map_err(anyhow::Error::msg)?,
                 )
                 .await?;

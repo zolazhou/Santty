@@ -34,8 +34,10 @@ struct WorkspacePortsView: View {
                 Label("Ports", systemImage: "network").font(.headline)
                 Spacer()
                 Text(remote.name).foregroundStyle(.secondary).lineLimit(1)
-                Button("Connection settings", systemImage: "gearshape") { settings.toggle() }
-                    .buttonStyle(.borderless).labelStyle(.iconOnly).help("Connection settings")
+                if remote.pairedID == nil {
+                    Button("Connection settings", systemImage: "gearshape") { settings.toggle() }
+                        .buttonStyle(.borderless).labelStyle(.iconOnly).help("Connection settings")
+                }
             }
             if settings {
                 LabeledContent("Relay target") {
@@ -48,7 +50,7 @@ struct WorkspacePortsView: View {
             }
             Divider()
             if rows.isEmpty {
-                Text("Enter a port or ⌘-click a localhost link in this workspace. You can pair this Mac here if needed.")
+                Text("Enter a port or ⌘-click a localhost link in this workspace.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 ViewThatFits(in: .vertical) {
@@ -68,12 +70,43 @@ struct WorkspacePortsView: View {
         }.fixedSize(horizontal: false, vertical: true)
     }
 
-    func popover() -> NSPopover {
+    func popover(for anchor: NSView? = nil) -> NSPopover {
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = false
-        popover.contentViewController = NSHostingController(rootView: self)
+        let host = PortsHostingController(rootView: self)
+        host.anchor = anchor
+        popover.contentViewController = host
+        popover.contentSize = host.view.fittingSize
         return popover
+    }
+}
+
+private final class PortsHostingController: NSHostingController<WorkspacePortsView> {
+    weak var anchor: NSView?
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        guard let window = view.window else { return }
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keepOnScreen), name: name, object: window)
+        }
+        keepOnScreen()
+    }
+
+    override func viewWillDisappear() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: view.window)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didMoveNotification, object: view.window)
+        super.viewWillDisappear()
+    }
+
+    @objc private func keepOnScreen() {
+        guard let window = view.window, let screen = anchor?.window?.screen ?? window.screen else { return }
+        let bounds = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let frame = window.frame
+        let origin = NSPoint(x: max(bounds.minX, min(frame.minX, bounds.maxX - frame.width)),
+                             y: max(bounds.minY, min(frame.minY, bounds.maxY - frame.height)))
+        if origin != frame.origin { window.setFrameOrigin(origin) }
     }
 }
 
@@ -83,11 +116,13 @@ private struct WorkspacePortRow: View {
     let remote: HerdrRemote
     let owner: UUID
     let target: String
+    @State private var copiedSetup = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("\(String(row.remotePort)) · \(row.target)").monospacedDigit().lineLimit(1)
+                Text(remote.pairedID == nil ? "\(row.remotePort) · \(row.target)" : String(row.remotePort))
+                    .monospacedDigit().lineLimit(1)
                 Spacer()
                 switch row.state {
                 case .connecting: Text("Connecting…").foregroundStyle(.secondary)
@@ -117,8 +152,20 @@ private struct WorkspacePortRow: View {
             switch row.state {
             case .needsPairing where remote.pairedID != nil:
                 Text("Check the machine’s Relay connection in Settings → Machines.")
-            case .needsGrant where remote.pairedID != nil:
-                Text("Allow this port on the host with santty server mobile ports, then retry.")
+            case .needsGrant(let device, _, let enabled) where remote.pairedID != nil && enabled != true:
+                let command = "santty server mobile ports \(device.uuidString) --self-service on"
+                if enabled == nil {
+                    Text("Update santtyd on \(remote.name) to 1.5.21 or later first.")
+                }
+                Text("Run the setup command once on \(remote.name) to let this Mac approve its own ports. Then click Allow to save and forward port \(String(row.remotePort)).")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(copiedSetup ? "Command Copied" : "Copy Setup Command") {
+                        NSPasteboard.general.clearContents()
+                        copiedSetup = NSPasteboard.general.setString(command, forType: .string)
+                    }.help(command)
+                    Button("Allow", action: approve).buttonStyle(.borderedProminent).disabled(ports.isAuthorizing)
+                }
             case .needsPairing:
                 Text("Pair this Mac with \(remote.name) using your workspace connection. Pairing grants access to the host’s mobile APIs. You’ll approve the port separately.")
                     .fixedSize(horizontal: false, vertical: true)
@@ -126,7 +173,7 @@ private struct WorkspacePortRow: View {
             case .needsGrant:
                 Text("Allow this Mac to connect to any service on port \(String(row.remotePort)) on \(remote.name)? Access stays enabled after forwarding stops.")
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Allow & Forward", action: approve).buttonStyle(.borderedProminent).disabled(ports.isAuthorizing)
+                Button("Allow", action: approve).buttonStyle(.borderedProminent).disabled(ports.isAuthorizing)
             case .failed(let reason):
                 Text(reason).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             default: EmptyView()

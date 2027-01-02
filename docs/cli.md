@@ -251,8 +251,21 @@ the whole session. Ctrl-C stops forwarding and leaves the remote services runnin
 
 ### Forward from a remote Mac workspace
 
-In a remote Herdr workspace, click **Ports**, enter the remote port and click
-**Forward**. Santty tries the workspace machine name as the Relay target.
+Click **Ports**, enter the remote port and click **Forward**. In a paired
+Machine workspace, Santty uses the machine’s first Relay. With host
+`santtyd` 1.5.21 or later, **Allow** adds just that port and resumes the
+original link. No SSH connection is needed.
+
+For first-time setup, choose **Copy Setup Command** and run it once in a
+terminal on the host. It contains this Mac’s device ID. The command is
+`santty server mobile ports <device-id> --self-service on`. Only enable it
+for a trusted device. Anyone with its token can then add loopback ports for
+that device, up to 64 total, excluding the gateway. Approval persists after
+forwarding stops. Use `--self-service off` to keep existing grants and prevent
+new approvals. Replacing the grant list or using `--clear` also disables
+self-service.
+
+In a legacy Herdr workspace, Santty tries the machine name as the Relay target.
 If you already paired under a different name, choose **Connection settings**
 and enter it there.
 
@@ -264,7 +277,7 @@ workspace connection must support `machine.exec`.
    permissions. Pairing uses the current workspace connection and replaces
    any outstanding pairing code on the host. The code stays out of the
    clipboard and terminal.
-2. **Allow & Forward** adds the requested port to that device’s grants and
+2. **Allow** adds the requested port to that device’s grants and
    retries the connection. The grant persists after you stop forwarding and
    applies to any service listening on that port. Avoid editing the same
    device’s grants concurrently since the host replaces the list on write.

@@ -4196,9 +4196,9 @@ extension WorkspaceViewController {
         let anchor = rootView.toolbarView.portsButton
         guard !isClosingWindow, portsPopover?.isShown != true, anchor.window != nil,
               let remote = workspaceRemote else { return }
-        let popover = WorkspacePortsView(ports: ports, remote: remote, owner: localWorkspaceID).popover()
+        let popover = WorkspacePortsView(ports: ports, remote: remote, owner: localWorkspaceID).popover(for: anchor)
         portsPopover = popover
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 
     private func configureAgents() {

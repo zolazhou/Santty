@@ -192,6 +192,73 @@ final class WorkspacePortsTests: XCTestCase {
         guard case .failed = mismatch.state else { return XCTFail("Unexpected grant on a different host") }
     }
 
+    func testPairedGrantUsesOnlyThePinnedMachineAndResumesLink() async throws {
+        let remote = HerdrRemote(id: "core", name: "zpc", machineID: String(repeating: "a", count: 32))
+        let owner = UUID(), device = UUID()
+        let helper = FileManager.default.temporaryDirectory.appendingPathComponent(owner.uuidString)
+        let script = """
+        #!/bin/sh
+        [ "$1" = "--target=\(remote.pairedTarget)" ] && [ "$6" = "--workspace-host=\(remote.machineID!)" ] || exit 1
+        if [ "$7" = "--allow-device=\(device)" ]; then
+            echo '{"status":"forwarding","remotePort":4173,"localPort":50003}'
+            read -r unused
+        else
+            echo '{"status":"needsGrant","deviceID":"\(device)","hostPubKey":"key","selfService":true}'
+        fi
+        """
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: helper) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        var opened: [URL] = []
+        let ports = WorkspacePorts(executable: helper) { opened.append($0) }
+        defer { ports.stopAll() }
+        ports.mobile = { _, _ in XCTFail("Paired approvals must not use machine.exec"); return Data() }
+        ports.forward(4173, remote: remote, owner: owner, target: "other",
+                      opening: WorkspacePortLink(URL(string: "http://localhost:4173/preview?q=1#clip")!))
+        for _ in 0..<150 where ports.forwards.first?.state == .connecting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let row = try XCTUnwrap(ports.forwards.first)
+        XCTAssertEqual(row.state, .needsGrant(device: device, key: "key", selfService: true))
+        await ports.approve(row.id, remote: remote, owner: UUID())
+        await ports.approve(row.id, remote: .init(id: remote.id, name: remote.name), owner: owner)
+        XCTAssertEqual(ports.forwards.first?.id, row.id)
+        XCTAssertTrue(opened.isEmpty)
+        await ports.approve(row.id, remote: remote, owner: owner)
+        for _ in 0..<150 where ports.forwards.first?.state == .connecting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(ports.forwards.first?.state, .ready(50003))
+        XCTAssertEqual(opened.map(\.absoluteString), ["http://127.0.0.1:50003/preview?q=1#clip"])
+    }
+
+    func testPortsPopoverFitsAtBottomRightAsRowsGrow() async throws {
+        let visible = try XCTUnwrap(NSScreen.main).visibleFrame
+        let window = NSWindow(contentRect: visible, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let anchor = NSButton(frame: CGRect(x: visible.width - 135, y: 4, width: 70, height: 26))
+        window.contentView?.addSubview(anchor)
+        window.orderFront(nil)
+        defer { window.close() }
+        let remote = HerdrRemote(id: "core", name: "zpc", machineID: "test")
+        let owner = UUID()
+        let ports = WorkspacePorts(executable: URL(fileURLWithPath: "/missing/santty"))
+        defer { ports.stopAll() }
+        let popover = WorkspacePortsView(ports: ports, remote: remote, owner: owner).popover(for: anchor)
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        defer { popover.close() }
+        let panel = try XCTUnwrap(popover.contentViewController?.view.window)
+        XCTAssertTrue(visible.contains(panel.frame), "\(panel.frame) outside \(visible)")
+        let initial = panel.frame.height
+        for port: UInt16 in 4000...4009 {
+            ports.forward(port, remote: remote, owner: owner)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertGreaterThan(panel.frame.height, initial)
+        XCTAssertLessThan(panel.frame.height, 500)
+        XCTAssertTrue(visible.contains(panel.frame), "\(panel.frame) outside \(visible)")
+    }
+
     func testRemoteTerminalUsesBundledHelperAndReportsUnpairedTarget() async throws {
         let remote = HerdrRemote(id: UUID().uuidString, name: UUID().uuidString)
         let workspace = WorkspaceViewController()

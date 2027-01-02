@@ -55,6 +55,12 @@ struct Device {
         skip_serializing_if = "Vec::is_empty"
     )]
     ports: Vec<u16>,
+    #[serde(
+        default,
+        rename = "selfService",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    self_service: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -442,6 +448,7 @@ impl Gateway {
                     .iter_mut()
                     .find(|d| d.summary.id == id)
                     .context("Unknown paired device")?;
+                let update = p.ports.is_some() || p.selfService.is_some();
                 if let Some(mut ports) = p.ports {
                     ports.sort_unstable();
                     ports.dedup();
@@ -450,9 +457,17 @@ impl Gateway {
                         "Choose up to 64 nonzero ports excluding the gateway port"
                     );
                     device.ports = ports;
+                    // An explicit host allowlist must also prevent re-grant after revocation.
+                    device.self_service = false;
+                } else if let Some(enabled) = p.selfService {
+                    device.self_service = enabled;
+                }
+                let result =
+                    json!({"deviceID":id, "ports":device.ports, "selfService":device.self_service});
+                if update {
                     self.persist(next)?;
                 }
-                return Ok(json!({"deviceID":id, "ports":self.allowed_ports(id)}));
+                return Ok(result);
             }
             "mobile.device.revoke" => {
                 let p: MobileRevokeDeviceParams = serde_json::from_value(v)?;
@@ -524,12 +539,36 @@ impl Gateway {
             },
             hash: digest(&token),
             ports: vec![],
+            self_service: false,
         });
         self.persist(next)?;
         let ep = self.endpoints();
         Ok(
             json!({"token":token,"deviceID":id,"daemonID":daemon_id,"hostID":ep.hostID,"hostPubKey":ep.hostPubKey,"relayHostID":ep.relayHostID,"hostName":ep.hostName,"protocolVersion":2,"endpoints":ep.endpoints}),
         )
+    }
+    fn request_forward(&mut self, id: &str, ports: &[u16], approve: bool) -> Result<Option<Value>> {
+        if self.permits(id, ports) {
+            return Ok(None);
+        }
+        let mut next = self.config.clone();
+        let device = next
+            .devices
+            .iter_mut()
+            .find(|d| d.summary.id == id)
+            .context("Unknown device")?;
+        let valid =
+            matches!(ports, [port] if *port != 0 && *port != next.port && device.ports.len() < 64);
+        if !approve || !device.self_service || !valid {
+            return Ok(Some(
+                json!({"status":403,"message":"Port forwarding denied",
+                "selfService":device.self_service,"portUnavailable":!valid}),
+            ));
+        }
+        device.ports.push(ports[0]);
+        device.ports.sort_unstable();
+        self.persist(next)?;
+        Ok(None)
     }
     fn allowed_ports(&self, id: &str) -> &[u16] {
         self.config
@@ -744,6 +783,34 @@ mod tests {
         ensure!(found, "missing loopback service");
         Ok(())
     }
+    #[test]
+    fn approval_requires_delegation_and_one_valid_port() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut g = Gateway::open(dir.path())?;
+        let mut device: Device = serde_json::from_value(
+            serde_json::from_str::<Value>(include_str!(
+                "../../../contracts/corpus/files/mobile-server.json"
+            ))?["devices"][0]
+                .clone(),
+        )?;
+        let id = device.summary.id.clone();
+        device.ports = vec![3000];
+        g.config.devices.push(device);
+        assert!(g.request_forward(&id, &[4173], true)?.is_some());
+        g.config.devices[0].self_service = true;
+        assert!(g.request_forward(&id, &[4173], false)?.is_some());
+        for ports in [vec![], vec![0], vec![g.config.port], vec![4173, 5173]] {
+            assert!(g.request_forward(&id, &ports, true)?.is_some());
+        }
+        assert_eq!(g.allowed_ports(&id), [3000]);
+        assert!(g.request_forward(&id, &[4173], true)?.is_none());
+        let mut g = Gateway::open(dir.path())?;
+        assert_eq!(g.allowed_ports(&id), [3000, 4173]);
+        g.config.devices[0].ports = (1..=64).collect();
+        assert!(g.request_forward(&id, &[4173], true)?.is_some());
+        Ok(())
+    }
+
     #[test]
     fn swift_config_and_legacy_upgrade() {
         let dir = tempfile::tempdir().unwrap();
